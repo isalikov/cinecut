@@ -324,7 +324,13 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
   and `watch` metadata. Tests: unit `sharpness_ranks_detail_and_skips_flat_frames`, engine
   `blurry_shots_are_measured_and_flagged`. Original: sharpness metric (Laplacian variance at
   320 px on representative frames) → lint `BLURRY_SHOT`.
-- [ ] **P6.4** Cross-project annotation library keyed by fingerprint (`<cache>/v1/media/<fp>/notes.json`),
+- [x] **P6.4 Annotation library.** Done: `Cache::notes`/`put_notes`
+  (`<cache>/v1/media/<fp>/notes.json`, `LibraryNote` with the project key = project file
+  path or `(unsaved) name`); `Engine::sync_library` after every eval and state-changing `tx`
+  mirrors the project's notes of each asset whose notes changed (deletions remove them);
+  `inspect q=annotations` appends other projects' notes for the project's assets (filtered by
+  id/tag/text, identical notes not repeated) as `source=library (file #id)`. Test:
+  `tests/library.rs`. Original: cross-project annotation library keyed by fingerprint,
   merged into `inspect q=annotations` with `source=library`.
 - [ ] **P6.5** Hardware-accelerated decode for analysis where available (`-hwaccel videotoolbox|vaapi`)
   behind capability detection, with a fallback.

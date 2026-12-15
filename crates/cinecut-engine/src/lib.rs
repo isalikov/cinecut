@@ -301,6 +301,7 @@ impl Engine {
             return Reply::err(t);
         }
         self.session.commit(outcome.project);
+        self.sync_library(&before);
         let mut text = self.observe(&before, &outcome.notes, &diags);
         if let Some(w) = self.autosave() {
             text.push('\n');
@@ -561,6 +562,9 @@ impl Engine {
         match res {
             Ok(mut t) => {
                 let changed = !std::sync::Arc::ptr_eq(&before, self.session.project());
+                if changed {
+                    self.sync_library(&before);
+                }
                 if changed && !matches!(action, "save" | "open") {
                     let d = cinecut_core::diff::diff(&before, self.project());
                     if !d.is_empty() {
@@ -574,6 +578,54 @@ impl Engine {
                 Reply::ok(t).with_data(json!({ "rev": self.rev() }))
             }
             Err(e) => Reply::err(format!("ERR {e}")),
+        }
+    }
+
+    /// The name this project's annotations carry in the library.
+    fn library_key(&self) -> String {
+        self.project_path
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| format!("(unsaved) {}", self.project().name))
+    }
+
+    /// Mirror this project's annotations of every asset whose annotations changed since
+    /// `before` into the library of that asset's fingerprint (deleted ones are removed).
+    fn sync_library(&self, before: &Project) {
+        let p = self.project();
+        if before.annotations == p.annotations && before.assets == p.assets {
+            return;
+        }
+        let key = self.library_key();
+        fn notes_of<'p>(proj: &'p Project, asset: &str) -> Vec<&'p cinecut_core::Annotation> {
+            proj.annotations
+                .values()
+                .filter(|n| n.asset == asset)
+                .collect()
+        }
+        for (id, a) in &p.assets {
+            if notes_of(before, id) == notes_of(p, id) && before.assets.get(id) == Some(a) {
+                continue;
+            }
+            let mut lib = self.cache.notes(&a.fingerprint);
+            let old = lib.clone();
+            lib.retain(|n| n.project != key);
+            lib.extend(notes_of(p, id).into_iter().map(|n| cache::LibraryNote {
+                project: key.clone(),
+                id: n.id.clone(),
+                start: n.start,
+                end: n.end,
+                text: n.text.clone(),
+                tags: n.tags.clone(),
+                confidence: n.confidence,
+                method: n.method.clone(),
+                model: n.model.clone(),
+                evidence: n.evidence.clone(),
+            }));
+            if lib != old {
+                // The library is a convenience; a failed write never fails the edit.
+                let _ = self.cache.put_notes(&a.fingerprint, &lib);
+            }
         }
     }
 
@@ -1157,10 +1209,54 @@ impl Engine {
                             .is_none_or(|t| n.text.to_lowercase().contains(t))
                     })
                     .collect();
+                // Notes other projects wrote about the same files (by fingerprint).
+                let key = self.library_key();
+                let mut library: Vec<String> = Vec::new();
+                for (aid, a) in &p.assets {
+                    if req.id.as_deref().is_some_and(|id| id != aid) {
+                        continue;
+                    }
+                    for n in self.cache.notes(&a.fingerprint) {
+                        let dup = p.annotations.values().any(|m| {
+                            m.asset == *aid
+                                && m.start == n.start
+                                && m.end == n.end
+                                && m.text == n.text
+                        });
+                        if n.project == key
+                            || dup
+                            || tag
+                                .as_deref()
+                                .is_some_and(|t| !n.tags.iter().any(|x| x == t))
+                            || text
+                                .as_deref()
+                                .is_some_and(|t| !n.text.to_lowercase().contains(t))
+                        {
+                            continue;
+                        }
+                        let from = n.project.rsplit(['/', '\\']).next().unwrap_or(&n.project);
+                        library.push(format!(
+                            "{aid} {}-{} \"{}\"{} by {}{} source=library ({from} #{})",
+                            n.start.clock_short(),
+                            n.end.clock_short(),
+                            n.text,
+                            if n.tags.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" #{}", n.tags.join(" #"))
+                            },
+                            n.method,
+                            n.model
+                                .as_deref()
+                                .map(|m| format!("/{m}"))
+                                .unwrap_or_default(),
+                            n.id
+                        ));
+                    }
+                }
+                let total = hits.len() + library.len();
                 let lines: Vec<String> = hits
                     .iter()
-                    .skip(offset)
-                    .take(limit)
                     .map(|n| {
                         format!(
                             "{} {} {}-{} \"{}\"{}{} by {}{}",
@@ -1184,8 +1280,11 @@ impl Engine {
                                 .unwrap_or_default()
                         )
                     })
+                    .chain(library)
+                    .skip(offset)
+                    .take(limit)
                     .collect();
-                Reply::ok(page("annotations", hits.len(), offset, lines))
+                Reply::ok(page("annotations", total, offset, lines))
             }
             "lint" => {
                 let diags = self.lint_now(&p);

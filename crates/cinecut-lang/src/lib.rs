@@ -137,7 +137,7 @@ const TOPIC_ANNOTATIONS: &str = r#"Annotations: persistent, timestamped notes ab
 annotate(a, 12s, 15.5s, "subject enters room", tags=["action","best"], confidence=0.9, evidence=[13.2s], method="agent", model="...")
 annotate(c, "usable b-roll") annotates a clip's source range.
 Fields: asset, [start,end), text, tags, optional confidence, method (default "agent"), optional model, evidence frame times.
-Query with inspect(q="annotations", tag="best") or text="room". Cinecut never invents semantic labels: shot boundaries and levels are measured; everything semantic comes from you."#;
+Query with inspect(q="annotations", tag="best") or text="room"; notes other projects wrote about the same files (matched by content fingerprint) follow, marked source=library (read-only; copy one with annotate() to keep it). Cinecut never invents semantic labels: shot boundaries and levels are measured; everything semantic comes from you."#;
 
 const TOPIC_AUDIO: &str = r#"Audio tracks: V1 clips carry their source audio (A1); A2 holds music and ambience.
 bed = music(source, at=0s, volume=-18db, fade_in=1s, fade_out=2s)

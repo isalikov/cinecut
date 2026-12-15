@@ -52,7 +52,7 @@ Human-readable, diffable, versioned (`format`, `version`), backend-independent. 
 
 ## D8. Annotations live in the project
 
-They are edit decisions and observations of this project, transactional with the edit. A cross-project media library of annotations (keyed by fingerprint, like analysis) is planned.
+They are edit decisions and observations of this project, transactional with the edit. Since P6.4 every committed change is also mirrored into a library per source file (`<cache>/v1/media/<fingerprint>/notes.json`, entries tagged with the project), so another project that uses the same file sees them in `inspect q=annotations` as `source=library`; they stay read-only there (copy one with `annotate()` to make it part of the edit). The library is a convenience: a failed write never fails an edit.
 
 ## D9. Content-addressed cache with sampled fingerprints
 

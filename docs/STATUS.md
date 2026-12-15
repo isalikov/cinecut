@@ -30,10 +30,11 @@ acceptance criteria is **[docs/PLAN.md](PLAN.md)** — start there.
 - P5.4: nested sequences — `s = sequence(...)` plays in place wherever V1 uses it, re-assigning changes every use, nesting up to 8 deep; layout and validation work on the expanded V1. Decision D23. P5 is complete. `SPEC` 1,688 bytes; MCP schema 1,310 o200k tokens. 172 tests.
 - P6.1: dense frame picks (more than 8, ≤ 2 s apart on average, ≥ 0.1 s apart) are decoded in one sequential FFmpeg pass with `select` instead of one seek each — same frames byte for byte; a 48-frame sheet of a 60 s 1080p H.264 file with 250-frame GOPs went from 3.1–3.75 s to 0.85–0.9 s (cold). Measured: batching seeks into fewer processes did not help (decoding from keyframes dominates). 174 tests.
 - P6.2: dissolves and fades in source footage are detected (16x9 thumbnail drifting monotonically and in a straight line; fades by a black end, dissolves by a contrast dip), split shots at their middle and replace false hard cuts at fade edges; `inspect q=asset` lists them. 176 tests.
-- P6.3: sharpness per shot (Laplacian variance of the representative frame at 320 px), lint `BLURRY_SHOT` below 30 (measured: sharp test images 235–1618, strong blur 15–33). 178 tests green locally (FFmpeg 9.0.2) and in `scripts/ci_linux.sh` (Ubuntu 24.04, FFmpeg 6.1).
+- P6.3: sharpness per shot (Laplacian variance of the representative frame at 320 px), lint `BLURRY_SHOT` below 30 (measured: sharp test images 235–1618, strong blur 15–33). 178 tests.
+- P6.4: cross-project annotation library — every committed change mirrors the project's notes per source file into `<cache>/v1/media/<fingerprint>/notes.json`; other projects using the same file see them in `inspect q=annotations` as `source=library`. 179 tests green locally (FFmpeg 9.0.2) and in `scripts/ci_linux.sh` (Ubuntu 24.04, FFmpeg 6.1).
 
 ## Next
-- Continue with docs/PLAN.md from P6.4 (cross-project annotation library), then P6.5, P7, P8. `SPEC` has 12 bytes left: consolidate before adding lines (move examples into topics).
+- Continue with docs/PLAN.md from P6.5 (hardware decode for analysis), then P7, P8. `SPEC` has 12 bytes left: consolidate before adding lines (move examples into topics).
 - For the real whisper test: `brew install whisper-cpp`, download `ggml-tiny.en.bin`, set `CINECUT_WHISPER_MODEL`.
 
 ## Known limitations

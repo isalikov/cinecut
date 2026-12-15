@@ -31,6 +31,23 @@ pub struct Loudness {
     pub peak_db: f32,
 }
 
+/// An annotation in the library: written by `project` under its id there.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LibraryNote {
+    pub project: String,
+    pub id: String,
+    pub start: Time,
+    pub end: Time,
+    pub text: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub confidence: Option<f64>,
+    pub method: String,
+    pub model: Option<String>,
+    #[serde(default)]
+    pub evidence: Vec<Time>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Cache {
     root: PathBuf,
@@ -178,6 +195,16 @@ impl Cache {
 
     pub fn put_audio(&self, fp: &str, a: &AudioAnalysis) -> Result<(), String> {
         Self::write_json(&self.audio_path(fp), a)
+    }
+
+    /// Annotations of a source from every project that annotated it (the cross-project
+    /// library), keyed by its fingerprint.
+    pub fn notes(&self, fp: &str) -> Vec<LibraryNote> {
+        Self::read_json(&self.media_dir(fp).join("notes.json")).unwrap_or_default()
+    }
+
+    pub fn put_notes(&self, fp: &str, notes: &[LibraryNote]) -> Result<(), String> {
+        Self::write_json(&self.media_dir(fp).join("notes.json"), &notes)
     }
 
     fn transcript_path(&self, fp: &str, model_key: &str) -> PathBuf {

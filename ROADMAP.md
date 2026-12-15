@@ -28,7 +28,8 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ✅ Transcript search (`inspect q=search`, also annotations), `phrase()` selection, transcript lines in `watch mode=audio` (also on the timeline), `CUT_IN_SPEECH` lint
 - ✅ Dissolve and fade detection in source footage (shots split at their middle)
 - ✅ Sharpness per shot (Laplacian variance at 320 px), `BLURRY_SHOT` lint
-- ⬜ Cross-project annotation library keyed by fingerprint; SQLite index when needed
+- ✅ Cross-project annotation library keyed by fingerprint (`source=library` in `inspect q=annotations`)
+- ⬜ SQLite index when needed
 
 ## Milestone 3 — Nonlinear editing 🟡
 - ✅ Music/ambience bed on A2: positioned, sample-accurate, mixed under V1 without normalization
