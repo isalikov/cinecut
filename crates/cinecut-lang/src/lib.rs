@@ -57,20 +57,20 @@ pub fn parse_time(text: &str, fps: cinecut_core::Rate) -> Result<cinecut_core::T
 /// Compact language reference (shown in the MCP `eval` tool description and `cinecut spec`).
 pub const SPEC: &str = r#"Cine-Pipe: one statement per line, # comments, a leading | continues the line above.
 Time: 2.5s 500ms 48f (frames) 1.5min 01:15.5; bare numbers are seconds; ranges are [from,to).
-a = load("a.mp4")   import (probe + fingerprint; sources never modified)
+a = load("a.mp4")   import (sources are never modified)
 c = a | trim(from, to)   source time; trim(from, dur=3s); on a clip: clip-relative
-c = a | shot(3)   3rd detected shot (needs watch mode="shots" first)
+c = a | shot(3)   3rd detected shot (needs watch mode="shots")
 c = a | phrase("lazy dog", n=2)   spoken words (needs inspect q=transcript)
-| mute | volume(-6db) | fade_in(0.5s) | fade_out(1s) | fade(0.3s) | speed(2)
-timeline(c1, gap(1s), c2, dissolve(0.5s), c3)   set V1 (an asset = whole file); append(c3) insert(c, after=|before=|at=N) remove(c|N)
-pip = place(c | transform(scale=0.4, pos=(0.75,0.25), opacity=0.8, crop=(l,t,r,b)), at=1s, track="V2")   over V1 on V2..V9
+| mute | volume(-6db) | volume(keys=[(0s,-20db),(2s,0db)]) | fade_in(0.5s) | fade_out(1s) | fade(0.3s) | speed(2)
+timeline(c1, gap(1s), c2, dissolve(0.5s), c3)   set V1 (asset = whole file); append(c3) insert(c, after=|before=|at=N) remove(c|N)
+pip = place(c | transform(scale=0.4, pos=(0.75,0.25), opacity=0.8, crop=(l,t,r,b)), at=1s, track="V2")   over V1 on V2..V9; scale/pos/opacity also take keys
 bed = music(song, at=2s, volume=-18db, fade_out=2s)   music on A2; remove_music(bed)
 t = title("Hi", at=2s, dur=3s, pos="bottom", fade=0.3s)   text on T1; remove_title(t)
-subtitles("subs.srt") or subtitles(from=a)   cues, burned in; export kind=subtitles out=x.srt|x.vtt
-annotate(a, from, to, "text", tags=["b-roll"], evidence=[12.4s])   annotate(c, "text")
+subtitles("subs.srt") or subtitles(from=a)   cues, burned in; export kind=subtitles out=x.srt
+annotate(a, from, to, "text", tags=["b-roll"])   annotate(c, "text")
 project("Name", fps=30, size=(1920,1080), loudness=-14)   lint_policy(min_clip=0.3s, ignore=["GAP"])   del("name")
-dur(x) dur() shots(a); t0 = 12.4s (named values persist); + - * / on times
-Re-assigning a name updates it in place. V1 is magnetic: clips butt together, gap() inserts black+silence, dissolve(d) overlaps its neighbours by d; V2+, A2, T1 are positioned. Other fps/sizes are resampled and letterboxed. Topics: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays."#;
+dur(x) dur() shots(a); t0 = 12.4s persists; + - * / on times
+Re-assigning a name updates it in place. V1 is magnetic: clips butt together, gap() inserts black+silence, dissolve(d) overlaps its neighbours by d; V2+, A2, T1 are positioned. Other fps/sizes are resampled/letterboxed. Topics: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays."#;
 
 /// Progressive documentation topics.
 pub fn topic(name: &str) -> Option<&'static str> {
@@ -115,7 +115,7 @@ Speed: c | speed(2) plays twice as fast, speed(0.5) at half speed (0.1..10; BAD_
 - A range render that starts inside a sped or rate-converted clip decodes it from its start, so it shows exactly the frames of the full render."#;
 
 const TOPIC_LINT: &str = r#"Lint codes (ERROR blocks strict eval; WARN/INFO never block and can be ignored via lint_policy)
-ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN BAD_SPEED NO_VIDEO NO_AUDIO_STREAM AUDIO_OVERLAP BAD_PLACEMENT BAD_ITEM BAD_TRACK BAD_TRANSFORM VIDEO_OVERLAP BAD_TRANSITION TRANSITION_TOO_LONG BAD_TITLE UNKNOWN_TITLE BAD_SUBTITLES BAD_LOUDNESS BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS
+ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN BAD_SPEED BAD_KEYS NO_VIDEO NO_AUDIO_STREAM AUDIO_OVERLAP BAD_PLACEMENT BAD_ITEM BAD_TRACK BAD_TRANSFORM VIDEO_OVERLAP BAD_TRANSITION TRANSITION_TOO_LONG BAD_TITLE UNKNOWN_TITLE BAD_SUBTITLES BAD_LOUDNESS BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS
 WARN: SHORT_CLIP (below min_clip) BLACK_FRAMES FROZEN_FRAMES AUDIO_CLIPPING LOUD_AUDIO QUIET_AUDIO LOUDNESS_OFF_TARGET CUT_IN_SPEECH TEXT_OUTSIDE_SAFE_AREA TEXT_TOO_SMALL TEXT_MISSING_GLYPHS SUBTITLE_OVERFLOW OVERLAY_OUTSIDE_FRAME
 INFO: NO_AUDIO RATE_CONVERSION VFR_SOURCE LETTERBOX GAP EMPTY_TIMELINE AUDIO_PAST_END TITLE_PAST_END VIDEO_PAST_END
 Analysis-based checks (BLACK_FRAMES, FROZEN_FRAMES, AUDIO_CLIPPING, LOUD_AUDIO, QUIET_AUDIO) run only for assets that have been analyzed (watch mode="shots" or `cinecut scan`); CUT_IN_SPEECH only for transcribed ones (inspect q=transcript).
@@ -142,6 +142,7 @@ bed = music(source, at=0s, volume=-18db, fade_in=1s, fade_out=2s)
 - A bed plays its exact source range, sample-accurate (no frame rounding); fades are linear over the item's full length, also when a range render starts inside a fade.
 - Rules: items on A2 must not overlap (AUDIO_OVERLAP); the source needs an audio stream (NO_AUDIO_STREAM); audio past the timeline end is cut (AUDIO_PAST_END, info).
 - Re-running `bed = music(...)` updates the clip and its position in place. remove_music(bed) takes it off A2 (the clip stays; del("bed") deletes it); remove_music() clears A2. Put options inside music(): piping music() into other operations is an error.
+- Volume keyframes (any clip: V1, overlay, A2): c | volume(keys=[(0s, -20db), (2s, 0db)]) — times from the clip's start on its track, values in dB, linear in dB between keys, held before the first and after the last; they replace volume(db) (volume(-6db) drops them). Rendered per 256-sample frame (5 ms steps); a range render inside a ramp continues it. BAD_KEYS when times do not increase from 0 or values leave -100..40 dB.
 - Mix: A2 is added to the V1 audio without normalization (levels add, V1 is not turned down). watch target="timeline" mode="audio" measures the rendered mix.
 Loudness: project(loudness=-14) (LUFS, -50..-5; loudness=false turns it off). Every render (preview, export, ranges) gets one gain from the measured loudness of the whole timeline's mix, then a -1 dBFS sample-peak limiter; the export reply reports the measured loudness, peak and gain. A final export that misses by more than 0.5 LU without hitting the limiter is re-rendered once with the corrected gain. LOUDNESS_OFF_TARGET (WARN) when the last full render of the current state is more than 1 LU off (the limiter caps very dynamic or noisy mixes)."#;
 
@@ -192,6 +193,7 @@ pip = place(cam | trim(5s, 12s) | transform(scale=0.3, pos=(0.82, 0.8)), at=4s) 
 cut = place(broll | trim(0, 3s) | mute, at=10s)    no transform: fitted into the frame like V1; V1 shows where it does not cover
 - at: timeline time, rounded to a frame; the item lasts the clip's frame count. Positioned, not magnetic: V1 edits never move it.
 - transform(scale=, pos=, opacity=, crop=) sets the picture: crop=(left, top, right, bottom) cuts fractions of the source first; the rest is fitted into the frame keeping its aspect ratio, times scale (1 = fitted); pos=(x, y) is its centre as fractions of the frame (default (0.5, 0.5)); opacity 0..1. Sizes and positions round to even pixels per render, so previews and exports match. Unspecified values keep the clip's current ones; transform() with no arguments removes it. V1 clips cannot have one (BAD_TRANSFORM).
+- Keyframes: scale=, pos=, opacity= also take a list of (time, value) pairs, e.g. transform(scale=[(0s, 0.2), (1s, 0.6)], pos=[(0s, (0.25, 0.5)), (1s, (0.75, 0.5))], opacity=[(0s, 0), (0.5s, 1)]): times from the clip's start, linear between keys, held outside; a plain value drops that property's keys. Sizes and positions are even-rounded per frame like static ones. BAD_KEYS for times that do not increase from 0, values out of range, or picture keys on V1; OVERLAY_OUTSIDE_FRAME is checked at every key time.
 - fade_in/fade_out on an overlay clip are alpha fades over the picture below, frame-exact; a range render that starts inside a fade continues it.
 - Sound: the clip's source audio is mixed like V1 audio (volume/fades apply); | mute silences it.
 - Re-running `pip = place(...)` moves it (also to another track); remove(pip) takes it off (the clip stays); del("pip") deletes it.

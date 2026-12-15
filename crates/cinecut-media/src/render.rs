@@ -19,6 +19,7 @@ use crate::error::MediaError;
 use crate::probe;
 use crate::process::{self, CancelToken, Limits};
 use cinecut_core::plan::{RenderPlan, SegmentSource};
+use cinecut_core::project::Key;
 use cinecut_core::time::{Speed, Time};
 use cinecut_perception::audio::{AudioAnalysis, AudioAnalyzer, AudioParams};
 use serde::Serialize;
@@ -172,6 +173,58 @@ fn atempo(speed: Speed) -> String {
     out
 }
 
+/// A number for an FFmpeg expression.
+fn num(v: f64) -> String {
+    format!("{v:.6}")
+}
+
+/// A piecewise-linear FFmpeg expression of `var` (seconds) through `(seconds, value)` points,
+/// held before the first and after the last point — the same curve as
+/// `cinecut_core::project::interpolate`.
+fn piecewise(points: &[(f64, f64)], var: &str) -> String {
+    let (Some(first), Some(last)) = (points.first(), points.last()) else {
+        return "0".into();
+    };
+    if points.len() == 1 {
+        return num(first.1);
+    }
+    let mut e = num(last.1);
+    for w in points.windows(2).rev() {
+        let ((t0, v0), (t1, v1)) = (w[0], w[1]);
+        e = format!(
+            "if(lt({var},{}),{}+({})*({var}-{})/{},{e})",
+            num(t1),
+            num(v0),
+            num(v1 - v0),
+            num(t0),
+            num((t1 - t0).max(1e-9))
+        );
+    }
+    format!("if(lt({var},{}),{},{e})", num(first.0), num(first.1))
+}
+
+fn key_points(keys: &[Key]) -> Vec<(f64, f64)> {
+    keys.iter().map(|k| (k.at.as_secs_f64(), k.v)).collect()
+}
+
+/// `t` shifted by `offset` seconds, for expressions in item-local time.
+fn local_t(var: &str, offset: f64) -> String {
+    if offset == 0.0 {
+        var.to_string()
+    } else {
+        format!("({var}+{})", num(offset))
+    }
+}
+
+/// Volume keyframes in dB as a per-frame `volume` stage (frames of 256 samples, so a ramp
+/// moves in 5 ms steps at 48 kHz); `offset` is the item-local time of the stream's start.
+fn volume_keys(keys: &[Key], offset: f64) -> String {
+    format!(
+        ",asetnsamples=n=256:p=0,volume=volume='pow(10,({})/20)':eval=frame",
+        piecewise(&key_points(keys), &local_t("t", offset))
+    )
+}
+
 /// Inputs and filter graph of a plan. With `video == false` only the sound is built (for
 /// measuring the mix); `master` applies the plan's master stage when it has one; `titles`
 /// holds one image per plan title (video only). The graph ends in `[vout]` (with video) and
@@ -296,6 +349,8 @@ fn build(
         }
         if seg.mute {
             a.push_str(",volume=0");
+        } else if !seg.volume_keys.is_empty() {
+            a.push_str(&volume_keys(&seg.volume_keys, seg.key_offset.as_secs_f64()));
         } else if seg.gain_db != 0.0 {
             a.push_str(&format!(",volume={:.3}dB", seg.gain_db));
         }
@@ -397,7 +452,10 @@ fn build(
                     layer.fade_out_samples
                 ));
             }
-            if layer.gain_db != 0.0 {
+            if !layer.volume_keys.is_empty() {
+                // Decoded from the item start, so `t` is item-local here.
+                a.push_str(&volume_keys(&layer.volume_keys, 0.0));
+            } else if layer.gain_db != 0.0 {
                 a.push_str(&format!(",volume={:.3}dB", layer.gain_db));
             }
             if layer.head > 0 {
@@ -467,11 +525,39 @@ fn build(
         let k = input;
         input += 1;
         let (cx, cy, cw, ch) = r.crop;
+        // Keyframes: in this chain `t` counts from the first decoded frame (item frame `skip`);
+        // in `overlay`, `t` is output time.
+        let decoded = local_t("t", plan.fps.frames_to_time(skip).as_secs_f64());
+        let scale = if o.keys.scale.is_empty() {
+            format!("scale={}:{}", r.w, r.h)
+        } else {
+            let fit = (w as f64 / cw as f64).min(h as f64 / ch as f64);
+            let s = piecewise(&key_points(&o.keys.scale), &decoded);
+            format!(
+                "scale=w='max(2,2*round({cw}*{}*({s})/2))':h='max(2,2*round({ch}*{}*({s})/2))':eval=frame",
+                num(fit),
+                num(fit)
+            )
+        };
+        // Opacity keys: `lut` has no time variable, so geq scales the alpha plane per frame.
+        // geq keeps the frame size it started with, so with animated scale it runs before
+        // `scale` (on the constant-size crop).
+        let opacity = (!o.keys.opacity.is_empty()).then(|| {
+            format!(
+                "geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*({})'",
+                piecewise(
+                    &key_points(&o.keys.opacity),
+                    &local_t("T", plan.fps.frames_to_time(skip).as_secs_f64())
+                )
+            )
+        });
+        let early = match &opacity {
+            Some(g) if !o.keys.scale.is_empty() => format!("format=yuva420p,{g},"),
+            _ => String::new(),
+        };
         let mut c = format!(
-            "[{k}:v:0]{},fps={fps},crop={cw}:{ch}:{cx}:{cy},scale={}:{}:flags=bicubic,setsar=1,format=yuva420p,tpad=stop_mode=clone:stop=-1,trim=end_frame={needed}",
+            "[{k}:v:0]{},fps={fps},crop={cw}:{ch}:{cx}:{cy},{early}{scale}:flags=bicubic,setsar=1,format=yuva420p,tpad=stop_mode=clone:stop=-1,trim=end_frame={needed}",
             setpts(o.speed),
-            r.w,
-            r.h
         );
         if o.fade_in_frames > 0 && skip == 0 {
             c.push_str(&format!(",fade=t=in:s=0:n={}:alpha=1", o.fade_in_frames));
@@ -483,7 +569,9 @@ fn build(
                 o.fade_out_frames
             ));
         }
-        if o.transform.opacity < 1.0 {
+        if let Some(g) = opacity.as_ref().filter(|_| early.is_empty()) {
+            c.push_str(&format!(",{g}"));
+        } else if opacity.is_none() && o.transform.opacity < 1.0 {
             c.push_str(&format!(",lut=a=val*{:.4}", o.transform.opacity.max(0.0)));
         }
         if o.head > skip {
@@ -499,9 +587,36 @@ fn build(
         } else {
             format!("vo{j}")
         };
+        let pos = if o.keys.pos.is_empty() && o.keys.scale.is_empty() {
+            format!("x={}:y={}", r.x, r.y)
+        } else {
+            // Item-local time from output time; the centre moves, the size may change.
+            let at = local_t(
+                "t",
+                plan.fps.frames_to_time(o.head).as_secs_f64()
+                    - plan.fps.frames_to_time(o.offset).as_secs_f64(),
+            );
+            let (xs, ys) = if o.keys.pos.is_empty() {
+                (num(o.transform.x), num(o.transform.y))
+            } else {
+                let xs: Vec<_> = o
+                    .keys
+                    .pos
+                    .iter()
+                    .map(|k| (k.at.as_secs_f64(), k.x))
+                    .collect();
+                let ys: Vec<_> = o
+                    .keys
+                    .pos
+                    .iter()
+                    .map(|k| (k.at.as_secs_f64(), k.y))
+                    .collect();
+                (piecewise(&xs, &at), piecewise(&ys, &at))
+            };
+            format!("x='2*round((({xs})*W-w/2)/2)':y='2*round((({ys})*H-h/2)/2)':eval=frame")
+        };
         graph.push(format!(
-            "[{base}][o{j}]overlay=x={}:y={}:eof_action=pass:format=auto[{next}]",
-            r.x, r.y
+            "[{base}][o{j}]overlay={pos}:eof_action=pass:format=auto[{next}]"
         ));
         base = next;
     }
@@ -960,6 +1075,8 @@ mod tests {
                     speed: Speed::ONE,
                     skip: 0,
                     skip_samples: 0,
+                    volume_keys: Vec::new(),
+                    key_offset: Time::ZERO,
                 },
                 Segment {
                     timeline_start: 60,
@@ -976,6 +1093,8 @@ mod tests {
                     speed: Speed::ONE,
                     skip: 0,
                     skip_samples: 0,
+                    volume_keys: Vec::new(),
+                    key_offset: Time::ZERO,
                 },
             ],
             audio_layers: Vec::new(),
@@ -1036,6 +1155,7 @@ mod tests {
                 fade_out_samples: 24_000,
                 gain_db: -18.0,
                 speed: Speed::ONE,
+                volume_keys: Vec::new(),
             },
             AudioLayer {
                 clip: "sting".into(),
@@ -1050,6 +1170,7 @@ mod tests {
                 fade_out_samples: 48_000,
                 gain_db: 0.0,
                 speed: Speed::ONE,
+                volume_keys: Vec::new(),
             },
         ];
         let args = compile(&p, Profile::Final, "libx264", Path::new("/out/x.mp4"), &[]).unwrap();
@@ -1277,6 +1398,7 @@ mod tests {
             fade_out_frames: fade_out,
             speed: Speed::ONE,
             seekable: true,
+            keys: Default::default(),
         };
         // Shown from its start, with a fade-in; and from frame 20 of 30 (fade-out at 24).
         p.overlays = vec![o(0, 30, 15, 6, 0), o(20, 10, 0, 6, 6)];
@@ -1403,6 +1525,85 @@ mod tests {
             g.contains("trim=end_frame=60,setpts") && !g.contains("atempo"),
             "{g}"
         );
+    }
+
+    #[test]
+    fn keyframes_become_piecewise_linear_expressions() {
+        use cinecut_core::project::{Key, Keys, PosKey};
+        let k = |at: i64, v: f64| Key {
+            at: Time::from_millis(at),
+            v,
+        };
+        assert_eq!(piecewise(&key_points(&[k(500, 0.4)]), "t"), "0.400000");
+        assert_eq!(
+            piecewise(&key_points(&[k(0, -20.0), k(2000, 0.0)]), "t"),
+            "if(lt(t,0.000000),-20.000000,if(lt(t,2.000000),-20.000000+(20.000000)*(t-0.000000)/2.000000,0.000000))"
+        );
+        // Volume keys replace the gain on a segment, in clip-local time.
+        let mut p = plan();
+        p.segments[0].volume_keys = vec![k(0, -20.0), k(2000, 0.0)];
+        p.segments[0].key_offset = Time::from_millis(500);
+        let g =
+            graph_of(&compile(&p, Profile::Final, "libx264", Path::new("/o.mp4"), &[]).unwrap());
+        assert!(g.contains(",asetnsamples=n=256:p=0,volume=volume='pow(10,(if(lt((t+0.500000),0.000000),-20.000000,"), "{g}");
+        assert!(!g.contains("volume=-6.000dB"), "keys replace the gain: {g}");
+        // Animated scale, position and opacity on an overlay shown from item frame 10.
+        use cinecut_core::plan::PlannedOverlay;
+        use cinecut_core::project::Transform;
+        p.overlays = vec![PlannedOverlay {
+            track: "V2".into(),
+            clip: "pip".into(),
+            path: "/m/b.mp4".into(),
+            src_in: Time::ZERO,
+            src_size: (1280, 720),
+            transform: Transform::default(),
+            total_frames: 60,
+            head: 10,
+            frames: 20,
+            offset: 5,
+            fade_in_frames: 0,
+            fade_out_frames: 0,
+            speed: Speed::ONE,
+            seekable: true,
+            keys: Keys {
+                volume: Vec::new(),
+                scale: vec![k(0, 0.2), k(1000, 0.6)],
+                pos: vec![
+                    PosKey {
+                        at: Time::ZERO,
+                        x: 0.25,
+                        y: 0.5,
+                    },
+                    PosKey {
+                        at: Time::from_secs(1),
+                        x: 0.75,
+                        y: 0.5,
+                    },
+                ],
+                opacity: vec![k(0, 0.2), k(1000, 1.0)],
+            },
+        }];
+        let g =
+            graph_of(&compile(&p, Profile::Final, "libx264", Path::new("/o.mp4"), &[]).unwrap());
+        // Seeked to frame 10 (no fades): decoded-local t + 1/3 s is item time.
+        assert!(g.contains("crop=1280:720:0:0,format=yuva420p,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*(if(lt((T+0.333333),0.000000),0.200000,"), "geq before the animated scale: {g}");
+        assert!(
+            g.contains(
+                "scale=w='max(2,2*round(1280*1.000000*(if(lt((t+0.333333),0.000000),0.200000,"
+            ),
+            "{g}"
+        );
+        assert!(g.contains(":eval=frame:flags=bicubic,setsar=1"), "{g}");
+        // In overlay, t is output time: item time = t + (10 - 5) frames.
+        assert!(
+            g.contains("overlay=x='2*round(((if(lt((t+0.166667),0.000000),0.250000,"),
+            "{g}"
+        );
+        assert!(
+            g.contains("*W-w/2)/2)':y='2*round(((if(lt((t+0.166667),0.000000),0.500000,"),
+            "{g}"
+        );
+        assert!(g.contains(":eval=frame:eof_action=pass"), "{g}");
     }
 
     #[test]

@@ -29,7 +29,7 @@ when an item lands.
   (`FUNCTIONS`/`PIPE_OPS`, `Ev::call`/`Ev::pipe`), the GBNF if syntax changes
   (`grammar/cine_pipe.gbnf`), `docs/LANGUAGE.md`, and either `SPEC` or a topic in
   `cinecut-lang/src/lib.rs`. Keep `SPEC` under ~1.7 KB (test `spec_is_compact`); put detail in topics.
-- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1, 1,115 after P1, 1,198 after P2 1,243 after P3.2, 1,252 after P3, 1,293 after P4.1 and is 1,289 after P4.2 (`SPEC` is at 1,682 of its 1,700 bytes; consolidate before adding more lines)
+- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1, 1,115 after P1, 1,198 after P2 1,243 after P3.2, 1,252 after P3, 1,293 after P4.1, 1,289 after P4.2 and is 1,296 after P4 (`SPEC` is at 1,685 of its 1,700 bytes; consolidate before adding more lines)
   (measure with `benchmarks/schema_tokens.py`); do not grow it by more than ~150 tokens per
   milestone. Prefer new `watch` modes / `inspect` queries / language functions over new tools.
 - **Verification is mandatory**: renders are probed against the plan (`media/render.rs::verify`).
@@ -247,7 +247,17 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
   rules in topic `time` and PROJECT_FORMAT.md; decision D20. Schema 1,293 → 1,289 tokens.
   Original: `| speed(2)` / `| speed(0.5)` (setpts/atempo chain, atempo in 0.5–2 steps);
   timeline length = source length / speed; frame-accurate rounding rules documented.
-- [ ] **P4.3 Keyframes** for transform/volume (`volume(keys=[(0s,-20db),(2s,0db)])`), linear only first.
+- [x] **P4.3 Keyframes.** Done: `Key`/`PosKey`/`Keys` in `Clip.keys` (boxed; volume, scale,
+  pos, opacity at clip-local times), `interpolate` (linear, held outside), `Clip::transform_at`;
+  `volume(keys=[(t, db)...])` (replaces the gain; `volume(db)` drops keys), `transform(scale=,
+  pos=, opacity=)` accept `[(t, v)...]` (a plain value drops that property's keys;
+  `transform()` drops all); `BAD_KEYS`; `OVERLAY_OUTSIDE_FRAME` at every key time. Render:
+  piecewise-linear expressions of item-local time — `asetnsamples=256` + `volume eval=frame`,
+  `scale`/`overlay` with `eval=frame` (even rounding as `Transform::rect`), opacity via `geq`
+  on alpha (before an animated `scale`: `geq` froze the size). Identical on FFmpeg 6.1/9.0.
+  Tests: `tests/keys.rs` (ramp levels, box/blend at keys and half way, range inside keys,
+  `BAD_KEYS`), unit tests. Decision D21. Schema 1,289 → 1,296 tokens. Original: keyframes for
+  transform/volume (`volume(keys=[(0s,-20db),(2s,0db)])`), linear only first.
 
 ### P5 — Editing operations
 

@@ -215,6 +215,81 @@ pub struct Clip {
     /// Playback speed (omitted when 1): the clip plays `src_len / speed` of timeline time.
     #[serde(default, skip_serializing_if = "Speed::is_one")]
     pub speed: Speed,
+    /// Keyframes (omitted when there are none), at clip-local timeline times.
+    #[serde(default, skip_serializing_if = "Keys::is_empty")]
+    pub keys: Box<Keys>,
+}
+
+/// A keyframe: value `v` at clip-local timeline time `at` (from the clip's first frame).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Key {
+    pub at: Time,
+    pub v: f64,
+}
+
+/// A position keyframe: the picture's centre at (`x`, `y`) fractions of the frame.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PosKey {
+    pub at: Time,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// Linear keyframes of a clip. Between keys a value moves linearly; before the first key it
+/// holds the first value, after the last key the last value. A list with keys overrides the
+/// clip's constant value (volume: its gain; scale/pos/opacity: its transform's).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Keys {
+    /// Gain in dB.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volume: Vec<Key>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scale: Vec<Key>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pos: Vec<PosKey>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opacity: Vec<Key>,
+}
+
+impl Keys {
+    pub fn is_empty(&self) -> bool {
+        self.volume.is_empty() && !self.animates_picture()
+    }
+
+    /// True when scale, position or opacity is keyframed.
+    pub fn animates_picture(&self) -> bool {
+        !(self.scale.is_empty() && self.pos.is_empty() && self.opacity.is_empty())
+    }
+
+    /// Every picture key time, sorted and deduplicated.
+    pub fn picture_times(&self) -> Vec<Time> {
+        let mut t: Vec<Time> = self
+            .scale
+            .iter()
+            .chain(&self.opacity)
+            .map(|k| k.at)
+            .chain(self.pos.iter().map(|k| k.at))
+            .collect();
+        t.sort();
+        t.dedup();
+        t
+    }
+}
+
+/// Linear interpolation of `(at, value)` points at time `t` (held before the first and after
+/// the last point); `None` without points.
+pub fn interpolate(points: &[(Time, f64)], t: Time) -> Option<f64> {
+    let (first, last) = (points.first()?, points.last()?);
+    if t <= first.0 {
+        return Some(first.1);
+    }
+    if t >= last.0 {
+        return Some(last.1);
+    }
+    let i = points.iter().position(|p| p.0 > t)?;
+    let (a, b) = (points[i - 1], points[i]);
+    let span = (b.0.0 - a.0.0) as f64;
+    Some(a.1 + (b.1 - a.1) * (t.0 - a.0.0) as f64 / span.max(1.0))
 }
 
 /// Where an overlay clip's picture goes. The source (after `crop`) is fitted into the frame
@@ -324,7 +399,31 @@ impl Clip {
             fade_out: Time::ZERO,
             transform: None,
             speed: Speed::ONE,
+            keys: Box::default(),
         }
+    }
+
+    /// The clip's transform at clip-local timeline time `t` (keyframes applied); `None` when
+    /// it has neither a transform nor picture keys.
+    pub fn transform_at(&self, t: Time) -> Option<Transform> {
+        if self.transform.is_none() && !self.keys.animates_picture() {
+            return None;
+        }
+        let mut tr = self.transform.unwrap_or_default();
+        let pts = |k: &[Key]| k.iter().map(|k| (k.at, k.v)).collect::<Vec<_>>();
+        if let Some(v) = interpolate(&pts(&self.keys.scale), t) {
+            tr.scale = v;
+        }
+        if let Some(v) = interpolate(&pts(&self.keys.opacity), t) {
+            tr.opacity = v;
+        }
+        let xs: Vec<_> = self.keys.pos.iter().map(|k| (k.at, k.x)).collect();
+        let ys: Vec<_> = self.keys.pos.iter().map(|k| (k.at, k.y)).collect();
+        if let (Some(x), Some(y)) = (interpolate(&xs, t), interpolate(&ys, t)) {
+            tr.x = x;
+            tr.y = y;
+        }
+        Some(tr)
     }
 
     pub fn src_len(&self) -> Time {
@@ -1442,6 +1541,67 @@ mod tests {
         assert!(text.contains("\"speed\": {") && text.contains("\"num\": 3"));
         assert_eq!(Project::from_json(&text).unwrap(), p);
         assert!(!Project::new("x").to_json().contains("speed"));
+    }
+
+    #[test]
+    fn keyframes_interpolate_linearly_and_hold_outside() {
+        let pts = [
+            (Time::ZERO, -20.0),
+            (Time::from_secs(2), 0.0),
+            (Time::from_secs(3), -6.0),
+        ];
+        assert_eq!(interpolate(&pts, Time(-5)), Some(-20.0));
+        assert_eq!(interpolate(&pts, Time::from_millis(500)), Some(-15.0));
+        assert_eq!(interpolate(&pts, Time::from_secs(2)), Some(0.0));
+        assert_eq!(
+            interpolate(&pts, Time::parse_secs("2.5").unwrap()),
+            Some(-3.0)
+        );
+        assert_eq!(interpolate(&pts, Time::from_secs(9)), Some(-6.0));
+        assert_eq!(interpolate(&[], Time::ZERO), None);
+        let mut c = Clip::new("pip", "a", Time::ZERO, Time::from_secs(2));
+        assert_eq!(c.transform_at(Time::ZERO), None);
+        c.keys.scale = vec![
+            Key {
+                at: Time::ZERO,
+                v: 0.2,
+            },
+            Key {
+                at: Time::from_secs(1),
+                v: 0.6,
+            },
+        ];
+        c.keys.pos = vec![
+            PosKey {
+                at: Time::ZERO,
+                x: 0.25,
+                y: 0.5,
+            },
+            PosKey {
+                at: Time::from_secs(1),
+                x: 0.75,
+                y: 0.5,
+            },
+        ];
+        let mid = c.transform_at(Time::from_millis(500)).unwrap();
+        assert!((mid.scale - 0.4).abs() < 1e-12 && (mid.x - 0.5).abs() < 1e-12);
+        assert_eq!(
+            (mid.opacity, mid.y),
+            (1.0, 0.5),
+            "unkeyed values keep the transform's"
+        );
+        assert_eq!(c.keys.picture_times(), vec![Time::ZERO, Time::from_secs(1)]);
+        assert!(c.keys.animates_picture() && !c.keys.is_empty());
+        let text = serde_json::to_string(&c).unwrap();
+        assert!(
+            text.contains("\"keys\":{\"scale\":[{\"at\":0,\"v\":0.2}"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("volume") && !text.contains("opacity"),
+            "{text}"
+        );
+        assert_eq!(serde_json::from_str::<Clip>(&text).unwrap(), c);
     }
 
     #[test]

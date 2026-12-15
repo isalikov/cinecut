@@ -409,6 +409,49 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
                 ),
             ));
         }
+        let mut bad_keys = |msg: String| {
+            out.push(Diagnostic::new(
+                Severity::Error,
+                "BAD_KEYS",
+                c.id.clone(),
+                msg,
+            ))
+        };
+        let k = &c.keys;
+        for (name, times) in [
+            ("volume", k.volume.iter().map(|k| k.at).collect::<Vec<_>>()),
+            ("scale", k.scale.iter().map(|k| k.at).collect()),
+            ("pos", k.pos.iter().map(|k| k.at).collect()),
+            ("opacity", k.opacity.iter().map(|k| k.at).collect()),
+        ] {
+            if times.iter().any(|t| t.is_negative()) || times.windows(2).any(|w| w[1] <= w[0]) {
+                bad_keys(format!(
+                    "{name} keys must have increasing times from 0 (clip-local)"
+                ));
+            }
+        }
+        let out_of = |vals: Vec<f64>, (lo, hi): (f64, f64)| {
+            vals.into_iter().any(|v| !v.is_finite() || v < lo || v > hi)
+        };
+        let vals = |keys: &[crate::project::Key]| keys.iter().map(|k| k.v).collect::<Vec<_>>();
+        if out_of(vals(&k.volume), (-100.0, 40.0)) {
+            bad_keys("volume keys must be within -100..40 dB".into());
+        }
+        if out_of(vals(&k.scale), TRANSFORM_SCALE) {
+            bad_keys(format!(
+                "scale keys must be within {}..{}",
+                TRANSFORM_SCALE.0, TRANSFORM_SCALE.1
+            ));
+        }
+        if out_of(vals(&k.opacity), (0.0, 1.0)) {
+            bad_keys("opacity keys must be within 0..1".into());
+        }
+        if out_of(k.pos.iter().flat_map(|k| [k.x, k.y]).collect(), (-1.0, 2.0)) {
+            bad_keys("pos keys must be fractions of the frame (-1..2)".into());
+        }
+        if k.animates_picture() && c.transform.is_none() && on_timeline.contains(c.id.as_str()) {
+            bad_keys("V1 clips fill the frame; scale/pos/opacity keys apply on V2..V9".into());
+        }
         if let Some(t) = &c.transform {
             let mut bad = |msg: String| {
                 out.push(Diagnostic::new(
@@ -687,32 +730,52 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
             .get(&x.asset)
             .and_then(|a| a.media.video.as_ref())
             .map(|v| (v.display_width, v.display_height));
-        let transform = p.clips[&x.clip].transform.unwrap_or_default();
-        if let Some(r) = src.and_then(|src| transform.rect(src, frame)) {
-            if !r.inside(frame) {
-                out.push(
-                    Diagnostic::new(
-                        Severity::Warn,
-                        "OVERLAY_OUTSIDE_FRAME",
-                        x.clip.clone(),
-                        format!(
-                            "picture at ({}, {}) size {}x{} {} the {}x{} frame",
-                            r.x,
-                            r.y,
-                            r.w,
-                            r.h,
-                            if r.visible_in(frame) {
-                                "extends beyond"
-                            } else {
-                                "lies wholly outside"
-                            },
-                            frame.0,
-                            frame.1
-                        ),
-                    )
-                    .at(start, end),
-                );
-            }
+        // Linear keys move every edge linearly, so the picture is checked at its start and
+        // at every key time inside the item.
+        let c = &p.clips[&x.clip];
+        let len = end.saturating_sub(start);
+        let mut times = vec![Time::ZERO];
+        times.extend(
+            c.keys
+                .picture_times()
+                .into_iter()
+                .filter(|t| *t > Time::ZERO && *t < len),
+        );
+        let rects: Vec<(Time, crate::project::OverlayRect)> = times
+            .iter()
+            .filter_map(|&t| {
+                let tr = c.transform_at(t).unwrap_or_default();
+                Some((t, tr.rect(src?, frame)?))
+            })
+            .collect();
+        if let Some((t, r)) = rects.iter().find(|(_, r)| !r.inside(frame)) {
+            out.push(
+                Diagnostic::new(
+                    Severity::Warn,
+                    "OVERLAY_OUTSIDE_FRAME",
+                    x.clip.clone(),
+                    format!(
+                        "picture{} at ({}, {}) size {}x{} {} the {}x{} frame",
+                        if rects.len() > 1 {
+                            format!(" at +{}", t.short())
+                        } else {
+                            String::new()
+                        },
+                        r.x,
+                        r.y,
+                        r.w,
+                        r.h,
+                        if rects.iter().any(|(_, r)| r.visible_in(frame)) {
+                            "extends beyond"
+                        } else {
+                            "lies wholly outside"
+                        },
+                        frame.0,
+                        frame.1
+                    ),
+                )
+                .at(start, end),
+            );
         }
     }
 
@@ -1322,6 +1385,82 @@ mod tests {
             validate(&p).is_empty(),
             "0.1x is accepted: {:?}",
             validate(&p)
+        );
+    }
+
+    #[test]
+    fn keyframe_rules() {
+        use crate::project::{Key, PosKey, Transform};
+        let key = |ms, v| Key {
+            at: Time::from_millis(ms),
+            v,
+        };
+        let mut p = project();
+        let mut base = Clip::new("base", "a", Time::ZERO, Time::from_secs(4));
+        base.keys.volume = vec![key(0, -20.0), key(2000, 0.0)];
+        p.clips.insert("base".into(), base);
+        p.main_track_mut().items = vec![Item::Clip {
+            clip: "base".into(),
+        }];
+        let mut pip = Clip::new("pip", "a", Time::ZERO, Time::from_secs(2));
+        pip.transform = Some(Transform {
+            scale: 0.4,
+            ..Transform::default()
+        });
+        pip.keys.pos = vec![
+            PosKey {
+                at: Time::ZERO,
+                x: 0.5,
+                y: 0.5,
+            },
+            PosKey {
+                at: Time::from_secs(1),
+                x: 0.6,
+                y: 0.5,
+            },
+        ];
+        p.clips.insert("pip".into(), pip);
+        p.overlay_track_mut("V2").items = vec![Item::Placed {
+            clip: "pip".into(),
+            at: Time::ZERO,
+        }];
+        assert!(validate(&p).is_empty(), "{:?}", validate(&p));
+        // A key that moves the picture out of the frame is checked at its time.
+        p.clips.get_mut("pip").unwrap().keys.pos[1].x = 0.95;
+        let d = validate(&p);
+        let w = d
+            .iter()
+            .find(|x| x.code == "OVERLAY_OUTSIDE_FRAME")
+            .unwrap();
+        assert!(
+            w.message.contains("at +1s") && w.message.contains("extends beyond"),
+            "{w}"
+        );
+        p.clips.get_mut("pip").unwrap().keys.pos[1].x = 0.6;
+        // Out of order, negative, out of range.
+        let objects = |p: &Project| -> Vec<String> {
+            validate(p)
+                .into_iter()
+                .filter(|d| d.code == "BAD_KEYS")
+                .map(|d| d.message)
+                .collect()
+        };
+        p.clips.get_mut("base").unwrap().keys.volume = vec![key(2000, 0.0), key(1000, -6.0)];
+        assert_eq!(objects(&p).len(), 1);
+        p.clips.get_mut("base").unwrap().keys.volume = vec![key(-1, 0.0), key(1000, 60.0)];
+        assert_eq!(objects(&p).len(), 2, "{:?}", objects(&p));
+        p.clips.get_mut("base").unwrap().keys.volume.clear();
+        p.clips.get_mut("pip").unwrap().keys.opacity = vec![key(0, 1.5)];
+        p.clips.get_mut("pip").unwrap().keys.scale = vec![key(0, 9.0)];
+        assert_eq!(objects(&p).len(), 2, "{:?}", objects(&p));
+        p.clips.get_mut("pip").unwrap().keys.opacity.clear();
+        p.clips.get_mut("pip").unwrap().keys.scale.clear();
+        // Picture keys on a V1 clip.
+        p.clips.get_mut("base").unwrap().keys.scale = vec![key(0, 0.5)];
+        assert!(
+            objects(&p)[0].contains("V1 clips fill the frame"),
+            "{:?}",
+            objects(&p)
         );
     }
 

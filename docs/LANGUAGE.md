@@ -68,10 +68,10 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 | `shot(n)` | asset | clip covering detected shot n (needs analysis) |
 | `phrase("text", n=, pad=)` | asset/clip | clip covering the spoken words (needs a transcript); see [Speech](#speech) |
 | `mute` / `mute(false)` | clip/asset | silence the clip's audio |
-| `volume(db)` | clip/asset | gain in dB (−100..40) |
+| `volume(db)` / `volume(keys=[(t, db), ...])` | clip/asset | gain in dB (−100..40), or linear gain keyframes; see [Keyframes](#keyframes) |
 | `fade_in(d)`, `fade_out(d)`, `fade(d)` | clip/asset | video fade from/to black + audio fade, frame- and sample-exact (on overlay tracks: an alpha fade) |
 | `speed(factor)` | clip/asset | play `factor` times as fast (0.1..10; `2` = double speed, `0.5` = half); see [Speed](#speed) |
-| `transform(scale=, pos=(x,y), opacity=, crop=(l,t,r,b))` | clip/asset | size, position, opacity and crop of a clip on an overlay track; `transform()` removes it |
+| `transform(scale=, pos=(x,y), opacity=, crop=(l,t,r,b))` | clip/asset | size, position, opacity and crop of a clip on an overlay track (scale/pos/opacity also take keyframes); `transform()` removes it |
 
 An operation applied to an asset (other than `trim`/`shot`/`phrase`) first takes the whole asset as a clip.
 
@@ -99,6 +99,20 @@ odd  = city | trim(0, 3s) | speed(1.25)        # exactly 5/4: 2.4 s
 - `trim` and `phrase` keep selecting **source** time; `fade_in`/`fade_out`, dissolves and `dur(c)` are timeline durations. Speed works on V1 clips, overlay clips and A2 music.
 - A range render that starts inside a sped clip — or inside a clip whose source runs at another frame rate — decodes it from the clip's start through the same graph as the full render and drops the frames before the range, so it shows exactly the full render's frames.
 - Rules (validated): speeds outside 0.1..10 are errors (`BAD_SPEED`). Observations show `fast[00:00.000+75f 4x]`.
+
+## Keyframes
+
+```python
+base = interview | trim(0, 30s) | volume(keys=[(0s, -30db), (2s, 0db), (28s, 0db), (30s, -30db)])
+pip  = place(cam | trim(5s, 12s) | transform(scale=[(0s, 0.2), (1s, 0.35)], pos=[(0s, (1.1, 0.8)), (1s, (0.8, 0.8))], opacity=[(0s, 0), (0.5s, 1)]), at=4s)
+```
+
+- A keyframe is a `(time, value)` pair; times are clip-local timeline times (from the clip's first frame on its track) and must increase from 0. Values move **linearly** between keys and hold before the first and after the last.
+- `volume(keys=...)`: values in dB (linear in dB), on V1, overlay and A2 clips; they replace the clip's constant gain (`volume(-6db)` drops the keys). Rendered by FFmpeg `volume` evaluated every 256 samples (5 ms at 48 kHz).
+- `transform(scale=, pos=, opacity=)`: a list of pairs keyframes that property (`pos` values are `(x, y)`); a plain value sets it and drops its keys; `crop` is not animated; `transform()` removes the transform and its keys. Size and position are recomputed and even-rounded every frame (`scale`/`overlay` with `eval=frame`); opacity keys use `geq` on the alpha plane.
+- Range renders that start inside keyframes continue them exactly. `fade_in`/`fade_out` still apply on top.
+- Rules (validated): `BAD_KEYS` for times that do not increase from 0, values out of range (volume −100..40 dB, scale 0.01..4, opacity 0..1, position −1..2), or picture keys on a V1 clip. `OVERLAY_OUTSIDE_FRAME` is checked at the start and at every key time (linear motion reaches its extremes there).
+- Observations and `inspect q=timeline` show `volume -30.0→-30.0dB (4 keys)` and `keys: scale, pos, opacity`.
 
 ## Dissolves
 

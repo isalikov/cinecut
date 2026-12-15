@@ -972,6 +972,7 @@ impl Engine {
                             if !speed.is_one() {
                                 extra.push(speed.to_string());
                             }
+                            extra.extend(key_flags(c));
                             if c.mute {
                                 extra.push("mute".to_string());
                             }
@@ -1489,9 +1490,38 @@ impl Engine {
 }
 
 /// Gain, mute and fades of a positioned audio clip, e.g. `["-18.0dB", "fade_in 1s"]`.
+/// Keyframed properties of a clip, e.g. `["volume -20.0→0.0dB (2 keys)", "keys: scale, pos"]`.
+fn key_flags(c: &cinecut_core::Clip) -> Vec<String> {
+    let k = &c.keys;
+    let mut f = Vec::new();
+    if let (Some(a), Some(b)) = (k.volume.first(), k.volume.last()) {
+        f.push(format!(
+            "volume {:.1}→{:.1}dB ({} keys)",
+            a.v,
+            b.v,
+            k.volume.len()
+        ));
+    }
+    let picture: Vec<&str> = [
+        ("scale", k.scale.is_empty()),
+        ("pos", k.pos.is_empty()),
+        ("opacity", k.opacity.is_empty()),
+    ]
+    .iter()
+    .filter(|(_, empty)| !empty)
+    .map(|(n, _)| *n)
+    .collect();
+    if !picture.is_empty() {
+        f.push(format!("keys: {}", picture.join(", ")));
+    }
+    f
+}
+
 fn audio_flags(c: &cinecut_core::Clip) -> Vec<String> {
     let mut f = vec![if c.mute {
         "mute".to_string()
+    } else if !c.keys.volume.is_empty() {
+        key_flags(c).remove(0)
     } else {
         format!("{:+.1}dB", c.gain_db)
     }];
@@ -1550,6 +1580,7 @@ fn overlay_flags(c: &cinecut_core::Clip) -> Vec<String> {
     if !c.speed.is_one() {
         f.push(c.speed.to_string());
     }
+    f.extend(key_flags(c));
     if c.mute {
         f.push("mute".into());
     } else if c.gain_db != 0.0 {

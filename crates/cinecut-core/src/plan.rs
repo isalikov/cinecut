@@ -22,7 +22,7 @@
 //! dissolve (`pre_roll`/`post_roll` extra frames) and the backend trims the joined result, so
 //! the blend keeps its exact progress.
 
-use crate::project::{PlacedKind, Project, TitlePos, Transform};
+use crate::project::{Key, Keys, PlacedKind, Project, TitlePos, Transform};
 use crate::time::{Rate, Speed, Time};
 use crate::validate::{self, Diagnostic};
 
@@ -80,6 +80,10 @@ pub struct Segment {
     /// range starting inside a sped or rate-converted clip).
     pub skip: i64,
     pub skip_samples: i64,
+    /// Volume keyframes (clip-local times; they replace `gain_db`) and the clip-local time of
+    /// the segment's first frame.
+    pub volume_keys: Vec<Key>,
+    pub key_offset: Time,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -138,6 +142,8 @@ pub struct PlannedOverlay {
     pub speed: Speed,
     /// Seeking into the item is frame-exact (normal speed, source at the timeline rate).
     pub seekable: bool,
+    /// Scale, position and opacity keyframes at item-local times.
+    pub keys: Keys,
 }
 
 /// Seeking a source to a timeline frame lands on the frame a full render shows there only at
@@ -182,6 +188,8 @@ pub struct AudioLayer {
     pub gain_db: f64,
     /// Playback speed: `item_samples` of output come from `speed` times as much source.
     pub speed: Speed,
+    /// Volume keyframes at item-local times (they replace `gain_db`).
+    pub volume_keys: Vec<Key>,
 }
 
 impl RenderPlan {
@@ -287,7 +295,11 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
                     Some(clip.clone()),
                     (fi - head).max(0),
                     (fo - tail).max(0),
-                    c.gain_db,
+                    if c.keys.volume.is_empty() {
+                        c.gain_db
+                    } else {
+                        0.0
+                    },
                     c.mute,
                     *speed,
                 )
@@ -296,6 +308,10 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
                 (SegmentSource::Gap, None, 0, 0, 0.0, false, Speed::ONE)
             }
         };
+        let volume_keys = clip
+            .as_ref()
+            .map(|id| project.clips[id].keys.volume.clone())
+            .unwrap_or_default();
         segments.push(Segment {
             timeline_start: a,
             frames,
@@ -312,6 +328,8 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             skip,
             skip_samples: fps.frames_to_samples(placed.start + skip, sr)
                 - fps.frames_to_samples(placed.start, sr),
+            volume_keys,
+            key_offset: fps.frames_to_time(head),
         });
     }
     let plan_start = fps.frames_to_samples(from, sr);
@@ -341,8 +359,13 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             offset: lo - plan_start,
             fade_in_samples: c.fade_in.to_samples(sr).clamp(0, item_samples),
             fade_out_samples: c.fade_out.to_samples(sr).clamp(0, item_samples),
-            gain_db: c.gain_db,
+            gain_db: if c.keys.volume.is_empty() {
+                c.gain_db
+            } else {
+                0.0
+            },
             speed: c.speed,
+            volume_keys: c.keys.volume.clone(),
         });
     }
     let mut overlays = Vec::new();
@@ -375,6 +398,10 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             fade_out_frames: fo,
             speed: c.speed,
             seekable: seekable(project, &x.asset, c.speed),
+            keys: Keys {
+                volume: Vec::new(),
+                ..(*c.keys).clone()
+            },
         });
         // Its sound: the same frames in cumulative sample positions, faded on the full item.
         if c.mute || a.media.audio.is_none() {
@@ -394,8 +421,13 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             offset: sample(lo) - plan_start,
             fade_in_samples: sample(fi).clamp(0, item_samples),
             fade_out_samples: sample(fo).clamp(0, item_samples),
-            gain_db: c.gain_db,
+            gain_db: if c.keys.volume.is_empty() {
+                c.gain_db
+            } else {
+                0.0
+            },
             speed: c.speed,
+            volume_keys: c.keys.volume.clone(),
         });
     }
     let mut titles = Vec::new();
@@ -821,6 +853,57 @@ mod tests {
         assert_eq!(plan(&p, Some((10, 25))).unwrap().segments[0].skip, 10);
         // A whole render never skips.
         assert!(plan(&p, None).unwrap().segments.iter().all(|s| s.skip == 0));
+    }
+
+    #[test]
+    fn keyframes_reach_segments_layers_and_overlays() {
+        use crate::project::Key;
+        let mut p = project();
+        let keys = vec![
+            Key {
+                at: Time::ZERO,
+                v: -20.0,
+            },
+            Key {
+                at: Time::from_secs(1),
+                v: 0.0,
+            },
+        ];
+        let c1 = p.clips.get_mut("c1").unwrap();
+        c1.keys.volume = keys.clone();
+        c1.gain_db = -6.0;
+        let r = plan(&p, Some((10, 100))).unwrap();
+        let s0 = &r.segments[0];
+        assert_eq!(s0.volume_keys, keys);
+        assert_eq!(
+            (s0.key_offset, s0.gain_db),
+            (p.settings.fps.frames_to_time(10), 0.0)
+        );
+        assert!(r.segments[1].volume_keys.is_empty(), "the gap has none");
+        // An overlay carries its picture keys; its sound layer the volume keys.
+        let mut pip = Clip::new("pip", "a", Time::ZERO, Time::from_secs(1));
+        pip.keys.volume = keys.clone();
+        pip.keys.opacity = vec![Key {
+            at: Time::ZERO,
+            v: 0.5,
+        }];
+        p.clips.insert("pip".into(), pip);
+        p.overlay_track_mut("V2").items.push(Item::Placed {
+            clip: "pip".into(),
+            at: Time::ZERO,
+        });
+        p.assets.get_mut("a").unwrap().media.audio = Some(crate::project::AudioInfo {
+            codec: "aac".into(),
+            sample_rate: 48_000,
+            channels: 2,
+            layout: None,
+            duration: None,
+        });
+        let full = plan(&p, None).unwrap();
+        let o = &full.overlays[0];
+        assert!(o.keys.volume.is_empty() && o.keys.opacity.len() == 1);
+        let l = full.audio_layers.iter().find(|l| l.clip == "pip").unwrap();
+        assert_eq!((l.volume_keys.len(), l.gain_db), (2, 0.0));
     }
 
     #[test]

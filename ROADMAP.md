@@ -46,7 +46,8 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ⬜ Proxy media, segment render cache
 - ⬜ Color adjustments and color management (currently SDR passthrough, no conversion)
 - ✅ Loudness normalization targets (`project(loudness=-14)`: measured mix, one gain, −1 dBFS limiter, verified export)
-- ⬜ Keyframes, beat/music timing
+- ✅ Linear keyframes for volume and overlay scale/position/opacity
+- ⬜ Easing curves, beat/music timing
 - ✅ SRT/WebVTT subtitle export
 - ⬜ OpenTimelineIO export, EDL
 - ⬜ Agent benchmark against raw FFmpeg on licensed real footage

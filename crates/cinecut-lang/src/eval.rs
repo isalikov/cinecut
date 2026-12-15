@@ -7,8 +7,8 @@
 use crate::ast::{Arg, BinOp, Call, Expr, ExprKind, Program, Span, StmtKind};
 use crate::error::{LangError, suggest};
 use cinecut_core::project::{
-    AUDIO_TRACK, Annotation, Asset, Clip, Item, MAX_VIDEO_TRACK, Project, Scalar, TEXT_TRACK,
-    Title, TitlePos, TrackKind, TransitionKind, overlay_track_number,
+    AUDIO_TRACK, Annotation, Asset, Clip, Item, Key, MAX_VIDEO_TRACK, PosKey, Project, Scalar,
+    TEXT_TRACK, Title, TitlePos, TrackKind, TransitionKind, overlay_track_number,
 };
 use cinecut_core::subtitle::{self, SubtitleSource, Subtitles};
 use cinecut_core::time::{Rate, Speed, Time, div_round};
@@ -1121,12 +1121,38 @@ impl Ev<'_> {
                 })?))
             }
             "volume" => {
-                rest.check(1, &["db"])?;
-                let (v, sp) = rest.req(0, "db")?;
-                let db = self.to_num(&v, sp, "volume (dB, e.g. -6db)")?;
+                rest.check(1, &["db", "keys"])?;
                 let mut c = cv.ok_or_else(|| LangError::new(span, "volume needs a clip"))?;
-                c.clip.gain_db = db;
                 c.id = None;
+                match (rest.get(0, "db"), rest.kw("keys")) {
+                    (Some(_), Some((_, sp))) => {
+                        return Err(LangError::new(
+                            sp,
+                            "volume() takes a gain or keys=, not both",
+                        ));
+                    }
+                    (None, None) => {
+                        return Err(LangError::new(
+                            span,
+                            "volume() needs a gain (-6db) or keys=[(0s, -20db), (2s, 0db)]",
+                        ));
+                    }
+                    (Some((v, sp)), None) => {
+                        c.clip.gain_db = self.to_num(&v, sp, "volume (dB, e.g. -6db)")?;
+                        c.clip.keys.volume.clear();
+                    }
+                    (None, Some((v, sp))) => {
+                        let mut keys = Vec::new();
+                        for (at, val, vsp) in self.key_list(&v, sp, "volume keys")? {
+                            keys.push(Key {
+                                at,
+                                v: self.to_num(&val, vsp, "volume key (dB)")?,
+                            });
+                        }
+                        c.clip.keys.volume = keys;
+                        c.clip.gain_db = 0.0;
+                    }
+                }
                 Ok(Val::Clip(c))
             }
             "speed" => {
@@ -1159,29 +1185,59 @@ impl Ev<'_> {
                 let mut c = cv.ok_or_else(|| LangError::new(span, "transform needs a clip"))?;
                 c.id = None;
                 if rest.kw.is_empty() {
-                    // transform() with no arguments removes it.
+                    // transform() with no arguments removes it and its keyframes.
                     c.clip.transform = None;
+                    c.clip.keys.scale.clear();
+                    c.clip.keys.pos.clear();
+                    c.clip.keys.opacity.clear();
                     return Ok(Val::Clip(c));
                 }
                 let mut t = c.clip.transform.unwrap_or_default();
-                if let Some((v, sp)) = rest.kw("scale") {
-                    t.scale = self.to_num(&v, sp, "scale (e.g. 0.4 or 40%)")?;
-                }
-                if let Some((v, sp)) = rest.kw("opacity") {
-                    t.opacity = self.to_num(&v, sp, "opacity (0..1 or 0%..100%)")?;
+                // A value sets the property (and drops its keys); a list of (time, value)
+                // pairs keyframes it.
+                for (name, what) in [
+                    ("scale", "scale (e.g. 0.4 or 40%)"),
+                    ("opacity", "opacity (0..1 or 0%..100%)"),
+                ] {
+                    let Some((v, sp)) = rest.kw(name) else {
+                        continue;
+                    };
+                    let keys = if is_key_list(&v) {
+                        let mut keys = Vec::new();
+                        for (at, val, vsp) in self.key_list(&v, sp, name)? {
+                            keys.push(Key {
+                                at,
+                                v: self.to_num(&val, vsp, what)?,
+                            });
+                        }
+                        keys
+                    } else {
+                        let n = self.to_num(&v, sp, what)?;
+                        if name == "scale" {
+                            t.scale = n;
+                        } else {
+                            t.opacity = n;
+                        }
+                        Vec::new()
+                    };
+                    if name == "scale" {
+                        c.clip.keys.scale = keys;
+                    } else {
+                        c.clip.keys.opacity = keys;
+                    }
                 }
                 if let Some((v, sp)) = rest.kw("pos") {
-                    let Val::List(l) = &v else {
-                        return Err(LangError::new(
-                            sp,
-                            "pos must be (x, y): the picture's centre as fractions of the frame",
-                        ));
-                    };
-                    if l.len() != 2 {
-                        return Err(LangError::new(sp, "pos must be (x, y)"));
+                    if is_key_list(&v) {
+                        let mut keys = Vec::new();
+                        for (at, val, vsp) in self.key_list(&v, sp, "pos")? {
+                            let (x, y) = self.pos_pair(&val, vsp)?;
+                            keys.push(PosKey { at, x, y });
+                        }
+                        c.clip.keys.pos = keys;
+                    } else {
+                        (t.x, t.y) = self.pos_pair(&v, sp)?;
+                        c.clip.keys.pos.clear();
                     }
-                    t.x = self.to_num(&l[0], sp, "pos x")?;
-                    t.y = self.to_num(&l[1], sp, "pos y")?;
                 }
                 if let Some((v, sp)) = rest.kw("crop") {
                     let Val::List(l) = &v else {
@@ -1812,6 +1868,47 @@ impl Ev<'_> {
         Ok(Val::Title(id))
     }
 
+    /// `[(time, value), ...]`: keyframes in increasing time order (validation checks the order).
+    fn key_list(&self, v: &Val, sp: Span, what: &str) -> Result<Vec<(Time, Val, Span)>, LangError> {
+        let shape = || {
+            LangError::new(
+                sp,
+                format!("{what} must be a list of (time, value) pairs, e.g. [(0s, 0.3), (2s, 1)]"),
+            )
+        };
+        let Val::List(items) = v else {
+            return Err(shape());
+        };
+        if items.is_empty() {
+            return Err(shape());
+        }
+        let mut out = Vec::new();
+        for it in items {
+            let Val::List(pair) = it else {
+                return Err(shape());
+            };
+            let [at, val] = pair.as_slice() else {
+                return Err(shape());
+            };
+            out.push((self.to_time(at, sp, "key time")?, val.clone(), sp));
+        }
+        Ok(out)
+    }
+
+    fn pos_pair(&self, v: &Val, sp: Span) -> Result<(f64, f64), LangError> {
+        match v {
+            Val::List(l) if l.len() == 2 => Ok((
+                self.to_num(&l[0], sp, "pos x")?,
+                self.to_num(&l[1], sp, "pos y")?,
+            )),
+            Val::List(_) => Err(LangError::new(sp, "pos must be (x, y)")),
+            _ => Err(LangError::new(
+                sp,
+                "pos must be (x, y): the picture's centre as fractions of the frame",
+            )),
+        }
+    }
+
     /// Take clip `id` off every overlay video track; returns the number of items removed.
     fn unplace(&mut self, id: &str) -> usize {
         let mut n = 0;
@@ -2113,6 +2210,11 @@ impl Ev<'_> {
         );
         Ok(Val::Ann(id))
     }
+}
+
+/// A keyframe list is a list whose items are lists (a constant `pos` is a list of numbers).
+fn is_key_list(v: &Val) -> bool {
+    matches!(v, Val::List(items) if matches!(items.first(), Some(Val::List(_))))
 }
 
 /// `#rrggbb`, `#rrggbbaa`, or a few names (white, black, yellow, red, green, blue, gray).

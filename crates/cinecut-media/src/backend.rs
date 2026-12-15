@@ -39,6 +39,8 @@ pub const REQUIRED_FILTERS: &[&str] = &[
     "crop",
     "lut",
     "atempo",
+    "asetnsamples",
+    "geq",
 ];
 
 /// H.264 encoders in order of preference, then a universally available fallback.

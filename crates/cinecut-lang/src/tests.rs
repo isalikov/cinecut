@@ -996,3 +996,75 @@ d = dur(fast)
         .project;
     assert!(codes(&fast20).contains(&"BAD_SPEED".to_string()));
 }
+
+#[test]
+fn keyframes_for_volume_and_transform() {
+    let out = run(r#"
+project(fps=30, size=(1280,720))
+city = load("city.mp4")
+sea = load("sea.mp4")
+base = city | trim(0, 10s) | volume(keys=[(0s, -20db), (2s, 0db)])
+timeline(base)
+pip = place(sea | trim(0, 3s) | transform(scale=[(0s, 0.2), (1s, 0.5)], pos=[(0s, (0.2, 0.8)), (1s, (0.7, 0.3))], opacity=0.8), at=1s)
+"#)
+    .unwrap();
+    let p = out.project;
+    let base = &p.clips["base"];
+    assert_eq!(
+        base.keys
+            .volume
+            .iter()
+            .map(|k| (k.at, k.v))
+            .collect::<Vec<_>>(),
+        vec![(Time::ZERO, -20.0), (Time::from_secs(2), 0.0)]
+    );
+    assert_eq!(base.gain_db, 0.0);
+    let pip = &p.clips["pip"];
+    assert_eq!(pip.keys.scale.len(), 2);
+    assert_eq!((pip.keys.pos[1].x, pip.keys.pos[1].y), (0.7, 0.3));
+    assert_eq!(pip.transform.unwrap().opacity, 0.8);
+    assert!(codes(&p).is_empty(), "{:?}", codes(&p));
+    let mut host = FakeHost::new();
+    let mut ev = |src: &str| eval_source(&p, src, &mut host);
+    // A plain value replaces that property's keys; transform() drops all picture keys;
+    // volume(db) drops volume keys.
+    let q = ev("pip = place(pip | transform(scale=0.3), at=1s)")
+        .unwrap()
+        .project;
+    assert!(q.clips["pip"].keys.scale.is_empty() && q.clips["pip"].keys.pos.len() == 2);
+    assert_eq!(q.clips["pip"].transform.unwrap().scale, 0.3);
+    let q = ev("pip = place(pip | transform(), at=1s)").unwrap().project;
+    assert!(q.clips["pip"].keys.is_empty() && q.clips["pip"].transform.is_none());
+    let q = ev("base = base | volume(-3db)").unwrap().project;
+    assert!(q.clips["base"].keys.volume.is_empty() && q.clips["base"].gain_db == -3.0);
+    // Shapes and order.
+    assert!(
+        ev("x = city | volume()")
+            .unwrap_err()
+            .contains("needs a gain")
+    );
+    assert!(
+        ev("x = city | volume(-3db, keys=[(0s, 0db)])")
+            .unwrap_err()
+            .contains("not both")
+    );
+    assert!(
+        ev("x = city | volume(keys=[0s, 0db])")
+            .unwrap_err()
+            .contains("(time, value) pairs")
+    );
+    assert!(
+        ev("x = city | volume(keys=[(0s, 0db, 1)])")
+            .unwrap_err()
+            .contains("(time, value) pairs")
+    );
+    assert!(
+        ev("x = sea | transform(pos=[(0s, 0.5)])")
+            .unwrap_err()
+            .contains("pos must be (x, y)")
+    );
+    let unordered = ev("append(city | trim(0, 1s) | volume(keys=[(1s, 0db), (0s, -6db)]))")
+        .unwrap()
+        .project;
+    assert!(codes(&unordered).contains(&"BAD_KEYS".to_string()));
+}
