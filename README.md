@@ -14,7 +14,7 @@ Paste this to your agent (Claude Code, Codex or another one that can run shell c
 Install Cinecut: curl -fsSL https://raw.githubusercontent.com/isalikov/cinecut/master/install.sh | sh
 ```
 
-The installer adds FFmpeg and Rust if they are missing, builds `cinecut` (a few minutes the first time), checks it with `cinecut doctor`, and registers it with Claude Code and Codex as an MCP server (plus the Cinecut skill for Claude Code). Restart the agent in the folder with your clips and ask, for example:
+The installer adds FFmpeg if it is missing, downloads the `cinecut` binary of the latest release (or builds it from source where there is none), checks it with `cinecut doctor`, and registers it with Claude Code and Codex as an MCP server (plus the Cinecut skill for Claude Code). Restart the agent in the folder with your clips and ask, for example:
 
 - *Look at the clips in this folder and cut a 30-second teaser from the best shots, with a title at the start.*
 - *Put music.mp3 under it at −18 dB, fade it out over the last two seconds and export final.mp4.*

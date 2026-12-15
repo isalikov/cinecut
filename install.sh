@@ -4,15 +4,20 @@
 #   curl -fsSL https://raw.githubusercontent.com/isalikov/cinecut/master/install.sh | sh
 #
 # 1. FFmpeg (Homebrew on macOS, apt on Debian/Ubuntu) if it is missing;
-# 2. Rust (rustup, minimal profile) if cargo is missing or older than 1.87;
-# 3. builds and installs the `cinecut` binary with `cargo install` (into ~/.cargo/bin);
-# 4. runs `cinecut doctor`;
-# 5. registers the MCP server `cinecut` with Claude Code and Codex when their CLIs are
+# 2. the `cinecut` binary of the latest GitHub release for this platform, checked against
+#    the release's SHA256SUMS (into ~/.local/bin, or ~/.cargo/bin when an earlier source
+#    install put it there); without a release for this platform it builds from source:
+#    a C linker and Rust (rustup) if missing, then `cargo install` into ~/.cargo/bin;
+# 3. runs `cinecut doctor`;
+# 4. registers the MCP server `cinecut` with Claude Code and Codex when their CLIs are
 #    installed, and installs the Cinecut skill for Claude Code (~/.claude/skills/cinecut).
 #
 # Re-running it updates everything. Environment:
-#   CINECUT_SRC=/path/to/checkout   build a local checkout instead of GitHub's master branch
-#   CINECUT_NO_AGENT=1              skip step 5
+#   CINECUT_FROM_SOURCE=1           build GitHub's master branch instead of downloading a release
+#   CINECUT_SRC=/path/to/checkout   build a local checkout
+#   CINECUT_RELEASE_URL=URL         where release assets are downloaded from (default: the
+#                                   latest GitHub release)
+#   CINECUT_NO_AGENT=1              skip step 4
 set -eu
 
 REPO=https://github.com/isalikov/cinecut
@@ -43,6 +48,88 @@ apt_install() {
     as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "$@" </dev/null >/dev/null
 }
 
+# The release asset name for this machine; fails where no release binary is built.
+target_triple() {
+  case "$(uname -s)/$(uname -m)" in
+  Darwin/arm64) echo aarch64-apple-darwin ;;
+  Darwin/x86_64) echo x86_64-apple-darwin ;;
+  Linux/x86_64) echo x86_64-unknown-linux-musl ;;
+  Linux/aarch64 | Linux/arm64) echo aarch64-unknown-linux-musl ;;
+  *) return 1 ;;
+  esac
+}
+
+sha256() {
+  if have sha256sum; then
+    sha256sum "$1" | cut -d' ' -f1
+  else
+    shasum -a 256 "$1" | cut -d' ' -f1
+  fi
+}
+
+# Download and install the release binary; sets $bin. Fails (returns 1) when there is no
+# release asset for this platform; a checksum mismatch stops the installer.
+install_release() {
+  target=$(target_triple) || return 1
+  base=${CINECUT_RELEASE_URL:-$REPO/releases/latest/download}
+  asset="cinecut-$target.tar.gz"
+  curl -fsSL --retry 2 -o "$tmp/$asset" "$base/$asset" 2>/dev/null </dev/null || return 1
+  curl -fsSL --retry 2 -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" </dev/null ||
+    die "the release has $asset but no SHA256SUMS"
+  want=$(awk -v f="$asset" '$2 == f || $2 == "*" f { print $1 }' "$tmp/SHA256SUMS")
+  got=$(sha256 "$tmp/$asset")
+  [ -n "$want" ] && [ "$want" = "$got" ] ||
+    die "checksum mismatch for $asset (SHA256SUMS: '$want', downloaded: '$got'); nothing installed"
+  # Called as a condition, so `set -e` does not apply here: every step checks itself.
+  tar -xzf "$tmp/$asset" -C "$tmp" || die "cannot unpack $asset"
+  dir="$HOME/.local/bin"
+  if [ -x "${CARGO_HOME:-$HOME/.cargo}/bin/cinecut" ]; then
+    dir="${CARGO_HOME:-$HOME/.cargo}/bin"
+  fi
+  if ! { mkdir -p "$dir" &&
+    cp "$tmp/cinecut-$target/cinecut" "$dir/.cinecut.new" &&
+    chmod +x "$dir/.cinecut.new" &&
+    mv "$dir/.cinecut.new" "$dir/cinecut"; }; then
+    die "cannot install the binary into $dir"
+  fi
+  bin="$dir/cinecut"
+  "$bin" --version >/dev/null </dev/null || die "the downloaded binary does not run on this machine"
+}
+
+# Build from source (a local checkout with CINECUT_SRC); sets $bin.
+build_from_source() {
+  if [ "$os" = Darwin ]; then
+    xcode-select -p >/dev/null 2>&1 ||
+      die "the Xcode command line tools are needed to build: run 'xcode-select --install', then this installer again"
+  elif ! have cc; then
+    say "installing a C toolchain (build-essential)"
+    apt_install build-essential ||
+      die "a C linker (cc) is needed to build: install your distribution's build tools (for example 'sudo apt-get install build-essential'), then run this installer again"
+  fi
+  export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+  cargo_cmd=cargo
+  if ! have cargo; then
+    say "installing Rust with rustup (minimal profile)"
+    curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal >/dev/null
+  elif [ "$(rust_minor)" -lt 87 ] 2>/dev/null; then
+    have rustup || die "Rust $(rustc --version | cut -d' ' -f2) is too old (1.87 or newer is needed) and rustup is not installed"
+    say "installing the stable Rust toolchain (the default one is older than 1.87)"
+    rustup toolchain install stable --profile minimal >/dev/null </dev/null
+    cargo_cmd="cargo +stable"
+  fi
+  have cargo || die "cargo is not on PATH after installing Rust"
+  say "building cinecut (release build; the first one takes a few minutes)"
+  if [ -n "${CINECUT_SRC:-}" ]; then
+    $cargo_cmd install --locked --force --quiet --path "$CINECUT_SRC/crates/cinecut-cli" </dev/null
+  else
+    $cargo_cmd install --locked --force --quiet --git "$REPO" --branch master cinecut-cli </dev/null
+  fi
+  bin="${CARGO_HOME:-$HOME/.cargo}/bin/cinecut"
+  [ -x "$bin" ] || die "the build finished but $bin is missing"
+}
+
+rust_minor() { rustc --version 2>/dev/null | sed -n 's/^rustc 1\.\([0-9][0-9]*\).*/\1/p'; }
+
 # Everything runs from main(), called on the last line: the shell reads the whole script
 # before running anything, so commands that read stdin cannot eat the rest of a piped script.
 main() {
@@ -66,45 +153,22 @@ else
   fi
 fi
 
-# 2. A C linker and Rust ------------------------------------------------------------------
-if [ "$os" = Darwin ]; then
-  xcode-select -p >/dev/null 2>&1 ||
-    die "the Xcode command line tools are needed to build: run 'xcode-select --install', then this installer again"
-elif ! have cc; then
-  say "installing a C toolchain (build-essential)"
-  apt_install build-essential ||
-    die "a C linker (cc) is needed to build: install your distribution's build tools (for example 'sudo apt-get install build-essential'), then run this installer again"
-fi
-
-export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
-cargo_cmd=cargo
-rust_minor() { rustc --version 2>/dev/null | sed -n 's/^rustc 1\.\([0-9][0-9]*\).*/\1/p'; }
-if ! have cargo; then
-  say "installing Rust with rustup (minimal profile)"
-  curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal >/dev/null
-elif [ "$(rust_minor)" -lt 87 ] 2>/dev/null; then
-  have rustup || die "Rust $(rustc --version | cut -d' ' -f2) is too old (1.87 or newer is needed) and rustup is not installed"
-  say "installing the stable Rust toolchain (the default one is older than 1.87)"
-  rustup toolchain install stable --profile minimal >/dev/null </dev/null
-  cargo_cmd="cargo +stable"
-fi
-have cargo || die "cargo is not on PATH after installing Rust"
-
-# 3. Build and install -------------------------------------------------------------------
-say "building cinecut (release build; the first one takes a few minutes)"
-if [ -n "${CINECUT_SRC:-}" ]; then
-  $cargo_cmd install --locked --force --quiet --path "$CINECUT_SRC/crates/cinecut-cli" </dev/null
+# 2. Cinecut -----------------------------------------------------------------------------
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+if [ -z "${CINECUT_SRC:-}" ] && [ "${CINECUT_FROM_SOURCE:-}" != 1 ] && install_release; then
+  say "installed $bin ($("$bin" --version </dev/null))"
 else
-  $cargo_cmd install --locked --force --quiet --git "$REPO" --branch master cinecut-cli </dev/null
+  [ -z "${CINECUT_SRC:-}" ] && [ "${CINECUT_FROM_SOURCE:-}" != 1 ] &&
+    say "no release binary for this platform; building from source"
+  build_from_source
+  say "installed $bin"
 fi
-bin="${CARGO_HOME:-$HOME/.cargo}/bin/cinecut"
-[ -x "$bin" ] || die "the build finished but $bin is missing"
-say "installed $bin"
 
-# 4. Check -------------------------------------------------------------------------------
+# 3. Check -------------------------------------------------------------------------------
 "$bin" doctor </dev/null || warn "'cinecut doctor' reported a problem (see above)"
 
-# 5. Agents ------------------------------------------------------------------------------
+# 4. Agents ------------------------------------------------------------------------------
 agents=""
 if [ "${CINECUT_NO_AGENT:-}" != 1 ]; then
   if have claude; then
@@ -144,7 +208,7 @@ else
   printf '  { "mcpServers": { "cinecut": { "command": "%s", "args": ["mcp"] } } }\n' "$bin"
   say "or use the CLI: cinecut --help. Agent instructions: $RAW/SKILL.md"
 fi
-have cinecut || say "open a new terminal (or add ${CARGO_HOME:-$HOME/.cargo}/bin to PATH) to run 'cinecut' by name"
+have cinecut || say "add $(dirname "$bin") to PATH (or open a new terminal) to run 'cinecut' by name"
 }
 
 main "$@"

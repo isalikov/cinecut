@@ -63,8 +63,8 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ✅ Dense contact sheets decoded in one sequential pass (3.7x faster on long-GOP 1080p)
 - ✅ Hardware decode for analysis where measured faster (VideoToolbox for 10-bit HEVC), with a software fallback
 - ⬜ Profiling; native bindings evaluation
-- ✅ One-command install (`install.sh`: FFmpeg, Rust, a source build, MCP server + skill for Claude Code and Codex)
-- ⬜ Release binaries (macOS, Linux, Windows), downloaded by the installer
+- ✅ One-command install (`install.sh`: FFmpeg, the release binary or a source build, MCP server + skill for Claude Code and Codex)
+- ✅ Release binaries on tags (macOS arm64/x86_64, Linux x86_64/aarch64 musl, Windows x86_64) with SHA256SUMS
 - ✅ MCP 2026-07-28 (stateless requests, `server/discover`) next to the `initialize` versions; `inspect`/`watch` of sources answered while a render runs
 - ✅ Undo history and checkpoints persist next to the project file (size-capped sidecar)
 - ⬜ Stable API and project schema
