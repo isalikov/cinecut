@@ -26,7 +26,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "cinecut-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cinecut-core",
  "cinecut-engine",
@@ -39,7 +39,7 @@ dependencies = [
 
 [[package]]
 name = "cinecut-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -47,7 +47,7 @@ dependencies = [
 
 [[package]]
 name = "cinecut-engine"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cinecut-core",
  "cinecut-lang",
@@ -59,14 +59,14 @@ dependencies = [
 
 [[package]]
 name = "cinecut-lang"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cinecut-core",
 ]
 
 [[package]]
 name = "cinecut-mcp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cinecut-engine",
  "cinecut-lang",
@@ -77,7 +77,7 @@ dependencies = [
 
 [[package]]
 name = "cinecut-media"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cinecut-core",
  "cinecut-perception",
@@ -87,7 +87,7 @@ dependencies = [
 
 [[package]]
 name = "cinecut-perception"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ab_glyph",
  "cinecut-core",
