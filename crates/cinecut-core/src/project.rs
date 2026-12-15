@@ -72,6 +72,9 @@ pub struct Settings {
     /// the file when unset, so projects without a target keep their content id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loudness: Option<f64>,
+    /// Grade and LUT of the whole frame (before titles); omitted when neutral.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<crate::look::Look>,
 }
 
 impl Default for Settings {
@@ -83,6 +86,7 @@ impl Default for Settings {
             sample_rate: 48_000,
             lint: LintPolicy::default(),
             loudness: None,
+            look: None,
         }
     }
 }
@@ -227,6 +231,9 @@ pub struct Clip {
     /// Keyframes (omitted when there are none), at clip-local timeline times.
     #[serde(default, skip_serializing_if = "Keys::is_empty")]
     pub keys: Box<Keys>,
+    /// Grade and LUT of this clip's picture (omitted when neutral; boxed: most clips have none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<Box<crate::look::Look>>,
 }
 
 /// A keyframe: value `v` at clip-local timeline time `at` (from the clip's first frame).
@@ -490,6 +497,7 @@ impl Clip {
             transform: None,
             speed: Speed::ONE,
             keys: Box::default(),
+            look: None,
         }
     }
 

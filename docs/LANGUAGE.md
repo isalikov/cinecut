@@ -63,6 +63,7 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 | `remove_subtitles()` | drop the subtitles |
 | `del("name")` | delete a clip (and its uses on every track), title, value, annotation, or an unused asset |
 | `annotate(asset, from, to, "text", tags=[], confidence=, method="agent", model=, evidence=[t...])` | persistent observation; `annotate(clip, "text")` uses the clip's source range |
+| `grade(exposure=, contrast=, saturation=, temp=, tint=)` / `lut("file.cube", mix=)` | grade / LUT of the whole frame (after overlays, before titles); see [Colour](#colour) |
 | `lint_policy(min_clip=, ignore=["CODE"...])` | configure lint |
 | `dur(x)`, `dur()`, `shots(asset)` | queries (reported as notes) |
 
@@ -79,6 +80,8 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 | `trim_in(d)` / `trim_out(d)` | clip | move the in / out point by `d` of timeline time (`+` later, `-` earlier); on V1 the rest ripples |
 | `speed(factor)` | clip/asset | play `factor` times as fast (0.1..10; `2` = double speed, `0.5` = half); see [Speed](#speed) |
 | `transform(scale=, pos=(x,y), opacity=, crop=(l,t,r,b))` | clip/asset | size, position, opacity and crop of a clip on an overlay track (scale/pos/opacity also take keyframes); `transform()` removes it |
+| `grade(exposure=, contrast=, saturation=, temp=, tint=)` | clip/asset | colour grade of the clip's picture; only the values given change, `grade()` resets; see [Colour](#colour) |
+| `lut("file.cube", mix=)` | clip/asset | a `.cube` LUT after the grade, blended by `mix`; `lut(mix=)` changes the mix, `lut()` removes it |
 
 An operation applied to an asset (other than `trim`/`shot`/`phrase`) first takes the whole asset as a clip.
 
@@ -274,6 +277,22 @@ tail   = answer | phrase("it")                          # on a clip: only its ra
 - Several occurrences need `n=` (the error lists their times); no occurrence, or no transcript, is an error — `phrase()` never transcribes and never guesses.
 - `pad=` widens both ends (clamped to the asset or clip).
 - Lint `CUT_IN_SPEECH` (WARN) flags a clip that starts or ends inside a transcribed word by at least 50 ms.
+
+## Colour
+
+```python
+c = cam | trim(2s, 6s) | grade(exposure=0.5, contrast=1.1, saturation=1.2, temp=0.2)
+c = c | lut("looks/film.cube", mix=0.8)     # after the grade, blended
+grade(saturation=0.9)                       # no clip on the left: the whole frame
+lut("looks/print.cube")
+c = c | grade() | lut()                     # reset
+```
+
+- Renders are SDR BT.709 (limited range); sources are converted first (fit and letterbox, non-square pixels, frame rate, BT.601 and full range, HDR tone mapping — see [PROJECT_FORMAT.md](PROJECT_FORMAT.md#pictures)).
+- `grade`: `exposure` in stops (−5..5, linear light × 2^stops); `contrast` around mid grey, the BT.709 value of 18 % grey (1 unchanged, 0 flat, 0..4); `saturation` around each pixel's luma (1 unchanged, 0 grey, 0..4); `temp` −1 (cooler) .. 1 (warmer: red up, blue down by up to 20 % of linear light); `tint` −1 (greener) .. 1 (more magenta: green down by up to 20 %). White balance and exposure act on linear light, contrast and saturation on BT.709 values, in that order; results are clipped to 0..1.
+- `lut`: a `.cube` file (1D or 3D, 2..129 points per axis, `DOMAIN_MIN`/`DOMAIN_MAX` honoured; inside the roots, at most 32 MB) applied to the graded BT.709 values, blended with them by `mix` (0..1, default 1). The file's fingerprint is recorded: a changed file is `LUT_CHANGED`, a missing one `MISSING_LUT` (both errors) until `lut("…")` is run again.
+- On V1 clips and overlays (the overlay keeps its transparency); `grade(...)`/`lut(...)` without a clip grade the whole frame after the overlays and before titles and subtitles, which keep their colours. `split()` keeps the look on both halves.
+- Renders bake the grade, the LUT and its mix into one 33³ 3D LUT applied by FFmpeg's `lut3d` (tetrahedral interpolation, 16-bit RGB with the BT.709 matrix around it), so the arithmetic is Cinecut's and the same on every FFmpeg build. `BAD_GRADE` for values out of range.
 
 ## Loudness target
 

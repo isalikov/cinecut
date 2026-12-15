@@ -2,13 +2,14 @@
 //!
 //! Frame and audio analysis algorithms (`video`, `audio`), labelled contact sheets and
 //! waveforms (`sheet`, `audio::waveform`), a raster with a built-in font (`image`), and
-//! JPEG/PNG/base64 encoding (`encode`). Nothing here decodes media or spawns processes:
+//! JPEG/PNG/base64 encoding (`encode`), colour grading and `.cube` LUTs (`look`). Nothing here decodes media or spawns processes:
 //! the media backend feeds decoded frames and samples in, which keeps these algorithms
 //! deterministic and unit-testable.
 
 pub mod audio;
 pub mod encode;
 pub mod image;
+pub mod look;
 pub mod sheet;
 pub mod text;
 pub mod video;

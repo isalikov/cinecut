@@ -21,7 +21,8 @@
 - History: a second engine on the same project file undoes, redoes and rolls back what the first did; the stored states stay under a size cap with no leftover files; a project file changed outside Cinecut brings back only its checkpoints.
 - Distribution: every release tag builds and smoke-tests (`--version`, `spec time`) the binaries for macOS arm64 and x86_64 (the latter cross-built and also run under Rosetta), Linux x86_64 and aarch64 (static musl) and Windows x86_64; `install.sh` was run in clean Ubuntu 24.04 containers for a source build, a release download (checksum-checked), a corrupted checksum (stops, nothing installed) and a missing release (falls back to the source build), with stub `claude`/`codex` CLIs recording the registration; shellcheck runs in CI.
 - Renders in parts: with the input limit lowered, a timeline whose cuts, dissolve, title and music bed cross the part boundaries renders in three FFmpeg runs whose joined file matches the one-run render at every frame and in the decoded sound (largest sample difference below 0.001), the last clip after a dissolve is heard to the end (FFmpeg 6.1 had silenced it when picture and sound shared a run); previews and loudness gains go the same way.
-- 201 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
+- Grading: an integration test renders a colour through each grade control, a `.cube` LUT (a red/blue swap, full and half mix), a graded overlay and a grade of the whole frame, and compares the pixels with Cinecut's own arithmetic applied to the ungraded render (within 4 levels); a changed or missing LUT is an error.
+- 206 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
 
 ## Benchmarks (measured)
 
@@ -37,7 +38,7 @@ Apple M3 Pro, macOS 27.0, FFmpeg 9.0.2, release build, synthetic demo media (`sc
 | eval a 4-clip timeline (process start to saved project) | 146 ms |
 | preview render of a 13 s timeline at 640x360, verified | 0.79 s (16.4x realtime) |
 | final render, 13 s at 1280x720 libx264 crf 18, verified | 2.74 s (4.7x realtime) |
-| MCP tool schemas (`tools/list`, o200k) | 1,345 tokens |
+| MCP tool schemas (`tools/list`, o200k) | 1,351 tokens |
 
 The render rows were measured before renders ran picture and sound in separate FFmpeg runs (P9.1); an A/B of the final render on a heavily loaded machine showed no measurable difference (medians 4.3 s before, 3.8 s after, very noisy). They will be re-measured on an idle machine.
 

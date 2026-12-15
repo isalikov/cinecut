@@ -61,7 +61,7 @@ a = load("a.mp4")   import (never modifies sources)
 c = a | trim(from, to)   source time; trim(from, dur=3s); on a clip: clip-relative
 c = a | shot(3)   3rd shot (needs watch mode="shots")
 c = a | phrase("lazy dog", n=2)   spoken words (needs inspect q=transcript)
-| mute | volume(-6db) | volume(keys=[(0s,-20db),(2s,0db)]) | fade_in(0.5s) | fade_out(1s) | speed(2) | trim_in(+0.5s) | trim_out(-1s)
+| mute | volume(-6db) | volume(keys=[(0s,-20db),(2s,0db)]) | fade_in(0.5s) | fade_out(1s) | speed(2) | trim_in(+0.5s) | trim_out(-1s) | grade(exposure=1) | lut("x.cube")
 timeline(c1, gap(1s), c2, dissolve(0.5s), c3)   set V1 (asset = whole file); append(c3) insert(c, after=|before=|at=N) remove(c|N) split(c, at=1s) roll(a, b, 5f) slip(c, 5f)
 s = sequence(a, b)   nested, used like a clip on V1
 pip = place(c | transform(scale=0.4, pos=(0.75,0.25), crop=(l,t,r,b)), at=1s, track="V2")   on V2..V9; scale/pos/opacity take keys too
@@ -72,7 +72,7 @@ annotate(a, from, to, "text", tags=[...])   annotate(c, "text")
 marker(12s, "drop")   later: at=marker("drop")
 project("Name", fps=30, size=(1920,1080), loudness=-14)   lint_policy(ignore=["GAP"])   del("name")
 dur(x) shots(a); t0 = 12.4s persists; + - * / on times
-Re-assigning a name updates it in place. V1 is magnetic: clips butt together, gap() inserts black+silence, dissolve(d) overlaps neighbours by d; V2+, A2, T1 are positioned. Other fps/sizes are resampled/letterboxed. Topics: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays, editing."#;
+Re-assigning a name updates it in place. V1 is magnetic: clips butt together, gap() inserts black+silence, dissolve(d) overlaps neighbours by d; V2+, A2, T1 are positioned. Topics: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays, editing, color."#;
 
 /// Progressive documentation topics.
 pub fn topic(name: &str) -> Option<&'static str> {
@@ -88,6 +88,7 @@ pub fn topic(name: &str) -> Option<&'static str> {
         "subtitles" | "subtitle" | "srt" => TOPIC_SUBTITLES,
         "overlays" | "overlay" | "place" | "transform" | "pip" => TOPIC_OVERLAYS,
         "editing" | "edit" | "split" => TOPIC_EDITING,
+        "color" | "colour" | "grade" | "lut" | "hdr" => TOPIC_COLOR,
         _ => return None,
     })
 }
@@ -104,6 +105,7 @@ pub const TOPICS: &[&str] = &[
     "subtitles",
     "overlays",
     "editing",
+    "color",
 ];
 
 const TOPIC_TIME: &str = r#"Time semantics
@@ -118,8 +120,16 @@ Speed: c | speed(2) plays twice as fast, speed(0.5) at half speed (0.1..10; BAD_
 - Sound is time-stretched with its pitch kept (FFmpeg atempo, in steps of 0.5..2) and cut to the exact sample count; works on V1, overlay and A2 clips.
 - A range render that starts inside a sped or rate-converted clip decodes it from its start, so it shows exactly the frames of the full render."#;
 
+const TOPIC_COLOR: &str = r#"Colour (renders are SDR BT.709, limited range)
+- Sources are converted: other sizes and aspects are fitted and letterboxed (non-square pixels stretched first), other frame rates resampled, BT.601 and full-range video converted, HDR (PQ/HLG) tone-mapped where FFmpeg has zscale (HDR_TONEMAPPED), refused where it has not (HDR_UNSUPPORTED).
+- c = clip | grade(exposure=0.5, contrast=1.1, saturation=1.2, temp=0.2, tint=0): exposure in stops (-5..5); contrast around mid grey (1 unchanged, 0..4); saturation (1 unchanged, 0 grey, 0..4); temp -1 cooler .. 1 warmer; tint -1 greener .. 1 more magenta. Only the values given change; grade() resets.
+- c = clip | lut("looks/film.cube", mix=0.8): a .cube LUT (1D or 3D, up to 129 points) after the grade, blended by mix (0..1, default 1); lut(mix=0.5) changes the mix, lut() removes it.
+- grade(...) and lut(...) with no clip on the left grade the whole frame: after overlays, before titles.
+- Order: white balance and exposure on linear light, contrast and saturation on BT.709 values, then the LUT. On V1 clips and overlays; split() keeps the look on both halves.
+- Lint: BAD_GRADE (out of range), MISSING_LUT, LUT_CHANGED (the file changed since lut() read it: run it again)."#;
+
 const TOPIC_LINT: &str = r#"Lint codes (ERROR blocks strict eval; WARN/INFO never block and can be ignored via lint_policy)
-ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN BAD_SPEED BAD_KEYS NO_VIDEO NO_AUDIO_STREAM AUDIO_OVERLAP BAD_PLACEMENT BAD_ITEM BAD_TRACK BAD_TRANSFORM VIDEO_OVERLAP BAD_TRANSITION TRANSITION_TOO_LONG BAD_TITLE UNKNOWN_TITLE BAD_SUBTITLES BAD_MARKER BAD_SEQUENCE UNKNOWN_SEQUENCE HDR_UNSUPPORTED BAD_LOUDNESS BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS
+ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN BAD_SPEED BAD_KEYS NO_VIDEO NO_AUDIO_STREAM AUDIO_OVERLAP BAD_PLACEMENT BAD_ITEM BAD_TRACK BAD_TRANSFORM VIDEO_OVERLAP BAD_TRANSITION TRANSITION_TOO_LONG BAD_TITLE UNKNOWN_TITLE BAD_SUBTITLES BAD_MARKER BAD_SEQUENCE UNKNOWN_SEQUENCE HDR_UNSUPPORTED BAD_GRADE MISSING_LUT LUT_CHANGED RENDER_TOO_COMPLEX BAD_LOUDNESS BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS
 WARN: SHORT_CLIP (below min_clip) BLACK_FRAMES FROZEN_FRAMES BLURRY_SHOT AUDIO_CLIPPING LOUD_AUDIO QUIET_AUDIO LOUDNESS_OFF_TARGET CUT_IN_SPEECH TEXT_OUTSIDE_SAFE_AREA TEXT_TOO_SMALL TEXT_MISSING_GLYPHS SUBTITLE_OVERFLOW OVERLAY_OUTSIDE_FRAME
 INFO: NO_AUDIO RATE_CONVERSION VFR_SOURCE LETTERBOX GAP EMPTY_TIMELINE AUDIO_PAST_END TITLE_PAST_END VIDEO_PAST_END MARKER_PAST_END HDR_TONEMAPPED
 Analysis-based checks (BLACK_FRAMES, FROZEN_FRAMES, BLURRY_SHOT, AUDIO_CLIPPING, LOUD_AUDIO, QUIET_AUDIO) run only for assets that have been analyzed (watch mode="shots" or `cinecut scan`); CUT_IN_SPEECH only for transcribed ones (inspect q=transcript).

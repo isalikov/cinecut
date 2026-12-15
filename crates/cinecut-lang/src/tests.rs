@@ -117,6 +117,13 @@ impl Host for FakeHost {
         }
     }
 
+    fn read_lut(&mut self, path: &str) -> Result<(String, String), String> {
+        match path {
+            "look.cube" => Ok(("/media/look.cube".into(), "fp-look".into())),
+            _ => Err(format!("cannot read LUT '{path}'")),
+        }
+    }
+
     fn shots(&mut self, _asset: &Asset) -> Option<Vec<(Time, Time)>> {
         self.analyzed.then(|| {
             vec![
@@ -1347,4 +1354,49 @@ d = dur(s)
             .unwrap_err()
             .contains("already used")
     );
+}
+
+#[test]
+fn grades_and_luts_on_clips_and_the_whole_frame() {
+    use cinecut_core::look::{Grade, Lut};
+    let src = "a = load(\"a.mp4\")\nc = a | trim(0, 2s) | grade(exposure=0.5, saturation=120%) | lut(\"look.cube\", mix=0.8)\nd = c | grade(contrast=1.1)\ntimeline(c, d)\ngrade(temp=-0.2)\nlut(\"look.cube\")";
+    let p = run(src).unwrap().project;
+    let c = p.clips["c"].look.clone().unwrap();
+    assert_eq!(
+        c.grade,
+        Grade {
+            exposure: 0.5,
+            saturation: 1.2,
+            ..Grade::default()
+        }
+    );
+    assert_eq!(
+        c.lut,
+        Some(Lut {
+            path: "/media/look.cube".into(),
+            fingerprint: "fp-look".into(),
+            mix: 0.8
+        })
+    );
+    // Only the values given change.
+    let d = p.clips["d"].look.clone().unwrap();
+    assert_eq!((d.grade.exposure, d.grade.contrast), (0.5, 1.1));
+    let whole = p.settings.look.clone().unwrap();
+    assert_eq!((whole.grade.temp, whole.lut.unwrap().mix), (-0.2, 1.0));
+    // grade() and lut() reset; a neutral look is not stored.
+    let p = run(&format!("{src}\nc = c | grade() | lut()\ngrade()\nlut()"))
+        .unwrap()
+        .project;
+    assert!(p.clips["c"].look.is_none() && p.settings.look.is_none());
+    assert!(
+        run("a = load(\"a.mp4\")\nc = a | lut(\"other.cube\")")
+            .unwrap_err()
+            .contains("cannot read LUT")
+    );
+    assert!(
+        run("a = load(\"a.mp4\")\nc = a | lut(mix=0.5)")
+            .unwrap_err()
+            .contains("give the file first")
+    );
+    assert!(run("a = load(\"a.mp4\")\nc = a | grade(gamma=2)").is_err());
 }

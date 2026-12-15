@@ -198,6 +198,64 @@ fn convert(p: &SourcePicture) -> String {
 /// and overlays carries it, so no FFmpeg version converts between them on its own.
 const SDR709: &str = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv";
 
+/// Baked looks of a render: one 3D `.cube` per distinct look (`Look::key`).
+pub type LookFiles = std::collections::BTreeMap<String, PathBuf>;
+
+/// Bake every look the plans use (clips and the whole frame) into `dir`: the grade, then the
+/// LUT file read again and blended by its mix, as one 33³ LUT (`perception::look::bake`).
+pub fn bake_looks(plans: &[RenderPlan], dir: &Path) -> Result<LookFiles, MediaError> {
+    let mut files = LookFiles::new();
+    let looks = plans.iter().flat_map(|p| {
+        p.segments
+            .iter()
+            .filter_map(|s| s.look.as_ref())
+            .chain(p.overlays.iter().filter_map(|o| o.look.as_ref()))
+            .chain(p.look.as_ref())
+    });
+    for look in looks {
+        let key = look.key();
+        if files.contains_key(&key) {
+            continue;
+        }
+        let cube = match &look.lut {
+            Some(l) => {
+                let text = std::fs::read_to_string(&l.path)
+                    .map_err(|e| MediaError::Io(format!("cannot read LUT '{}': {e}", l.path)))?;
+                let cube = cinecut_perception::look::parse_cube(&text)
+                    .map_err(|e| MediaError::Parse(format!("LUT '{}': {e}", l.path)))?;
+                Some((cube, l.mix))
+            }
+            None => None,
+        };
+        let text = cinecut_perception::look::bake(&look.grade, cube.as_ref().map(|(c, m)| (c, *m)));
+        let file = dir.join(format!("look{}.cube", files.len()));
+        std::fs::write(&file, text).map_err(|e| MediaError::Io(e.to_string()))?;
+        files.insert(key, file);
+    }
+    Ok(files)
+}
+
+/// The filters that apply a baked look, ending with a comma (empty without a look): to
+/// 16-bit RGB with the BT.709 matrix, `lut3d`, back to limited-range BT.709 YUV. `alpha` keeps
+/// an alpha plane through the LUT.
+fn look_filter(
+    look: Option<&cinecut_core::look::Look>,
+    files: &LookFiles,
+    alpha: bool,
+) -> Result<String, MediaError> {
+    let Some(look) = look else {
+        return Ok(String::new());
+    };
+    let file = files
+        .get(&look.key())
+        .ok_or_else(|| MediaError::Unsupported("a look was not baked before rendering".into()))?;
+    Ok(format!(
+        "scale=in_color_matrix=bt709:in_range=tv,format={},lut3d=file='{}':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,",
+        if alpha { "gbrap16le" } else { "gbrp16le" },
+        file.to_string_lossy().replace('\'', "'\\''")
+    ))
+}
+
 /// Tone mapping of an HDR (PQ or HLG, BT.2020) picture to SDR BT.709: to linear light at a
 /// 100-nit reference, to BT.709 primaries, Hable curve, back to the BT.709 transfer and
 /// matrix. Needs FFmpeg's `zscale` (libzimg) and `tonemap`.
@@ -302,6 +360,7 @@ fn build(
     master: bool,
     (w, h): (u32, u32),
     titles: &[TitleImage],
+    looks: &LookFiles,
 ) -> Result<(Vec<OsString>, Vec<String>), MediaError> {
     if video && titles.len() != plan.titles.len() {
         return Err(MediaError::Unsupported(format!(
@@ -363,11 +422,16 @@ fn build(
                     usize::MAX
                 };
                 let v = format!(
-                    "[{k}:v:0]{},fps={fps}:start_time=0,{}scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bicubic{},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,{}setsar=1,format=yuv420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim={}end_frame={},setpts=PTS-STARTPTS",
+                    "[{k}:v:0]{},fps={fps}:start_time=0,{}scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bicubic{},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,{}{}setsar=1,format=yuv420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim={}end_frame={},setpts=PTS-STARTPTS",
                     setpts(seg.speed, off),
                     stretch(picture),
                     convert(picture),
                     tonemap(picture),
+                    if video {
+                        look_filter(seg.look.as_ref(), looks, false)?
+                    } else {
+                        String::new()
+                    },
                     if seg.skip > 0 {
                         format!("start_frame={}:", seg.skip)
                     } else {
@@ -444,7 +508,8 @@ fn build(
         "abed"
     };
     // With overlays or titles, the joined picture is `[vbase]` and the overlays produce `[vout]`.
-    let vlabel = if video && (overlays > 0 || !plan.titles.is_empty()) {
+    let frame_look = video && plan.look.is_some();
+    let vlabel = if video && (overlays > 0 || !plan.titles.is_empty() || frame_look) {
         "vbase"
     } else {
         "vout"
@@ -630,11 +695,12 @@ fn build(
             _ => String::new(),
         };
         let mut c = format!(
-            "[{k}:v:0]{},fps={fps}:start_time=0,{}crop={cw}:{ch}:{cx}:{cy},{early}{scale}:flags=bicubic{},{}setsar=1,format=yuva420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim=end_frame={needed}",
+            "[{k}:v:0]{},fps={fps}:start_time=0,{}crop={cw}:{ch}:{cx}:{cy},{early}{scale}:flags=bicubic{},{}{}setsar=1,format=yuva420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim=end_frame={needed}",
             setpts(o.speed, off),
             stretch(&o.picture),
             convert(&o.picture),
             tonemap(&o.picture),
+            look_filter(o.look.as_ref(), looks, true)?,
         );
         if o.fade_in_frames > 0 && skip == 0 {
             c.push_str(&format!(",fade=t=in:s=0:n={}:alpha=1", o.fade_in_frames));
@@ -659,7 +725,7 @@ fn build(
             plan.fps.frames_to_time(o.offset).decimal_secs()
         ));
         graph.push(c);
-        let next = if j + 1 == plan.overlays.len() && plan.titles.is_empty() {
+        let next = if j + 1 == plan.overlays.len() && plan.titles.is_empty() && !frame_look {
             "vout".to_string()
         } else {
             format!("vo{j}")
@@ -696,6 +762,19 @@ fn build(
             "[{base}][o{j}]overlay={pos}:eof_action=pass:format=auto[{next}]"
         ));
         base = next;
+    }
+    if frame_look {
+        // The whole frame's look: after the overlays, before the titles.
+        let next = if plan.titles.is_empty() {
+            "vout"
+        } else {
+            "vlook"
+        };
+        graph.push(format!(
+            "[{base}]{}format=yuv420p,{SDR709}[{next}]",
+            look_filter(plan.look.as_ref(), looks, false)?
+        ));
+        base = next.to_string();
     }
     if video && !plan.titles.is_empty() {
         for (j, (t, img)) in plan.titles.iter().zip(titles).enumerate() {
@@ -775,7 +854,7 @@ pub fn compile(
 ) -> Result<Vec<OsString>, MediaError> {
     let fps = plan.fps.ratio();
     let sr = plan.sample_rate;
-    let mut args = graph_args(plan, profile, titles)?;
+    let mut args = graph_args(plan, profile, titles, &LookFiles::new())?;
     args.extend(
         ["-map", "[vtag]", "-map", "[aout]"]
             .iter()
@@ -798,8 +877,9 @@ fn graph_args(
     plan: &RenderPlan,
     profile: Profile,
     titles: &[TitleImage],
+    looks: &LookFiles,
 ) -> Result<Vec<OsString>, MediaError> {
-    let (inputs, mut graph) = build(plan, true, true, output_size(plan, profile), titles)?;
+    let (inputs, mut graph) = build(plan, true, true, output_size(plan, profile), titles, looks)?;
     // The frames carry their colour properties into the encoder: SDR BT.709, limited range.
     graph.push(format!("[vout]{SDR709}[vtag]"));
     let mut args: Vec<OsString> = ["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
@@ -860,9 +940,10 @@ pub fn compile_part_picture(
     encoder: &str,
     video: &Path,
     titles: &[TitleImage],
+    looks: &LookFiles,
 ) -> Result<Vec<OsString>, MediaError> {
     let fps = plan.fps.ratio();
-    let mut args = graph_args(plan, profile, titles)?;
+    let mut args = graph_args(plan, profile, titles, looks)?;
     args.extend(["-map", "[vtag]"].iter().map(OsString::from));
     args.extend(video_args(encoder, profile, &fps));
     args.extend(["-an", "-f", "mp4"].iter().map(OsString::from));
@@ -879,7 +960,14 @@ pub fn compile_part_picture(
 /// a WAV file. Its own run without video: in one run with the picture, FFmpeg 6.1 ended the
 /// sound of a part early after a dissolve (the picture was right).
 pub fn compile_part_sound(plan: &RenderPlan, audio: &Path) -> Result<Vec<OsString>, MediaError> {
-    let (inputs, graph) = build(plan, false, true, (plan.width, plan.height), &[])?;
+    let (inputs, graph) = build(
+        plan,
+        false,
+        true,
+        (plan.width, plan.height),
+        &[],
+        &LookFiles::new(),
+    )?;
     let mut args: Vec<OsString> = ["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
         .iter()
         .map(OsString::from)
@@ -901,7 +989,14 @@ pub fn compile_part_sound(plan: &RenderPlan, audio: &Path) -> Result<Vec<OsStrin
 /// Arguments that write the plan's sound mix, before the master stage, as interleaved stereo
 /// f32 PCM to stdout. Video is not decoded.
 pub fn compile_mix(plan: &RenderPlan) -> Result<Vec<OsString>, MediaError> {
-    let (inputs, graph) = build(plan, false, false, (plan.width, plan.height), &[])?;
+    let (inputs, graph) = build(
+        plan,
+        false,
+        false,
+        (plan.width, plan.height),
+        &[],
+        &LookFiles::new(),
+    )?;
     let mut args: Vec<OsString> = ["-nostdin", "-hide_banner", "-loglevel", "error"]
         .iter()
         .map(OsString::from)
@@ -1103,6 +1198,10 @@ pub fn render_parts(
 ) -> Result<RenderReport, MediaError> {
     let encoder = preflight(backend, parts)?;
     let dir = crate::tmp::TempDir::beside(out, "parts")?;
+    // Baked looks live in the system's temporary directory: their paths go into the filter
+    // graph, so they must not depend on where the output goes.
+    let look_dir = crate::tmp::TempDir::new("looks")?;
+    let looks = bake_looks(parts, look_dir.path())?;
     let size = output_size(whole, profile);
     let t0 = Instant::now();
     let (mut pictures, mut sounds) = (String::new(), String::new());
@@ -1113,7 +1212,7 @@ pub fn render_parts(
         let video = dir.path().join(format!("part{i}.mp4"));
         let audio = dir.path().join(format!("part{i}.wav"));
         for args in [
-            compile_part_picture(part, profile, &encoder, &video, &titles)?,
+            compile_part_picture(part, profile, &encoder, &video, &titles, &looks)?,
             compile_part_sound(part, &audio)?,
         ] {
             let (_, fin) = process::run(
@@ -1363,6 +1462,7 @@ mod tests {
                     skip_samples: 0,
                     volume_keys: Vec::new(),
                     key_offset: Time::ZERO,
+                    look: None,
                 },
                 Segment {
                     timeline_start: 60,
@@ -1381,12 +1481,14 @@ mod tests {
                     skip_samples: 0,
                     volume_keys: Vec::new(),
                     key_offset: Time::ZERO,
+                    look: None,
                 },
             ],
             audio_layers: Vec::new(),
             overlays: Vec::new(),
             titles: Vec::new(),
             master: None,
+            look: None,
             content_id: "x".into(),
         }
     }
@@ -1690,6 +1792,7 @@ mod tests {
             seekable: true,
             picture: Default::default(),
             keys: Default::default(),
+            look: None,
         };
         // Shown from its start, with a fade-in; and from frame 20 of 30 (fade-out at 24).
         p.overlays = vec![o(0, 30, 15, 6, 0), o(20, 10, 0, 6, 6)];
@@ -1857,6 +1960,7 @@ mod tests {
             speed: Speed::ONE,
             seekable: true,
             picture: Default::default(),
+            look: None,
             keys: Keys {
                 volume: Vec::new(),
                 scale: vec![k(0, 0.2), k(1000, 0.6)],

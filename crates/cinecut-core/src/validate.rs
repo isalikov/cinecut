@@ -83,6 +83,21 @@ pub const TRANSFORM_SCALE: (f64, f64) = (0.01, 4.0);
 /// Accepted playback speeds.
 pub const SPEED_RANGE: (f64, f64) = (0.1, 10.0);
 
+/// `BAD_GRADE` for a grade value or LUT mix outside its range.
+fn bad_look(look: Option<&crate::look::Look>, object: &str) -> Option<Diagnostic> {
+    let look = look?;
+    let msg = if let Some((name, v, range)) = look.grade.invalid() {
+        format!("grade {name}={v} must be within {range}")
+    } else {
+        let l = look
+            .lut
+            .as_ref()
+            .filter(|l| !(0.0..=1.0).contains(&l.mix))?;
+        format!("lut mix={} must be within 0..1", l.mix)
+    };
+    Some(Diagnostic::new(Severity::Error, "BAD_GRADE", object, msg))
+}
+
 /// Structural errors plus analysis-free warnings and infos, with the lint policy applied.
 pub fn validate(p: &Project) -> Vec<Diagnostic> {
     let mut out = Vec::new();
@@ -133,6 +148,14 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
                     LOUDNESS_RANGE.0, LOUDNESS_RANGE.1
                 ),
             ));
+        }
+    }
+    if let Some(d) = bad_look(s.look.as_ref(), "settings") {
+        out.push(d);
+    }
+    for c in p.clips.values() {
+        if let Some(d) = bad_look(c.look.as_deref(), &c.id) {
+            out.push(d);
         }
     }
     if p.assets.len() > MAX_ASSETS {

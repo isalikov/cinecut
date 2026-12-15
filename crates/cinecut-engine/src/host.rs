@@ -10,6 +10,8 @@ use std::path::Path;
 
 /// Largest subtitle file read by `subtitles("…")`.
 pub const MAX_SUBTITLE_FILE: u64 = 2 << 20;
+/// Largest LUT file read by `lut("…")` (a 65³ `.cube` is about 8 MB).
+pub const MAX_LUT_FILE: u64 = 32 << 20;
 
 pub struct EngineHost<'a> {
     pub backend: Option<&'a Backend>,
@@ -87,5 +89,25 @@ impl cinecut_lang::Host for EngineHost<'_> {
             p.to_string_lossy().into_owned(),
             String::from_utf8_lossy(&bytes).into_owned(),
         ))
+    }
+
+    fn read_lut(&mut self, path: &str) -> Result<(String, String), String> {
+        let p = self.fs.input(self.base, path)?;
+        let ext = p
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if ext != "cube" {
+            return Err(format!("'{path}' is not a .cube LUT"));
+        }
+        let len = std::fs::metadata(&p).map_err(|e| e.to_string())?.len();
+        if len > MAX_LUT_FILE {
+            return Err(format!("'{path}' is larger than {MAX_LUT_FILE} bytes"));
+        }
+        let text = std::fs::read_to_string(&p).map_err(|e| format!("cannot read '{path}': {e}"))?;
+        cinecut_perception::look::parse_cube(&text)
+            .map_err(|e| format!("'{path}' is not a usable .cube LUT: {e}"))?;
+        let fingerprint = probe::fingerprint(&p).map_err(|e| e.to_string())?;
+        Ok((p.to_string_lossy().into_owned(), fingerprint))
     }
 }

@@ -466,7 +466,7 @@ The first session on real footage hit these; order agreed with the user.
   parts with the same frame codes at every boundary and the same decoded sound as the
   one-part render (both FFmpeg 6.1 and 9.0); frame count, duration and audio verified; the
   reply says how many parts were rendered.
-- [ ] **P9.2 Colour grading and LUTs.** `| grade(exposure=, contrast=, saturation=, temp=,
+- [x] **P9.2 Colour grading and LUTs.** Done: `core::look` (`Look`, `Grade`, `Lut` with fingerprint and mix; on `Clip.look` and `Settings.look`, omitted when neutral), `BAD_GRADE`; `perception::look` (`grade_rgb`, `.cube` 1D/3D parsing with domains, trilinear sampling, `look_rgb`, `bake` to 33³); language `| grade(...)`, `| lut(...)` and the same without a clip for the whole frame, `Host::read_lut` (policy, `.cube`, ≤ 32 MB, parsed, fingerprinted); lint `MISSING_LUT`, `LUT_CHANGED`; render bakes each look (`bake_looks`) and applies `lut3d` (tetrahedral, `gbrp16le`/`gbrap16le` with explicit BT.709) in the V1 and overlay chains and on the joined frame before titles; OTIO metadata; topic `color`. FFmpeg filters were not used one by one (D30). Tests: `tests/grade.rs` (pixels vs. `look_rgb` within 4 levels; overlay; whole frame; lint), perception/core/lang unit tests. Schema 1,345 → 1,351. Original: `| grade(exposure=, contrast=, saturation=, temp=,
   tint=)` and `| lut("look.cube", mix=)` on clips (V1 and overlays) and the same on
   `project(...)` for the whole picture; applied in the SDR BT.709 stage after the conversions of
   P7.3 (FFmpeg `eq`/`colortemperature`/`lut3d`); `.cube` files go through `FsPolicy`, missing or

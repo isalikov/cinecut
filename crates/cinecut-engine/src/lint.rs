@@ -70,6 +70,52 @@ pub fn lint(
             None => {}
         }
     }
+    // LUTs of the whole frame and of the clips on video tracks.
+    let mut looks: Vec<(String, &cinecut_core::look::Lut)> = Vec::new();
+    if let Some(l) = p.settings.look.as_ref().and_then(|l| l.lut.as_ref()) {
+        looks.push(("settings".into(), l));
+    }
+    let mut used: Vec<&str> = p
+        .layout()
+        .iter()
+        .filter_map(|x| match &x.kind {
+            PlacedKind::Clip { clip, .. } => p.clips.get(clip).map(|c| c.id.as_str()),
+            _ => None,
+        })
+        .collect();
+    used.extend(
+        overlays
+            .iter()
+            .filter_map(|o| p.clips.get(&o.clip).map(|c| c.id.as_str())),
+    );
+    used.sort_unstable();
+    used.dedup();
+    for id in used {
+        if let Some(l) = p.clips[id].look.as_ref().and_then(|l| l.lut.as_ref()) {
+            looks.push((id.to_string(), l));
+        }
+    }
+    for (object, l) in looks {
+        let path = Path::new(&l.path);
+        if !path.is_file() {
+            out.push(Diagnostic::new(
+                Severity::Error,
+                "MISSING_LUT",
+                object,
+                format!("LUT file '{}' is missing", l.path),
+            ));
+        } else if cinecut_media::probe::fingerprint(path).ok().as_deref() != Some(&l.fingerprint) {
+            out.push(Diagnostic::new(
+                Severity::Error,
+                "LUT_CHANGED",
+                object,
+                format!(
+                    "LUT file '{}' changed since it was chosen; run lut(\"...\") again to use it as it is now",
+                    l.path
+                ),
+            ));
+        }
+    }
     for a in p.assets.values() {
         let path = Path::new(&a.path);
         if !path.is_file() {

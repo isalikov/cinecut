@@ -11,9 +11,9 @@
 //! - Overlay tracks V2..V9 and A2 become tracks with gaps between their positioned items.
 //! - Timeline markers become `Marker.2` on the top-level stack.
 //! - Speed becomes a `LinearTimeWarp.1` effect with the clip's timeline duration as its source
-//!   range duration. Fades, gain, mute, transform and keyframes go to the clip's
-//!   `metadata.cinecut`; titles and subtitles to the timeline's `metadata.cinecut` (OTIO has no
-//!   representation for them).
+//!   range duration. Fades, gain, mute, transform, keyframes and the grade/LUT go to the
+//!   clip's `metadata.cinecut`; titles, subtitles and the whole frame's grade/LUT to the
+//!   timeline's `metadata.cinecut` (OTIO has no representation for them).
 
 use crate::project::{Clip, Item, PlacedKind, Project};
 use crate::time::{FLICKS, Rate, Time};
@@ -70,6 +70,9 @@ fn clip_meta(c: &Clip) -> Value {
     }
     if !c.keys.is_empty() {
         m["keys"] = json!(c.keys);
+    }
+    if let Some(l) = &c.look {
+        m["look"] = json!(l);
     }
     m
 }
@@ -264,6 +267,9 @@ pub fn to_otio(p: &Project) -> Value {
     }
     if let Some(st) = &p.subtitles {
         meta["subtitle_cues"] = json!(st.cues.len());
+    }
+    if let Some(l) = &p.settings.look {
+        meta["look"] = json!(l);
     }
     if p.main_track()
         .items

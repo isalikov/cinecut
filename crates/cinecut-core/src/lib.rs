@@ -10,6 +10,7 @@ pub mod diff;
 pub mod edl;
 pub mod fcpxml;
 pub mod history;
+pub mod look;
 pub mod otio;
 pub mod plan;
 pub mod project;

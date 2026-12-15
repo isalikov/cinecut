@@ -6,6 +6,7 @@
 
 use crate::ast::{Arg, BinOp, Call, Expr, ExprKind, Program, Span, StmtKind};
 use crate::error::{LangError, suggest};
+use cinecut_core::look::{Grade, Look, Lut};
 use cinecut_core::project::{
     AUDIO_TRACK, Annotation, Asset, Clip, Item, Key, MAX_VIDEO_TRACK, PosKey, Project, Scalar,
     TEXT_TRACK, Title, TitlePos, TrackKind, TransitionKind, overlay_track_number,
@@ -26,6 +27,9 @@ pub trait Host {
     /// Read a subtitle file (`.srt`/`.vtt`) allowed by the filesystem policy: its canonical
     /// path and its text.
     fn read_subtitles(&mut self, path: &str) -> Result<(String, String), String>;
+    /// Check a `.cube` LUT allowed by the filesystem policy: its canonical path and content
+    /// fingerprint (an error when it is not a readable LUT).
+    fn read_lut(&mut self, path: &str) -> Result<(String, String), String>;
 }
 
 #[derive(Debug, Clone)]
@@ -63,6 +67,8 @@ pub const FUNCTIONS: &[&str] = &[
     "remove_title",
     "subtitles",
     "remove_subtitles",
+    "grade",
+    "lut",
 ];
 pub const PIPE_OPS: &[&str] = &[
     "trim",
@@ -77,6 +83,8 @@ pub const PIPE_OPS: &[&str] = &[
     "speed",
     "trim_in",
     "trim_out",
+    "grade",
+    "lut",
 ];
 const UNITS: &str = "s, ms, f (timeline frames), min, db, %";
 const MAX_STEPS: usize = 200_000;
@@ -640,6 +648,68 @@ impl Ev<'_> {
         }
     }
 
+    /// `grade(...)` / `lut(...)` applied to a look. `grade()` resets the grade, `grade(k=v)`
+    /// changes only the values given; `lut("f.cube", mix=)` sets the LUT, `lut(mix=)` changes
+    /// the mix, `lut()` removes it. A neutral result is `None`.
+    fn look(
+        &mut self,
+        current: Option<Look>,
+        op: &str,
+        a: &Args,
+        span: Span,
+    ) -> Result<Option<Look>, LangError> {
+        let mut look = current.unwrap_or_default();
+        if op == "grade" {
+            a.check(0, &["exposure", "contrast", "saturation", "temp", "tint"])?;
+            if a.kw.is_empty() {
+                look.grade = Grade::default();
+            }
+            let g = &mut look.grade;
+            for (name, slot) in [
+                ("exposure", &mut g.exposure),
+                ("contrast", &mut g.contrast),
+                ("saturation", &mut g.saturation),
+                ("temp", &mut g.temp),
+                ("tint", &mut g.tint),
+            ] {
+                if let Some((v, sp)) = a.kw(name) {
+                    *slot = self.to_num(&v, sp, name)?;
+                }
+            }
+            return Ok(look.non_neutral());
+        }
+        a.check(1, &["file", "mix"])?;
+        let mix = match a.kw("mix") {
+            Some((v, sp)) => Some(self.to_num(&v, sp, "mix (0..1 or 0%..100%)")?),
+            None => None,
+        };
+        match a.get(0, "file") {
+            Some((v, sp)) => {
+                let file = self.to_str(&v, sp, "LUT file")?.to_string();
+                let (path, fingerprint) = self
+                    .host
+                    .read_lut(&file)
+                    .map_err(|e| LangError::new(sp, e))?;
+                look.lut = Some(Lut {
+                    path,
+                    fingerprint,
+                    mix: mix.unwrap_or(1.0),
+                });
+            }
+            None => match (mix, look.lut.as_mut()) {
+                (None, _) => look.lut = None,
+                (Some(m), Some(l)) => l.mix = m,
+                (Some(_), None) => {
+                    return Err(LangError::new(
+                        span,
+                        "lut(mix=) changes the mix of a LUT: give the file first, lut(\"look.cube\")",
+                    ));
+                }
+            },
+        }
+        Ok(look.non_neutral())
+    }
+
     fn to_str<'v>(&self, v: &'v Val, span: Span, what: &str) -> Result<&'v str, LangError> {
         match v {
             Val::Str(s) => Ok(s),
@@ -669,6 +739,12 @@ impl Ev<'_> {
     fn call(&mut self, call: &Call, a: Args, bind: Option<&str>) -> Result<Val, LangError> {
         let span = call.span;
         match call.name.as_str() {
+            // Without a clip on the left: the whole frame (before titles).
+            "grade" | "lut" => {
+                let look = self.p.settings.look.take();
+                self.p.settings.look = self.look(look, &call.name, &a, span)?;
+                Ok(Val::Unit)
+            }
             "project" => {
                 a.check(1, &["name", "fps", "size", "sample_rate", "loudness"])?;
                 if let Some((v, sp)) = a.get(0, "name") {
@@ -1289,6 +1365,13 @@ impl Ev<'_> {
                 .ok_or_else(|| LangError::new(sp, "speed must be a positive factor"))?;
                 let mut c = cv.ok_or_else(|| LangError::new(span, "speed needs a clip"))?;
                 c.clip.speed = speed;
+                c.id = None;
+                Ok(Val::Clip(c))
+            }
+            "grade" | "lut" => {
+                let mut c = cv.ok_or_else(|| LangError::new(span, "grade/lut need a clip"))?;
+                let look = c.clip.look.take().map(|b| *b);
+                c.clip.look = self.look(look, &op.name, &rest, span)?.map(Box::new);
                 c.id = None;
                 Ok(Val::Clip(c))
             }

@@ -54,6 +54,8 @@ pub struct RenderPlan {
     /// Gain and peak limit applied to the final mix. `plan()` leaves it unset; the engine sets
     /// it from a measurement of the mix when the project has a loudness target.
     pub master: Option<Master>,
+    /// Grade and LUT of the whole frame, after overlays and before titles.
+    pub look: Option<crate::look::Look>,
     /// Content id of the project state this plan was built from.
     pub content_id: String,
 }
@@ -84,6 +86,8 @@ pub struct Segment {
     /// the segment's first frame.
     pub volume_keys: Vec<Key>,
     pub key_offset: Time,
+    /// The clip's grade and LUT.
+    pub look: Option<crate::look::Look>,
 }
 
 /// How a source's pictures must be converted to the timeline's SDR BT.709 frames.
@@ -192,6 +196,8 @@ pub struct PlannedOverlay {
     pub picture: SourcePicture,
     /// Scale, position and opacity keyframes at item-local times.
     pub keys: Keys,
+    /// The clip's grade and LUT.
+    pub look: Option<crate::look::Look>,
 }
 
 /// Seeking a source to a timeline frame lands on the frame a full render shows there only at
@@ -445,6 +451,9 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             .as_ref()
             .map(|id| project.clips[id].keys.volume.clone())
             .unwrap_or_default();
+        let look = clip
+            .as_ref()
+            .and_then(|id| project.clips[id].look.as_deref().cloned());
         segments.push(Segment {
             timeline_start: a,
             frames,
@@ -463,6 +472,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
                 - fps.frames_to_samples(placed.start, sr),
             volume_keys,
             key_offset: fps.frames_to_time(head),
+            look,
         });
     }
     let plan_start = fps.frames_to_samples(from, sr);
@@ -536,6 +546,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
                 volume: Vec::new(),
                 ..(*c.keys).clone()
             },
+            look: c.look.as_deref().cloned(),
         });
         // Its sound: the same frames in cumulative sample positions, faded on the full item.
         if c.mute || a.media.audio.is_none() {
@@ -627,6 +638,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
         overlays,
         titles,
         master: None,
+        look: s.look.clone(),
         content_id: project.content_id(),
     })
 }
