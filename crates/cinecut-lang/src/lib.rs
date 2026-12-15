@@ -60,8 +60,8 @@ Time: 2.5s 500ms 48f (frames) 1.5min 01:15.5; bare numbers are seconds; ranges a
 a = load("a.mp4")   import (probe + fingerprint; sources never modified)
 c = a | trim(from, to)   source time; trim(from, dur=3s); on a clip: clip-relative
 c = a | shot(3)   3rd detected shot (needs watch mode="shots" first)
-c = a | phrase("lazy dog", n=2, pad=0.1s)   the spoken words (needs inspect q=transcript first)
-| mute | volume(-6db) | fade_in(0.5s) | fade_out(1s) | fade(0.3s)
+c = a | phrase("lazy dog", n=2)   spoken words (needs inspect q=transcript)
+| mute | volume(-6db) | fade_in(0.5s) | fade_out(1s) | fade(0.3s) | speed(2)
 timeline(c1, gap(1s), c2, dissolve(0.5s), c3)   set V1 (an asset = whole file); append(c3) insert(c, after=|before=|at=N) remove(c|N)
 pip = place(c | transform(scale=0.4, pos=(0.75,0.25), opacity=0.8, crop=(l,t,r,b)), at=1s, track="V2")   over V1 on V2..V9
 bed = music(song, at=2s, volume=-18db, fade_out=2s)   music on A2; remove_music(bed)
@@ -75,7 +75,7 @@ Re-assigning a name updates it in place. V1 is magnetic: clips butt together, ga
 /// Progressive documentation topics.
 pub fn topic(name: &str) -> Option<&'static str> {
     Some(match name.trim().to_ascii_lowercase().as_str() {
-        "time" => TOPIC_TIME,
+        "time" | "speed" => TOPIC_TIME,
         "lint" => TOPIC_LINT,
         "watch" => TOPIC_WATCH,
         "annotations" | "annotate" => TOPIC_ANNOTATIONS,
@@ -105,13 +105,17 @@ pub const TOPICS: &[&str] = &[
 const TOPIC_TIME: &str = r#"Time semantics
 - Canonical time is integer flicks (1/705600000 s): exact for 23.976/24/25/29.97/30/50/59.94/60 fps and 8-192 kHz audio. No floating-point seconds are stored.
 - Source time 0 is the first presented frame of a file (container start offsets are removed).
-- All ranges are half-open [from, to). A clip's timeline length is round((to-from)*fps) whole frames, ties to even; the effective source out point is from + frames/fps.
+- All ranges are half-open [from, to). A clip's timeline length is round((to-from)/speed*fps) whole frames, ties to even; the effective source out point is from + speed*frames/fps (speed 1 unless set).
 - 48f means 48 frames at the project frame rate. 01:15.5 is 1 min 15.5 s; 1:02:03 is h:mm:ss.
 - Sources at a different frame rate are resampled to the project rate (nearest frame); VFR sources likewise.
-- Audio sample counts derive from cumulative frame positions, so A/V stay in sync within one sample at any length."#;
+- Audio sample counts derive from cumulative frame positions, so A/V stay in sync within one sample at any length.
+Speed: c | speed(2) plays twice as fast, speed(0.5) at half speed (0.1..10; BAD_SPEED otherwise). The factor is an exact ratio (1.25 = 5/4).
+- A clip lasts round(source length / speed * fps) frames, ties to even; timeline frame k shows the source frame nearest to src_in + k*speed/fps (at 0.5x a source at the timeline rate shows each frame twice). trim/phrase still select source time; fades and dissolves are timeline durations; dur(c) is the timeline length.
+- Sound is time-stretched with its pitch kept (FFmpeg atempo, in steps of 0.5..2) and cut to the exact sample count; works on V1, overlay and A2 clips.
+- A range render that starts inside a sped or rate-converted clip decodes it from its start, so it shows exactly the frames of the full render."#;
 
 const TOPIC_LINT: &str = r#"Lint codes (ERROR blocks strict eval; WARN/INFO never block and can be ignored via lint_policy)
-ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN NO_VIDEO NO_AUDIO_STREAM AUDIO_OVERLAP BAD_PLACEMENT BAD_ITEM BAD_TRACK BAD_TRANSFORM VIDEO_OVERLAP BAD_TRANSITION TRANSITION_TOO_LONG BAD_TITLE UNKNOWN_TITLE BAD_SUBTITLES BAD_LOUDNESS BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS
+ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN BAD_SPEED NO_VIDEO NO_AUDIO_STREAM AUDIO_OVERLAP BAD_PLACEMENT BAD_ITEM BAD_TRACK BAD_TRANSFORM VIDEO_OVERLAP BAD_TRANSITION TRANSITION_TOO_LONG BAD_TITLE UNKNOWN_TITLE BAD_SUBTITLES BAD_LOUDNESS BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS
 WARN: SHORT_CLIP (below min_clip) BLACK_FRAMES FROZEN_FRAMES AUDIO_CLIPPING LOUD_AUDIO QUIET_AUDIO LOUDNESS_OFF_TARGET CUT_IN_SPEECH TEXT_OUTSIDE_SAFE_AREA TEXT_TOO_SMALL TEXT_MISSING_GLYPHS SUBTITLE_OVERFLOW OVERLAY_OUTSIDE_FRAME
 INFO: NO_AUDIO RATE_CONVERSION VFR_SOURCE LETTERBOX GAP EMPTY_TIMELINE AUDIO_PAST_END TITLE_PAST_END VIDEO_PAST_END
 Analysis-based checks (BLACK_FRAMES, FROZEN_FRAMES, AUDIO_CLIPPING, LOUD_AUDIO, QUIET_AUDIO) run only for assets that have been analyzed (watch mode="shots" or `cinecut scan`); CUT_IN_SPEECH only for transcribed ones (inspect q=transcript).

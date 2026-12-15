@@ -12,13 +12,18 @@
 //! track order, with their source sound (unless muted) as extra `AudioLayer`s whose sample
 //! positions follow the same cumulative frame positions as V1.
 //!
+//! A range that starts inside a clip seeks into it only when that is frame-exact (normal
+//! speed, source at the timeline rate); otherwise the clip is decoded from its start through
+//! the same graph as a full render and `skip` frames are dropped after resampling, so a range
+//! shows exactly the frames of the full render.
+//!
 //! A dissolve makes a segment overlap the previous one (`dissolve_in`). A range render never
 //! cuts a dissolve: when the range starts or ends inside one, the segments cover the whole
 //! dissolve (`pre_roll`/`post_roll` extra frames) and the backend trims the joined result, so
 //! the blend keeps its exact progress.
 
 use crate::project::{PlacedKind, Project, TitlePos, Transform};
-use crate::time::{Rate, Time};
+use crate::time::{Rate, Speed, Time};
 use crate::validate::{self, Diagnostic};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -69,6 +74,12 @@ pub struct Segment {
     /// Frames and samples this segment overlaps the previous one with a dissolve (0 = cut).
     pub dissolve_in: i64,
     pub dissolve_in_samples: i64,
+    /// Playback speed of the source (picture resampled, sound time-stretched).
+    pub speed: Speed,
+    /// Frames and samples decoded from `src_in` and dropped before the segment starts (a
+    /// range starting inside a sped or rate-converted clip).
+    pub skip: i64,
+    pub skip_samples: i64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -124,6 +135,21 @@ pub struct PlannedOverlay {
     pub offset: i64,
     pub fade_in_frames: i64,
     pub fade_out_frames: i64,
+    pub speed: Speed,
+    /// Seeking into the item is frame-exact (normal speed, source at the timeline rate).
+    pub seekable: bool,
+}
+
+/// Seeking a source to a timeline frame lands on the frame a full render shows there only at
+/// normal speed with a constant-rate source at the timeline rate.
+fn seekable(project: &Project, asset: &str, speed: Speed) -> bool {
+    let fps = project.settings.fps;
+    speed.is_one()
+        && project
+            .assets
+            .get(asset)
+            .and_then(|a| a.media.video.as_ref())
+            .is_some_and(|v| v.rate == fps && !v.vfr)
 }
 
 /// Master stage of the mix: one gain, then a sample-peak limiter.
@@ -154,6 +180,8 @@ pub struct AudioLayer {
     pub fade_in_samples: i64,
     pub fade_out_samples: i64,
     pub gain_db: f64,
+    /// Playback speed: `item_samples` of output come from `speed` times as much source.
+    pub speed: Speed,
 }
 
 impl RenderPlan {
@@ -228,11 +256,13 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
         let frames = b - a;
         // Sample counts from cumulative positions relative to the render start.
         let samples = pos(b) - pos(a);
-        let (source, clip, fade_in, fade_out, gain_db, mute) = match &placed.kind {
+        let mut skip = 0;
+        let (source, clip, fade_in, fade_out, gain_db, mute, speed) = match &placed.kind {
             PlacedKind::Clip {
                 clip,
                 asset,
                 src_in,
+                speed,
                 ..
             } => {
                 let c = &project.clips[clip];
@@ -241,11 +271,17 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
                 let fo = fps.time_to_frames_round(c.fade_out);
                 // Fades keep their timeline position when a range cuts into the clip.
                 let tail = placed.end() - b;
+                let seek = if seekable(project, asset, *speed) {
+                    head
+                } else {
+                    skip = head;
+                    0
+                };
                 (
                     SegmentSource::Media {
                         asset: asset.clone(),
                         path: at.path.clone(),
-                        src_in: src_in.saturating_add(fps.frames_to_time(head)),
+                        src_in: src_in.saturating_add(fps.frames_to_time(seek)),
                         has_audio: at.media.audio.is_some(),
                     },
                     Some(clip.clone()),
@@ -253,10 +289,11 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
                     (fo - tail).max(0),
                     c.gain_db,
                     c.mute,
+                    *speed,
                 )
             }
             PlacedKind::Gap | PlacedKind::Transition { .. } => {
-                (SegmentSource::Gap, None, 0, 0, 0.0, false)
+                (SegmentSource::Gap, None, 0, 0, 0.0, false, Speed::ONE)
             }
         };
         segments.push(Segment {
@@ -271,6 +308,10 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             mute,
             dissolve_in,
             dissolve_in_samples,
+            speed,
+            skip,
+            skip_samples: fps.frames_to_samples(placed.start + skip, sr)
+                - fps.frames_to_samples(placed.start, sr),
         });
     }
     let plan_start = fps.frames_to_samples(from, sr);
@@ -301,6 +342,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             fade_in_samples: c.fade_in.to_samples(sr).clamp(0, item_samples),
             fade_out_samples: c.fade_out.to_samples(sr).clamp(0, item_samples),
             gain_db: c.gain_db,
+            speed: c.speed,
         });
     }
     let mut overlays = Vec::new();
@@ -331,6 +373,8 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             offset: lo - from,
             fade_in_frames: fi,
             fade_out_frames: fo,
+            speed: c.speed,
+            seekable: seekable(project, &x.asset, c.speed),
         });
         // Its sound: the same frames in cumulative sample positions, faded on the full item.
         if c.mute || a.media.audio.is_none() {
@@ -351,6 +395,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             fade_in_samples: sample(fi).clamp(0, item_samples),
             fade_out_samples: sample(fo).clamp(0, item_samples),
             gain_db: c.gain_db,
+            speed: c.speed,
         });
     }
     let mut titles = Vec::new();
@@ -734,6 +779,48 @@ mod tests {
         p.clips.get_mut("pip").unwrap().mute = true;
         let m = plan(&p, None).unwrap();
         assert_eq!((m.overlays.len(), m.audio_layers.len()), (1, 0));
+    }
+
+    #[test]
+    fn ranges_inside_sped_or_resampled_clips_decode_from_the_clip_start() {
+        use crate::time::Speed;
+        let mut p = project();
+        // The asset runs at 29.97 like the timeline: seeking into c1 is exact.
+        let r = plan(&p, Some((10, 100))).unwrap();
+        let s0 = &r.segments[0];
+        assert_eq!((s0.skip, s0.skip_samples, s0.speed), (0, 0, Speed::ONE));
+        // At 2x the range decodes c1 from its start and drops 10 frames after resampling.
+        p.clips.get_mut("c1").unwrap().speed = Speed::new(2, 1).unwrap();
+        p.clips.get_mut("c1").unwrap().fade_in = Time::ZERO;
+        let fps = p.settings.fps;
+        let r = plan(&p, Some((10, 25))).unwrap();
+        let s0 = &r.segments[0];
+        match &s0.source {
+            SegmentSource::Media { src_in, .. } => assert_eq!(*src_in, Time::from_secs(1)),
+            SegmentSource::Gap => panic!("expected media"),
+        }
+        assert_eq!(
+            (s0.skip, s0.skip_samples, s0.frames, s0.speed),
+            (
+                10,
+                fps.frames_to_samples(10, 48_000),
+                15,
+                Speed::new(2, 1).unwrap()
+            )
+        );
+        // A source at another rate (25 fps) at normal speed: the same.
+        p.clips.get_mut("c1").unwrap().speed = Speed::ONE;
+        p.assets
+            .get_mut("a")
+            .unwrap()
+            .media
+            .video
+            .as_mut()
+            .unwrap()
+            .rate = Rate::fps(25);
+        assert_eq!(plan(&p, Some((10, 25))).unwrap().segments[0].skip, 10);
+        // A whole render never skips.
+        assert!(plan(&p, None).unwrap().segments.iter().all(|s| s.skip == 0));
     }
 
     #[test]

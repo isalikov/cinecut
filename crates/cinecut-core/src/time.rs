@@ -364,6 +364,76 @@ pub fn gcd(mut a: u64, mut b: u64) -> u64 {
     a.max(1)
 }
 
+/// Playback speed as an exact ratio `num/den` (2/1 plays twice as fast, 1/2 at half speed),
+/// so timeline lengths of sped clips are computed with integers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Speed {
+    pub num: u32,
+    pub den: u32,
+}
+
+impl Default for Speed {
+    fn default() -> Self {
+        Speed::ONE
+    }
+}
+
+impl Speed {
+    pub const ONE: Speed = Speed { num: 1, den: 1 };
+
+    /// A reduced ratio, or `None` for zero terms.
+    pub fn new(num: u64, den: u64) -> Option<Speed> {
+        if num == 0 || den == 0 {
+            return None;
+        }
+        let g = gcd(num, den);
+        Some(Speed {
+            num: u32::try_from(num / g).ok()?,
+            den: u32::try_from(den / g).ok()?,
+        })
+    }
+
+    /// The exact ratio of a decimal held as a time (`1.25` parsed as 1.25 s), so `speed(1.25)`
+    /// is 5/4 exactly.
+    pub fn from_decimal(t: Time) -> Option<Speed> {
+        u64::try_from(t.0)
+            .ok()
+            .and_then(|n| Speed::new(n, FLICKS as u64))
+    }
+
+    pub fn is_one(&self) -> bool {
+        self.num == self.den
+    }
+
+    pub fn as_f64(self) -> f64 {
+        self.num as f64 / self.den.max(1) as f64
+    }
+
+    /// Source duration played during a timeline duration (nearest flick).
+    pub fn src(self, timeline: Time) -> Time {
+        Time(div_round(
+            timeline.0 as i128 * self.num as i128,
+            self.den.max(1) as i128,
+        ) as i64)
+    }
+
+    /// Timeline duration of a source duration (nearest flick).
+    pub fn timeline(self, src: Time) -> Time {
+        Time(div_round(src.0 as i128 * self.den as i128, self.num.max(1) as i128) as i64)
+    }
+}
+
+impl fmt::Display for Speed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let v = self.as_f64();
+        if (v * 1000.0).fract() == 0.0 {
+            write!(f, "{v}x")
+        } else {
+            write!(f, "{}/{}x", self.num, self.den)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,5 +549,28 @@ mod tests {
         );
         assert!(Rate::parse("0/1").is_err());
         assert!(Rate::parse("abc").is_err());
+    }
+
+    #[test]
+    fn speed_is_an_exact_ratio() {
+        let s = Speed::from_decimal(Time::parse_secs("1.25").unwrap()).unwrap();
+        assert_eq!((s.num, s.den), (5, 4));
+        let third = Speed::from_decimal(Time::parse_secs("0.333").unwrap()).unwrap();
+        assert_eq!((third.num, third.den), (333, 1000));
+        assert_eq!(Speed::new(4, 2), Some(Speed { num: 2, den: 1 }));
+        assert!(Speed::new(0, 1).is_none() && Speed::from_decimal(Time(-1)).is_none());
+        let half = Speed::new(1, 2).unwrap();
+        assert_eq!(half.src(Time::from_secs(2)), Time::from_secs(1));
+        assert_eq!(half.timeline(Time::from_secs(1)), Time::from_secs(2));
+        assert_eq!(s.timeline(Time::from_secs(5)), Time::from_secs(4));
+        assert_eq!(
+            (
+                s.to_string(),
+                half.to_string(),
+                Speed::new(1, 3).unwrap().to_string()
+            ),
+            ("1.25x".to_string(), "0.5x".to_string(), "1/3x".to_string())
+        );
+        assert!(Speed::ONE.is_one() && Speed::default().is_one());
     }
 }

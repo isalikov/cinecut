@@ -29,7 +29,7 @@ when an item lands.
   (`FUNCTIONS`/`PIPE_OPS`, `Ev::call`/`Ev::pipe`), the GBNF if syntax changes
   (`grammar/cine_pipe.gbnf`), `docs/LANGUAGE.md`, and either `SPEC` or a topic in
   `cinecut-lang/src/lib.rs`. Keep `SPEC` under ~1.7 KB (test `spec_is_compact`); put detail in topics.
-- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1, 1,115 after P1, 1,198 after P2 1,243 after P3.2, 1,252 after P3 and is 1,293 after P4.1 (`SPEC` is at 1,691 of its 1,700 bytes; consolidate again before adding more lines)
+- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1, 1,115 after P1, 1,198 after P2 1,243 after P3.2, 1,252 after P3, 1,293 after P4.1 and is 1,289 after P4.2 (`SPEC` is at 1,682 of its 1,700 bytes; consolidate before adding more lines)
   (measure with `benchmarks/schema_tokens.py`); do not grow it by more than ~150 tokens per
   milestone. Prefer new `watch` modes / `inspect` queries / language functions over new tools.
 - **Verification is mandatory**: renders are probed against the plan (`media/render.rs::verify`).
@@ -229,7 +229,23 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
   positioned items (`place(clip, track="V2", at=)`), picture-in-picture via
   `| transform(scale=, pos=, opacity=, crop=)`. Render: per-track composition, then `overlay`
   chain in track order. Validation: positions inside frame or WARN.
-- [ ] **P4.2 Speed** `| speed(2)` / `| speed(0.5)` (setpts/atempo chain, atempo in 0.5–2 steps);
+- [x] **P4.2 Speed.** Done: `cinecut_core::time::Speed` (reduced `num/den`, exact from the
+  decimal literal: `1.25` = 5/4; `50%` = 1/2), `Clip.speed` (omitted at 1), `Clip::frames` =
+  `round(src_len · den/num · fps)` in integers, `PlacedKind::Clip.speed`, source↔timeline
+  mapping scaled everywhere (`locate`, lint, transcript words, search, subtitles); A2 items
+  last `src_len / speed`; `| speed(f)`; `BAD_SPEED` (outside 0.1..10). Render: `setpts=(PTS-
+  STARTPTS)*den/num` before `fps`, `atempo` chain in 0.5..2 steps (FFmpeg: one stage above 2
+  skips samples), apad/atrim pin samples; V1, overlays and A2. Ranges starting inside a sped
+  or rate-converted clip decode it from its start and drop `skip` frames/samples after
+  resampling (`Segment.skip`, `PlannedOverlay.seekable`) — this also fixed ranges inside a
+  25 fps clip in a 30 fps timeline, which started one source frame late since v0.1. On
+  FFmpeg 6.1 `amix` cut the mix short (1.32 of 2 s) when a music layer met time-stretched V1
+  sound; every mix input is now padded to the plan length (found by render verification in
+  `scripts/ci_linux.sh`). Tests:
+  `tests/speed.rs` (frame codes at 2x/0.5x, pitch and level, ranges vs full render incl. a
+  25 fps fixture `red25.mp4`, music and overlay at speed, `BAD_SPEED`), unit tests. Rounding
+  rules in topic `time` and PROJECT_FORMAT.md; decision D20. Schema 1,293 → 1,289 tokens.
+  Original: `| speed(2)` / `| speed(0.5)` (setpts/atempo chain, atempo in 0.5–2 steps);
   timeline length = source length / speed; frame-accurate rounding rules documented.
 - [ ] **P4.3 Keyframes** for transform/volume (`volume(keys=[(0s,-20db),(2s,0db)])`), linear only first.
 

@@ -2,9 +2,9 @@
 //!
 //! Range semantics: every range is half-open `[start, end)` in flicks. Source ranges are
 //! measured from the first presented frame of the asset (source time 0), never from raw
-//! container timestamps. A clip's timeline length is its source length quantized to whole
-//! timeline frames (nearest, ties to even); the effective source out point is
-//! `src_in + frames / fps`, which is what renders.
+//! container timestamps. A clip's timeline length is its source length divided by its speed,
+//! quantized to whole timeline frames (nearest, ties to even); the effective source out
+//! point is `src_in + speed · frames / fps`, which is what renders.
 //!
 //! Tracks: `V1` (always `tracks[0]`) is magnetic video with linked source audio; a `transition`
 //! item between two clips overlaps them (a dissolve of d frames starts the next clip d frames
@@ -15,7 +15,7 @@
 //! clips drawn over V1 in track order: each starts at the frame nearest to `at`, lasts the
 //! clip's frame count, and is placed by the clip's `Transform` (picture in picture).
 
-use crate::time::{Rate, Time};
+use crate::time::{FLICKS, Rate, Speed, Time, div_round};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -212,6 +212,9 @@ pub struct Clip {
     /// Size, position, opacity and crop on an overlay track (omitted when unset).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transform: Option<Transform>,
+    /// Playback speed (omitted when 1): the clip plays `src_len / speed` of timeline time.
+    #[serde(default, skip_serializing_if = "Speed::is_one")]
+    pub speed: Speed,
 }
 
 /// Where an overlay clip's picture goes. The source (after `crop`) is fitted into the frame
@@ -320,6 +323,7 @@ impl Clip {
             fade_in: Time::ZERO,
             fade_out: Time::ZERO,
             transform: None,
+            speed: Speed::ONE,
         }
     }
 
@@ -327,9 +331,18 @@ impl Clip {
         self.src_out.saturating_sub(self.src_in)
     }
 
-    /// Timeline length in whole frames.
+    /// Timeline length in whole frames: `round(src_len / speed · fps)`, ties to even, in exact
+    /// integer arithmetic.
     pub fn frames(&self, fps: Rate) -> i64 {
-        fps.time_to_frames_round(self.src_len())
+        div_round(
+            self.src_len().0 as i128 * self.speed.den as i128 * fps.num as i128,
+            FLICKS as i128 * fps.den as i128 * self.speed.num.max(1) as i128,
+        ) as i64
+    }
+
+    /// Exact timeline length of the source range (audio items, which are not frame-quantized).
+    pub fn timeline_len(&self) -> Time {
+        self.speed.timeline(self.src_len())
     }
 }
 
@@ -453,6 +466,7 @@ pub struct PlacedOverlay {
     pub start: i64,
     pub frames: i64,
     pub src_in: Time,
+    pub speed: Speed,
 }
 
 impl PlacedOverlay {
@@ -531,6 +545,7 @@ pub enum PlacedKind {
         src_in: Time,
         /// Effective (frame-quantized) source out point.
         src_out: Time,
+        speed: Speed,
     },
     Gap,
     /// The overlap of two clips: `start..end` is shown by both `from` and `to`.
@@ -542,7 +557,7 @@ pub enum PlacedKind {
 }
 
 /// An audio-track item resolved to exact timeline times: it plays the clip's source range
-/// `[src_in, src_out)` over `[start, end)`.
+/// `[src_in, src_out)` over `[start, end)` (`end - start = (src_out - src_in) / speed`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlacedAudio {
     pub track: String,
@@ -693,6 +708,7 @@ impl Project {
                     start: fps.time_to_frames_round(*at),
                     frames: c.frames(fps).max(0),
                     src_in: c.src_in,
+                    speed: c.speed,
                 });
             }
             items.sort_by_key(|x| (x.start, x.index));
@@ -769,7 +785,7 @@ impl Project {
                     clip: c.id.clone(),
                     asset: c.asset.clone(),
                     start: *at,
-                    end: at.saturating_add(c.src_len()),
+                    end: at.saturating_add(c.timeline_len()),
                     src_in: c.src_in,
                     src_out: c.src_out,
                 });
@@ -802,7 +818,10 @@ impl Project {
                             clip: c.id.clone(),
                             asset: c.asset.clone(),
                             src_in: c.src_in,
-                            src_out: c.src_in.saturating_add(fps.frames_to_time(frames)),
+                            src_out: c
+                                .src_in
+                                .saturating_add(c.speed.src(fps.frames_to_time(frames))),
+                            speed: c.speed,
                         },
                     });
                     cursor = cursor.saturating_add(frames);
@@ -885,8 +904,8 @@ impl Project {
             .cloned()
             .map(|p| {
                 let src = match &p.kind {
-                    PlacedKind::Clip { src_in, .. } => {
-                        Some(src_in.saturating_add(fps.frames_to_time(frame - p.start)))
+                    PlacedKind::Clip { src_in, speed, .. } => {
+                        Some(src_in.saturating_add(speed.src(fps.frames_to_time(frame - p.start))))
                     }
                     PlacedKind::Gap | PlacedKind::Transition { .. } => None,
                 };
@@ -1356,6 +1375,73 @@ mod tests {
                 .visible_in((320, 180))
         );
         assert!(odd.rect((0, 0), (320, 180)).is_none());
+    }
+
+    #[test]
+    fn speed_scales_clip_length_and_source_mapping() {
+        let mut p = Project::new("sp");
+        p.assets.insert("a".into(), asset("a", 60));
+        let mut fast = Clip::new("fast", "a", Time::from_secs(1), Time::from_secs(3));
+        fast.speed = Speed::new(2, 1).unwrap();
+        let mut slow = Clip::new(
+            "slow",
+            "a",
+            Time::from_secs(10),
+            Time::parse_secs("10.5").unwrap(),
+        );
+        slow.speed = Speed::new(1, 2).unwrap();
+        // 1.01 s at 1/3 speed = 3.03 s = 90.9 frames -> 91.
+        let mut third = Clip::new("third", "a", Time::ZERO, Time::parse_secs("1.01").unwrap());
+        third.speed = Speed::new(1, 3).unwrap();
+        let fps = p.settings.fps;
+        assert_eq!(
+            (fast.frames(fps), slow.frames(fps), third.frames(fps)),
+            (30, 30, 91)
+        );
+        for c in [fast, slow, third] {
+            p.clips.insert(c.id.clone(), c);
+        }
+        p.main_track_mut().items = ["fast", "slow", "third"]
+            .iter()
+            .map(|c| Item::Clip {
+                clip: c.to_string(),
+            })
+            .collect();
+        let l = p.layout();
+        let PlacedKind::Clip { src_out, speed, .. } = &l[1].kind else {
+            panic!("clip")
+        };
+        assert_eq!(
+            (*src_out, *speed),
+            (Time::parse_secs("10.5").unwrap(), Speed::new(1, 2).unwrap())
+        );
+        // Timeline frame 10 of the 2x clip shows source 1 s + 20 frames; frame 45 of the
+        // timeline (15 into the 0.5x clip) shows source 10.25 s.
+        assert_eq!(
+            p.locate(10).unwrap().1,
+            Some(
+                Time::parse_secs("1")
+                    .unwrap()
+                    .saturating_add(fps.frames_to_time(20))
+            )
+        );
+        assert_eq!(
+            p.locate(45).unwrap().1,
+            Some(Time::parse_secs("10.25").unwrap())
+        );
+        // Audio items last exactly src_len / speed; the JSON carries the ratio only when set.
+        let mut bed = Clip::new("bed", "a", Time::ZERO, Time::from_secs(3));
+        bed.speed = Speed::new(3, 2).unwrap();
+        p.clips.insert("bed".into(), bed);
+        p.audio_track_mut().items.push(Item::Placed {
+            clip: "bed".into(),
+            at: Time::ZERO,
+        });
+        assert_eq!(p.audio_layout()[0].end, Time::from_secs(2));
+        let text = p.to_json();
+        assert!(text.contains("\"speed\": {") && text.contains("\"num\": 3"));
+        assert_eq!(Project::from_json(&text).unwrap(), p);
+        assert!(!Project::new("x").to_json().contains("speed"));
     }
 
     #[test]

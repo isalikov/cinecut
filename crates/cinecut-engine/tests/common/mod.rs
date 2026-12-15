@@ -7,6 +7,7 @@
 //!   pattern [0,2), black [2,3), static bars [3,5), zooming fractal [5,8). Audio: 440 Hz,
 //!   silence [2,3), 660 Hz.
 //! - `pal43.mp4`: 640x480 (4:3), 25 fps, 3 s, no audio.
+//! - `red25.mp4`: like `red.mp4` (frame code, 440 Hz) at 25 fps, for rate conversion.
 //! - `tone660.m4a`: audio only, a 660 Hz sine at 48 kHz, 6 s (a "music" source). All sines
 //!   have FFmpeg's default amplitude (1/8, -18.1 dBFS), so their levels compare directly.
 
@@ -56,8 +57,12 @@ fn run(args: &[&str]) {
 }
 
 fn framecode(color: &str) -> String {
+    framecode_at(color, 30)
+}
+
+fn framecode_at(color: &str, rate: u32) -> String {
     format!(
-        "color=c={color}:s=320x180:r=30:d=4,format=yuv444p,geq=lum='if(lt(Y,H/2),255*mod(floor(N/pow(2,floor(X*8/W))),2),lum(X,Y))':cb='if(lt(Y,H/2),128,cb(X,Y))':cr='if(lt(Y,H/2),128,cr(X,Y))'"
+        "color=c={color}:s=320x180:r={rate}:d=4,format=yuv444p,geq=lum='if(lt(Y,H/2),255*mod(floor(N/pow(2,floor(X*8/W))),2),lum(X,Y))':cb='if(lt(Y,H/2),128,cb(X,Y))':cr='if(lt(Y,H/2),128,cr(X,Y))'"
     )
 }
 
@@ -94,6 +99,11 @@ pub fn fixtures() -> &'static Path {
         args.extend(enc.iter().map(|s| s.to_string()));
         args.push(shots.to_string_lossy().into_owned());
         run(&args.iter().map(|s| s.as_str()).collect::<Vec<_>>());
+        let red25 = dir.join("red25.mp4");
+        let mut args: Vec<String> = vec!["-f".into(), "lavfi".into(), "-i".into(), framecode_at("red", 25), "-f".into(), "lavfi".into(), "-i".into(), "sine=f=440:sample_rate=48000:d=4".into()];
+        args.extend(enc.iter().map(|s| s.to_string()));
+        args.extend(["-shortest".into(), red25.to_string_lossy().into_owned()]);
+        run(&args.iter().map(|s| s.as_str()).collect::<Vec<_>>());
         let pal = dir.join("pal43.mp4");
         run(&["-f", "lavfi", "-i", "testsrc=s=640x480:r=25:d=3", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", &pal.to_string_lossy()]);
         let tone = dir.join("tone660.m4a");
@@ -113,6 +123,7 @@ pub fn workdir(tag: &str) -> PathBuf {
         "blue.mp4",
         "shots.mp4",
         "pal43.mp4",
+        "red25.mp4",
         "tone660.m4a",
     ] {
         std::fs::copy(src.join(f), dir.join(f)).expect("copy fixture");

@@ -70,19 +70,35 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 | `mute` / `mute(false)` | clip/asset | silence the clip's audio |
 | `volume(db)` | clip/asset | gain in dB (−100..40) |
 | `fade_in(d)`, `fade_out(d)`, `fade(d)` | clip/asset | video fade from/to black + audio fade, frame- and sample-exact (on overlay tracks: an alpha fade) |
+| `speed(factor)` | clip/asset | play `factor` times as fast (0.1..10; `2` = double speed, `0.5` = half); see [Speed](#speed) |
 | `transform(scale=, pos=(x,y), opacity=, crop=(l,t,r,b))` | clip/asset | size, position, opacity and crop of a clip on an overlay track; `transform()` removes it |
 
 An operation applied to an asset (other than `trim`/`shot`/`phrase`) first takes the whole asset as a clip.
 
 ## Semantics
 
-- V1 is magnetic: items butt together. Clip length = `round((to-from) * fps)` frames (ties to even); `gap(d)` likewise.
+- V1 is magnetic: items butt together. Clip length = `round((to-from) / speed * fps)` frames (ties to even); `gap(d)` likewise.
 - Different source frame rates are resampled to the project rate; different sizes/aspects are fitted and letterboxed (`LETTERBOX`, `RATE_CONVERSION` infos).
 - A source without audio contributes silence (`NO_AUDIO` info).
 - A2 (music) items and overlay video items (V2..V9) are positioned, not magnetic; see below.
 - `dissolve(d)` between two clips overlaps them by `d` (the timeline gets `d` shorter); see below.
 - Evaluation is atomic. In strict mode (default) the resulting project must have no `ERROR` diagnostics.
 - The language cannot run commands, write files or open the network.
+
+## Speed
+
+```python
+fast = city | trim(10s, 20s) | speed(4)        # 10 s of source in 2.5 s
+slow = jump | trim(3s, 4s) | speed(0.5)        # 1 s of source in 2 s
+odd  = city | trim(0, 3s) | speed(1.25)        # exactly 5/4: 2.4 s
+```
+
+- The factor is stored as an exact ratio (a decimal literal is exact: `1.25` is 5/4; `50%` is 1/2), so lengths are computed with integers: a clip lasts `round(source length / speed · fps)` frames, ties to even.
+- Picture: timeline frame k shows the source frame nearest to `src_in + k · speed / fps` (FFmpeg `setpts` + `fps`, as for rate conversion); at 0.5x a source at the timeline rate shows each frame twice, at 2x every second frame.
+- Sound: time-stretched with its pitch kept (FFmpeg `atempo`, chained in steps within 0.5..2) and cut to the exact sample count of the clip's frames.
+- `trim` and `phrase` keep selecting **source** time; `fade_in`/`fade_out`, dissolves and `dur(c)` are timeline durations. Speed works on V1 clips, overlay clips and A2 music.
+- A range render that starts inside a sped clip — or inside a clip whose source runs at another frame rate — decodes it from the clip's start through the same graph as the full render and drops the frames before the range, so it shows exactly the full render's frames.
+- Rules (validated): speeds outside 0.1..10 are errors (`BAD_SPEED`). Observations show `fast[00:00.000+75f 4x]`.
 
 ## Dissolves
 

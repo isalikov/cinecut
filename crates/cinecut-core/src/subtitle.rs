@@ -182,7 +182,7 @@ fn shifted(cues: &[Cue], origin: Time, end: Time) -> Vec<Cue> {
 }
 
 /// Words of `transcripts` (asset id -> words) heard on V1, in timeline time: each unmuted
-/// clip's words shifted to its position and cut to its span.
+/// clip's words shifted to its position (and scaled by its speed) and cut to its span.
 pub fn timeline_words(p: &Project, transcripts: &[(String, Vec<Word>)]) -> Vec<Word> {
     let fps = p.settings.fps;
     let mut out = Vec::new();
@@ -192,6 +192,7 @@ pub fn timeline_words(p: &Project, transcripts: &[(String, Vec<Word>)]) -> Vec<W
             asset,
             src_in,
             src_out,
+            speed,
         } = &placed.kind
         else {
             continue;
@@ -203,7 +204,7 @@ pub fn timeline_words(p: &Project, transcripts: &[(String, Vec<Word>)]) -> Vec<W
             continue;
         };
         let tl0 = fps.frames_to_time(placed.start);
-        let shift = |x: Time| tl0.saturating_add(x.saturating_sub(*src_in));
+        let shift = |x: Time| tl0.saturating_add(speed.timeline(x.saturating_sub(*src_in)));
         for w in words
             .iter()
             .filter(|w| w.end > *src_in && w.start < *src_out)

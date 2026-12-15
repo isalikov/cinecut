@@ -11,7 +11,7 @@ use cinecut_core::project::{
     Title, TitlePos, TrackKind, TransitionKind, overlay_track_number,
 };
 use cinecut_core::subtitle::{self, SubtitleSource, Subtitles};
-use cinecut_core::time::{Rate, Time, div_round};
+use cinecut_core::time::{Rate, Speed, Time, div_round};
 use cinecut_core::transcript::{Transcript, find_phrase};
 
 /// Services the evaluator needs from the engine.
@@ -68,6 +68,7 @@ pub const PIPE_OPS: &[&str] = &[
     "fade_out",
     "fade",
     "transform",
+    "speed",
 ];
 const UNITS: &str = "s, ms, f (timeline frames), min, db, %";
 const MAX_STEPS: usize = 200_000;
@@ -411,7 +412,12 @@ impl Ev<'_> {
 
     fn clip_summary(&self, c: &Clip) -> String {
         let frames = c.frames(self.fps());
-        format!("{} {}..{} ({frames}f)", c.asset, c.src_in, c.src_out)
+        let speed = if c.speed.is_one() {
+            String::new()
+        } else {
+            format!(" at {}", c.speed)
+        };
+        format!("{} {}..{} ({frames}f{speed})", c.asset, c.src_in, c.src_out)
     }
 
     // ---- expressions ----
@@ -1120,6 +1126,31 @@ impl Ev<'_> {
                 let db = self.to_num(&v, sp, "volume (dB, e.g. -6db)")?;
                 let mut c = cv.ok_or_else(|| LangError::new(span, "volume needs a clip"))?;
                 c.clip.gain_db = db;
+                c.id = None;
+                Ok(Val::Clip(c))
+            }
+            "speed" => {
+                rest.check(1, &["factor"])?;
+                let (v, sp) = rest.req(0, "factor")?;
+                let speed = match &v {
+                    // An exact decimal literal (1.25 -> 5/4); other numbers to 1/1000.
+                    Val::Num(n, exact) if *n > 0.0 => exact
+                        .and_then(Speed::from_decimal)
+                        .or_else(|| Speed::new((n * 1000.0).round() as u64, 1000)),
+                    Val::Num(..) => None,
+                    other => {
+                        return Err(LangError::new(
+                            sp,
+                            format!(
+                                "speed takes a factor (2 = twice as fast, 0.5 = half speed), got a {}",
+                                other.kind()
+                            ),
+                        ));
+                    }
+                }
+                .ok_or_else(|| LangError::new(sp, "speed must be a positive factor"))?;
+                let mut c = cv.ok_or_else(|| LangError::new(span, "speed needs a clip"))?;
+                c.clip.speed = speed;
                 c.id = None;
                 Ok(Val::Clip(c))
             }

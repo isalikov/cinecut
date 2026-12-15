@@ -57,6 +57,7 @@ pub fn lint(p: &Project, cache: &Cache, transcript_key: Option<&str>) -> Vec<Dia
             asset,
             src_in,
             src_out,
+            speed,
         } = &placed.kind
         else {
             continue;
@@ -66,7 +67,7 @@ pub fn lint(p: &Project, cache: &Cache, transcript_key: Option<&str>) -> Vec<Dia
         };
         let Some(c) = p.clips.get(clip) else { continue };
         let tl0 = fps.frames_to_time(placed.start);
-        let to_tl = |t: Time| tl0.saturating_add(t.saturating_sub(*src_in));
+        let to_tl = |t: Time| tl0.saturating_add(speed.timeline(t.saturating_sub(*src_in)));
         let src = (*src_in, *src_out);
         if let (false, Some(_), Some(t)) = (
             c.mute,

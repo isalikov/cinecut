@@ -405,10 +405,15 @@ impl Engine {
                 .iter()
                 .take(12)
                 .map(|x| match &x.kind {
-                    PlacedKind::Clip { clip, .. } => format!(
-                        "{clip}[{}+{}f]",
+                    PlacedKind::Clip { clip, speed, .. } => format!(
+                        "{clip}[{}+{}f{}]",
                         fps.frames_to_time(x.start).clock_short(),
-                        x.frames
+                        x.frames,
+                        if speed.is_one() {
+                            String::new()
+                        } else {
+                            format!(" {speed}")
+                        }
                     ),
                     PlacedKind::Gap => format!("gap[{}f]", x.frames),
                     PlacedKind::Transition { kind, .. } => {
@@ -960,9 +965,13 @@ impl Engine {
                             asset,
                             src_in,
                             src_out,
+                            speed,
                         } => {
                             let c = &p.clips[clip];
                             let mut extra = Vec::new();
+                            if !speed.is_one() {
+                                extra.push(speed.to_string());
+                            }
                             if c.mute {
                                 extra.push("mute".to_string());
                             }
@@ -1037,7 +1046,7 @@ impl Engine {
                             x.asset,
                             x.src_in.clock_short(),
                             x.src_in
-                                .saturating_add(fps.frames_to_time(x.frames))
+                                .saturating_add(x.speed.src(fps.frames_to_time(x.frames)))
                                 .clock_short(),
                             overlay_flags(c).join(", ")
                         ));
@@ -1486,6 +1495,9 @@ fn audio_flags(c: &cinecut_core::Clip) -> Vec<String> {
     } else {
         format!("{:+.1}dB", c.gain_db)
     }];
+    if !c.speed.is_one() {
+        f.push(c.speed.to_string());
+    }
     if c.fade_in.0 > 0 {
         f.push(format!("fade_in {}", c.fade_in.short()));
     }
@@ -1534,6 +1546,9 @@ fn overlay_flags(c: &cinecut_core::Clip) -> Vec<String> {
                 f.push(format!("crop ({l}, {tp}, {r}, {b})"));
             }
         }
+    }
+    if !c.speed.is_one() {
+        f.push(c.speed.to_string());
     }
     if c.mute {
         f.push("mute".into());

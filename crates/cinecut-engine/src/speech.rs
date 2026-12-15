@@ -73,6 +73,7 @@ impl Engine {
                 asset,
                 src_in,
                 src_out,
+                speed,
             } = &placed.kind
             else {
                 continue;
@@ -88,7 +89,7 @@ impl Engine {
                 continue;
             };
             let tl0 = fps.frames_to_time(placed.start);
-            let shift = |x: Time| tl0.saturating_add(x.saturating_sub(*src_in));
+            let shift = |x: Time| tl0.saturating_add(speed.timeline(x.saturating_sub(*src_in)));
             for w in t.words_in(*src_in, *src_out) {
                 words.push(Word {
                     start: shift(w.start.max(*src_in)),
@@ -186,10 +187,11 @@ impl Engine {
                             asset,
                             src_in,
                             src_out,
+                            speed,
                         } if asset == &a.id && start >= *src_in && start < *src_out => {
                             let tl = fps
                                 .frames_to_time(x.start)
-                                .saturating_add(start.saturating_sub(*src_in));
+                                .saturating_add(speed.timeline(start.saturating_sub(*src_in)));
                             Some(format!("{clip}@{}", tl.clock_short()))
                         }
                         _ => None,

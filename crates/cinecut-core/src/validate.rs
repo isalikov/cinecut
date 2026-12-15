@@ -80,6 +80,8 @@ pub const TITLE_SIZE: (f64, f64) = (0.01, 0.5);
 pub const LOUDNESS_RANGE: (f64, f64) = (-50.0, -5.0);
 /// Accepted overlay scales (relative to the source fitted into the frame).
 pub const TRANSFORM_SCALE: (f64, f64) = (0.01, 4.0);
+/// Accepted playback speeds.
+pub const SPEED_RANGE: (f64, f64) = (0.1, 10.0);
 
 /// Structural errors plus analysis-free warnings and infos, with the lint policy applied.
 pub fn validate(p: &Project) -> Vec<Diagnostic> {
@@ -346,6 +348,19 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
             ));
             continue;
         }
+        let sp = c.speed;
+        if sp.num == 0 || sp.den == 0 || !(SPEED_RANGE.0..=SPEED_RANGE.1).contains(&sp.as_f64()) {
+            out.push(Diagnostic::new(
+                Severity::Error,
+                "BAD_SPEED",
+                c.id.clone(),
+                format!(
+                    "speed {}/{} must be within {}..{}",
+                    sp.num, sp.den, SPEED_RANGE.0, SPEED_RANGE.1
+                ),
+            ));
+            continue;
+        }
         let frames = c.frames(fps);
         if frames < 1 {
             out.push(Diagnostic::new(
@@ -360,14 +375,18 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
         // quantization) and are measured against the audio stream.
         let audio_only = on_audio.contains(c.id.as_str()) && !on_video.contains(c.id.as_str());
         let (eff_out, avail, clip_len) = if audio_only {
-            (c.src_out, a.audio_duration(), c.src_len())
+            (c.src_out, a.audio_duration(), c.timeline_len())
         } else {
             let len = fps.frames_to_time(frames);
-            (c.src_in.saturating_add(len), a.video_duration(), len)
+            (
+                c.src_in.saturating_add(c.speed.src(len)),
+                a.video_duration(),
+                len,
+            )
         };
         // Allow half a timeline frame of quantization slack past the end of the source
-        // (renderers hold the last frame to fill it).
-        let slack = Time(fps.frame_duration().0 / 2);
+        // (renderers hold the last frame to fill it), in source time at the clip's speed.
+        let slack = c.speed.src(Time(fps.frame_duration().0 / 2));
         if eff_out > avail.saturating_add(slack) {
             out.push(Diagnostic::new(
                 Severity::Error,
@@ -1273,6 +1292,36 @@ mod tests {
             validate(&p)
                 .iter()
                 .any(|d| d.code == "BAD_TRACK" && d.message.contains("twice"))
+        );
+    }
+
+    #[test]
+    fn speed_rules() {
+        use crate::time::Speed;
+        let mut p = project();
+        // 8..10 s at 2x reads 2 s of the 10 s source: fine; 9..11 s would pass its end.
+        let mut fast = Clip::new("fast", "a", Time::from_secs(8), Time::from_secs(10));
+        fast.speed = Speed::new(2, 1).unwrap();
+        p.clips.insert("fast".into(), fast);
+        p.main_track_mut().items = vec![Item::Clip {
+            clip: "fast".into(),
+        }];
+        assert!(validate(&p).is_empty(), "{:?}", validate(&p));
+        // Fades are timeline durations: 1 s of timeline holds at most 1 s of fades.
+        p.clips.get_mut("fast").unwrap().fade_in = Time::from_millis(1100);
+        assert_eq!(codes(&validate(&p)), vec!["BAD_FADE"]);
+        p.clips.get_mut("fast").unwrap().fade_in = Time::ZERO;
+        for (num, den) in [(1, 20), (11, 1)] {
+            p.clips.get_mut("fast").unwrap().speed = Speed::new(num, den).unwrap();
+            assert!(codes(&validate(&p)).contains(&"BAD_SPEED"), "{num}/{den}");
+        }
+        p.clips.get_mut("fast").unwrap().speed = Speed { num: 0, den: 1 };
+        assert_eq!(codes(&validate(&p)), vec!["BAD_SPEED"]);
+        p.clips.get_mut("fast").unwrap().speed = Speed::new(1, 10).unwrap();
+        assert!(
+            validate(&p).is_empty(),
+            "0.1x is accepted: {:?}",
+            validate(&p)
         );
     }
 

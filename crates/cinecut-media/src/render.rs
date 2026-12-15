@@ -19,7 +19,7 @@ use crate::error::MediaError;
 use crate::probe;
 use crate::process::{self, CancelToken, Limits};
 use cinecut_core::plan::{RenderPlan, SegmentSource};
-use cinecut_core::time::Time;
+use cinecut_core::time::{Speed, Time};
 use cinecut_perception::audio::{AudioAnalysis, AudioAnalyzer, AudioParams};
 use serde::Serialize;
 use std::ffi::OsString;
@@ -143,6 +143,35 @@ pub fn title_images(
     Ok(out)
 }
 
+/// `setpts` that starts a stream at 0 and plays it at `speed` (an exact ratio).
+fn setpts(speed: Speed) -> String {
+    if speed.is_one() {
+        "setpts=PTS-STARTPTS".into()
+    } else {
+        format!("setpts=(PTS-STARTPTS)*{}/{}", speed.den, speed.num)
+    }
+}
+
+/// `atempo` stages that play sound at `speed` with its pitch kept, each within 0.5..2 (the
+/// range every supported FFmpeg accepts); empty at normal speed.
+fn atempo(speed: Speed) -> String {
+    if speed.is_one() {
+        return String::new();
+    }
+    let mut s = speed.as_f64();
+    let mut out = String::new();
+    while s > 2.0 {
+        out.push_str(",atempo=2");
+        s /= 2.0;
+    }
+    while s < 0.5 {
+        out.push_str(",atempo=0.5");
+        s /= 0.5;
+    }
+    out.push_str(&format!(",atempo={s:.6}"));
+    out
+}
+
 /// Inputs and filter graph of a plan. With `video == false` only the sound is built (for
 /// measuring the mix); `master` applies the plan's master stage when it has one; `titles`
 /// holds one image per plan title (video only). The graph ends in `[vout]` (with video) and
@@ -189,7 +218,7 @@ fn build(
             } => {
                 // Without video, a source without audio needs no input at all.
                 let k = if video || *has_audio {
-                    let seg_len = plan.fps.frames_to_time(n);
+                    let seg_len = seg.speed.src(plan.fps.frames_to_time(seg.skip + n));
                     args.extend(
                         ["-protocol_whitelist", "file", "-ss"]
                             .iter()
@@ -211,11 +240,25 @@ fn build(
                     usize::MAX
                 };
                 let v = format!(
-                    "[{k}:v:0]setpts=PTS-STARTPTS,fps={fps},scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bicubic,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop=-1,trim=end_frame={n},setpts=PTS-STARTPTS"
+                    "[{k}:v:0]{},fps={fps},scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bicubic,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop=-1,trim={}end_frame={},setpts=PTS-STARTPTS",
+                    setpts(seg.speed),
+                    if seg.skip > 0 {
+                        format!("start_frame={}:", seg.skip)
+                    } else {
+                        String::new()
+                    },
+                    seg.skip + n
                 );
                 let a = if *has_audio {
+                    let (ss, end) = (seg.skip_samples, seg.skip_samples + s);
                     format!(
-                        "[{k}:a:0]asetpts=PTS-STARTPTS,aresample={sr},aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_len={s},atrim=end_sample={s},asetpts=PTS-STARTPTS"
+                        "[{k}:a:0]asetpts=PTS-STARTPTS,aresample={sr},aformat=sample_fmts=fltp:channel_layouts=stereo{},apad=whole_len={end},atrim={}end_sample={end},asetpts=PTS-STARTPTS",
+                        atempo(seg.speed),
+                        if ss > 0 {
+                            format!("start_sample={ss}:")
+                        } else {
+                            String::new()
+                        }
                     )
                 } else {
                     format!("anullsrc=r={sr}:cl=stereo,atrim=end_sample={s},asetpts=PTS-STARTPTS")
@@ -326,7 +369,9 @@ fn build(
             args.push(layer.src_in.decimal_secs().into());
             args.push("-t".into());
             args.push(
-                Time::from_samples(needed, sr)
+                layer
+                    .speed
+                    .src(Time::from_samples(needed, sr))
                     .saturating_add(Time::from_millis(500))
                     .decimal_secs()
                     .into(),
@@ -336,7 +381,8 @@ fn build(
             let k = input;
             input += 1;
             let mut a = format!(
-                "[{k}:a:0]asetpts=PTS-STARTPTS,aresample={sr},aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_len={needed},atrim=end_sample={needed}"
+                "[{k}:a:0]asetpts=PTS-STARTPTS,aresample={sr},aformat=sample_fmts=fltp:channel_layouts=stereo{},apad=whole_len={needed},atrim=end_sample={needed}",
+                atempo(layer.speed)
             );
             if layer.fade_in_samples > 0 {
                 a.push_str(&format!(
@@ -363,12 +409,14 @@ fn build(
             if layer.offset > 0 {
                 a.push_str(&format!(",adelay=delays={}S:all=1", layer.offset));
             }
+            // Every mix input lasts the whole plan: on FFmpeg 6.1, amix ended the mix early
+            // when a layer ended before the V1 sound (with time-stretched V1 sound, and with
+            // `duration=first`).
+            a.push_str(&format!(",apad=whole_len={}", plan.total_samples));
             graph.push(format!("{a}[m{j}]"));
             mix_in.push_str(&format!("[m{j}]"));
         }
-        // `duration=first` truncates the mix on FFmpeg 6.1 in some graphs; layers never
-        // extend past the plan, so the longest input is the concatenated audio and `atrim`
-        // pins the exact sample count.
+        // Layers never extend past the plan, so `atrim` pins the exact sample count.
         graph.push(format!(
             "{mix_in}amix=inputs={}:normalize=0:duration=longest,atrim=end_sample={}[{premaster}]",
             plan.audio_layers.len() + 1,
@@ -384,8 +432,13 @@ fn build(
             )));
         };
         // Decode from the item start when a fade reaches into the shown part (fades are on
-        // the full length), otherwise from the first frame needed.
-        let mut skip = if o.fade_in_frames > o.head { 0 } else { o.head };
+        // the full length) or seeking is not frame-exact (speed, rate conversion), otherwise
+        // from the first frame needed.
+        let mut skip = if o.fade_in_frames > o.head || !o.seekable {
+            0
+        } else {
+            o.head
+        };
         if o.fade_out_frames > 0 {
             skip = skip.min(o.total_frames - o.fade_out_frames).max(0);
         }
@@ -397,14 +450,14 @@ fn build(
         );
         args.push(
             o.src_in
-                .saturating_add(plan.fps.frames_to_time(skip))
+                .saturating_add(o.speed.src(plan.fps.frames_to_time(skip)))
                 .decimal_secs()
                 .into(),
         );
         args.push("-t".into());
         args.push(
-            plan.fps
-                .frames_to_time(needed)
+            o.speed
+                .src(plan.fps.frames_to_time(needed))
                 .saturating_add(Time::from_millis(500))
                 .decimal_secs()
                 .into(),
@@ -415,8 +468,10 @@ fn build(
         input += 1;
         let (cx, cy, cw, ch) = r.crop;
         let mut c = format!(
-            "[{k}:v:0]setpts=PTS-STARTPTS,fps={fps},crop={cw}:{ch}:{cx}:{cy},scale={}:{}:flags=bicubic,setsar=1,format=yuva420p,tpad=stop_mode=clone:stop=-1,trim=end_frame={needed}",
-            r.w, r.h
+            "[{k}:v:0]{},fps={fps},crop={cw}:{ch}:{cx}:{cy},scale={}:{}:flags=bicubic,setsar=1,format=yuva420p,tpad=stop_mode=clone:stop=-1,trim=end_frame={needed}",
+            setpts(o.speed),
+            r.w,
+            r.h
         );
         if o.fade_in_frames > 0 && skip == 0 {
             c.push_str(&format!(",fade=t=in:s=0:n={}:alpha=1", o.fade_in_frames));
@@ -902,6 +957,9 @@ mod tests {
                     mute: false,
                     dissolve_in: 0,
                     dissolve_in_samples: 0,
+                    speed: Speed::ONE,
+                    skip: 0,
+                    skip_samples: 0,
                 },
                 Segment {
                     timeline_start: 60,
@@ -915,6 +973,9 @@ mod tests {
                     mute: false,
                     dissolve_in: 0,
                     dissolve_in_samples: 0,
+                    speed: Speed::ONE,
+                    skip: 0,
+                    skip_samples: 0,
                 },
             ],
             audio_layers: Vec::new(),
@@ -974,6 +1035,7 @@ mod tests {
                 fade_in_samples: 48_000,
                 fade_out_samples: 24_000,
                 gain_db: -18.0,
+                speed: Speed::ONE,
             },
             AudioLayer {
                 clip: "sting".into(),
@@ -987,6 +1049,7 @@ mod tests {
                 fade_in_samples: 0,
                 fade_out_samples: 48_000,
                 gain_db: 0.0,
+                speed: Speed::ONE,
             },
         ];
         let args = compile(&p, Profile::Final, "libx264", Path::new("/out/x.mp4"), &[]).unwrap();
@@ -1007,9 +1070,9 @@ mod tests {
             g.contains("[1:a:0]asetpts=PTS-STARTPTS,aresample=48000"),
             "{g}"
         );
-        assert!(g.contains("apad=whole_len=72000,atrim=end_sample=72000,afade=t=in:start_sample=0:nb_samples=48000,volume=-18.000dB,adelay=delays=72000S:all=1[m0]"), "{g}");
+        assert!(g.contains("apad=whole_len=72000,atrim=end_sample=72000,afade=t=in:start_sample=0:nb_samples=48000,volume=-18.000dB,adelay=delays=72000S:all=1,apad=whole_len=144000[m0]"), "{g}");
         // sting: decoded from the item start, faded on the full item, head cut afterwards.
-        assert!(g.contains("atrim=end_sample=72000,afade=t=out:start_sample=48000:nb_samples=48000,atrim=start_sample=24000,asetpts=PTS-STARTPTS[m1]"), "{g}");
+        assert!(g.contains("atrim=end_sample=72000,afade=t=out:start_sample=48000:nb_samples=48000,atrim=start_sample=24000,asetpts=PTS-STARTPTS,apad=whole_len=144000[m1]"), "{g}");
         assert!(
             g.ends_with(
                 "[abed][m0][m1]amix=inputs=3:normalize=0:duration=longest,atrim=end_sample=144000[aout]"
@@ -1212,6 +1275,8 @@ mod tests {
             offset,
             fade_in_frames: fade_in,
             fade_out_frames: fade_out,
+            speed: Speed::ONE,
+            seekable: true,
         };
         // Shown from its start, with a fade-in; and from frame 20 of 30 (fade-out at 24).
         p.overlays = vec![o(0, 30, 15, 6, 0), o(20, 10, 0, 6, 6)];
@@ -1282,6 +1347,62 @@ mod tests {
         );
         // The sound-only graph has no overlay inputs.
         assert!(!graph_of(&compile_mix(&p).unwrap()).contains("[o0]"));
+    }
+
+    #[test]
+    fn speed_scales_timestamps_and_stretches_sound() {
+        assert_eq!(atempo(Speed::ONE), "");
+        assert_eq!(atempo(Speed::new(3, 2).unwrap()), ",atempo=1.500000");
+        assert_eq!(
+            atempo(Speed::new(5, 1).unwrap()),
+            ",atempo=2,atempo=2,atempo=1.250000"
+        );
+        assert_eq!(
+            atempo(Speed::new(1, 5).unwrap()),
+            ",atempo=0.5,atempo=0.5,atempo=0.800000"
+        );
+        assert_eq!(
+            setpts(Speed::new(2, 1).unwrap()),
+            "setpts=(PTS-STARTPTS)*1/2"
+        );
+        let mut p = plan();
+        p.segments[0].speed = Speed::new(2, 1).unwrap();
+        // A range inside a sped clip: decoded from the clip start, 10 frames dropped.
+        p.segments[0].skip = 10;
+        p.segments[0].skip_samples = 16_000;
+        let args = compile(&p, Profile::Final, "libx264", Path::new("/o.mp4"), &[]).unwrap();
+        let joined: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let t = joined.iter().position(|a| a == "-t").unwrap();
+        assert_eq!(
+            joined[t + 1],
+            "5.166666667",
+            "(10 + 60) frames at 2x + 0.5 s"
+        );
+        let g = graph_of(&args);
+        assert!(
+            g.contains("[0:v:0]setpts=(PTS-STARTPTS)*1/2,fps=30/1"),
+            "{g}"
+        );
+        assert!(
+            g.contains(
+                "tpad=stop_mode=clone:stop=-1,trim=start_frame=10:end_frame=70,setpts=PTS-STARTPTS"
+            ),
+            "{g}"
+        );
+        assert!(g.contains("channel_layouts=stereo,atempo=2.000000,apad=whole_len=112000,atrim=start_sample=16000:end_sample=112000,asetpts"), "{g}");
+        // Without a skip the graph is the plain one.
+        p.segments[0].speed = Speed::ONE;
+        p.segments[0].skip = 0;
+        p.segments[0].skip_samples = 0;
+        let g =
+            graph_of(&compile(&p, Profile::Final, "libx264", Path::new("/o.mp4"), &[]).unwrap());
+        assert!(
+            g.contains("trim=end_frame=60,setpts") && !g.contains("atempo"),
+            "{g}"
+        );
     }
 
     #[test]

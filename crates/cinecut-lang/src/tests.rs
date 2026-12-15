@@ -960,3 +960,39 @@ fn overlay_errors() {
     assert!(err("c = sea | trim(0, 1s)\nremove(c)").contains("not on V1 or an overlay track"));
     assert!(err("place = 3").contains("built-in name"));
 }
+
+#[test]
+fn speed_changes_timeline_length_exactly() {
+    use cinecut_core::time::Speed;
+    let out = run(r#"
+project(fps=30)
+city = load("city.mp4")
+fast = city | trim(0, 4s) | speed(2)
+slow = city | trim(4s, 5s) | speed(0.5) | fade_out(0.5s)
+odd = city | trim(0, 1s) | speed(1.25)
+pct = city | trim(0, 1s) | speed(50%)
+timeline(fast, slow)
+d = dur(fast)
+"#)
+    .unwrap();
+    let p = out.project;
+    assert_eq!(p.clips["fast"].speed, Speed::new(2, 1).unwrap());
+    assert_eq!(p.clips["odd"].speed, Speed::new(5, 4).unwrap());
+    assert_eq!(p.clips["pct"].speed, Speed::new(1, 2).unwrap());
+    // 4 s at 2x + 1 s at 0.5x = 2 s + 2 s; trim stays in source time.
+    assert_eq!(p.total_frames(), 120);
+    assert_eq!(p.values["d"], Scalar::Time(Time::from_secs(2)));
+    assert_eq!(p.clips["slow"].src_out, Time::from_secs(5));
+    let note = run("c = load(\"city.mp4\")\nc2 = c | trim(0, 2s) | speed(2)\nc2").unwrap();
+    assert!(note.notes[0].contains("(30f at 2x)"), "{:?}", note.notes);
+    let mut host = FakeHost::new();
+    let mut err = |src: &str| eval_source(&p, src, &mut host).unwrap_err();
+    assert!(err("x = city | speed(0)").contains("positive"));
+    assert!(err("x = city | speed(-2)").contains("positive"));
+    assert!(err("x = city | speed(2s)").contains("takes a factor"));
+    assert!(err("x = city | speed(\"fast\")").contains("takes a factor"));
+    let fast20 = eval_source(&p, "append(city | trim(0, 1s) | speed(20))", &mut host)
+        .unwrap()
+        .project;
+    assert!(codes(&fast20).contains(&"BAD_SPEED".to_string()));
+}
