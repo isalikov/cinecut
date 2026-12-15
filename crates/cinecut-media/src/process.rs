@@ -1,13 +1,20 @@
 //! Safe subprocess execution: argument vectors only (never a shell), stdin closed, bounded
 //! output, a deadline, cooperative cancellation, and a stderr tail for diagnostics.
+//!
+//! On Unix every child starts its own process group, and timeouts, cancellation and early
+//! stops kill the whole group, so wrappers that fork (shell scripts, version-manager shims
+//! around `ffmpeg`) cannot leave orphans behind. Output pipes are read on helper threads and
+//! the caller waits with a deadline, so a pipe held open by a stray grandchild can never make
+//! a timeout or cancellation hang.
 
 use crate::error::MediaError;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -55,6 +62,45 @@ pub struct Finished {
 
 const TAIL_LINES: usize = 30;
 const MAX_KEPT_LINES: usize = 5_000_000;
+/// Chunks buffered between the stdout reader thread and the caller (bounds memory).
+const CHANNEL_DEPTH: usize = 4;
+/// How long to wait for the stderr reader after the process ended normally / was killed.
+const STDERR_GRACE: Duration = Duration::from_secs(10);
+const STDERR_GRACE_KILLED: Duration = Duration::from_millis(500);
+const POLL: Duration = Duration::from_millis(20);
+
+enum Chunk {
+    Data(Vec<u8>),
+    Eof,
+    Failed(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    /// Stdout reached EOF; the process finishes on its own.
+    Natural,
+    /// The caller asked to stop reading.
+    Early,
+    Timeout,
+    Cancelled,
+}
+
+/// Kill the child and, on Unix, every process in its process group.
+fn kill_tree(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        // The child leads its own group (see `process_group(0)`), so its pid is the group id.
+        // The POSIX shell builtin avoids depending on a `kill` binary and on unsafe FFI.
+        let pgid = child.id().to_string();
+        let _ = Command::new("/bin/sh")
+            .args(["-c", "kill -s KILL -- \"-$1\" 2>/dev/null", "sh", &pgid])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+}
 
 /// Run a program, streaming stdout to `on_chunk` in pieces of exactly `chunk` bytes (the last
 /// piece may be shorter). `on_chunk` returns `false` to stop early, which terminates the
@@ -73,21 +119,25 @@ pub fn run_stream(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     let mut child = cmd.spawn().map_err(|e| MediaError::Spawn {
         program: program.display().to_string(),
         reason: e.to_string(),
     })?;
-    let mut stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| MediaError::Io("no stdout pipe".into()))?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| MediaError::Io("no stderr pipe".into()))?;
-    let child = Arc::new(Mutex::new(child));
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let (Some(mut stdout), Some(stderr)) = (stdout, stderr) else {
+        kill_tree(&mut child);
+        let _ = child.wait();
+        return Err(MediaError::Io("missing stdout/stderr pipe".into()));
+    };
 
-    let err_thread = thread::spawn(move || {
+    let (err_tx, err_rx) = mpsc::channel::<(String, Vec<String>)>();
+    thread::spawn(move || {
         let mut tail: std::collections::VecDeque<String> = std::collections::VecDeque::new();
         let mut kept = Vec::new();
         for line in BufReader::new(stderr).lines() {
@@ -102,103 +152,124 @@ pub fn run_stream(
             }
             tail.push_back(line);
         }
-        (tail.into_iter().collect::<Vec<_>>().join("\n"), kept)
+        let _ = err_tx.send((tail.into_iter().collect::<Vec<_>>().join("\n"), kept));
     });
 
-    // Watchdog: 0 = running, 1 = done, 2 = timed out, 3 = cancelled.
-    let state = Arc::new(AtomicU8::new(0));
-    let wd_state = Arc::clone(&state);
-    let wd_child = Arc::clone(&child);
-    let wd_cancel = cancel.clone();
-    let deadline = Instant::now() + limits.timeout;
-    let watchdog = thread::spawn(move || {
+    let chunk = chunk.max(1);
+    let (tx, rx) = mpsc::sync_channel::<Chunk>(CHANNEL_DEPTH);
+    thread::spawn(move || {
         loop {
-            if wd_state.load(Ordering::SeqCst) == 1 {
-                return;
-            }
-            let reason = if wd_cancel.is_cancelled() {
-                3
-            } else if Instant::now() >= deadline {
-                2
-            } else {
-                0
-            };
-            if reason != 0 {
-                wd_state.store(reason, Ordering::SeqCst);
-                if let Ok(mut c) = wd_child.lock() {
-                    let _ = c.kill();
-                }
-                return;
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-    });
-
-    let mut buf = vec![0u8; chunk.max(1)];
-    let mut filled = 0usize;
-    let mut stopped_early = false;
-    loop {
-        match stdout.read(&mut buf[filled..]) {
-            Ok(0) => break,
-            Ok(n) => {
-                filled += n;
-                if filled == buf.len() {
-                    filled = 0;
-                    if !on_chunk(&buf) {
-                        stopped_early = true;
-                        break;
+            let mut buf = vec![0u8; chunk];
+            let mut filled = 0usize;
+            while filled < chunk {
+                match stdout.read(&mut buf[filled..]) {
+                    Ok(0) => break,
+                    Ok(n) => filled += n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(e) => {
+                        let _ = tx.send(Chunk::Failed(e.to_string()));
+                        return;
                     }
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) => return finish_err(&child, &state, watchdog, MediaError::Io(e.to_string())),
+            if filled == 0 {
+                let _ = tx.send(Chunk::Eof);
+                return;
+            }
+            let last = filled < chunk;
+            buf.truncate(filled);
+            if tx.send(Chunk::Data(buf)).is_err() {
+                return; // the caller stopped listening
+            }
+            if last {
+                let _ = tx.send(Chunk::Eof);
+                return;
+            }
+        }
+    });
+
+    let deadline = Instant::now() + limits.timeout;
+    let mut stop = Stop::Natural;
+    let mut io_error = None;
+    loop {
+        if cancel.is_cancelled() {
+            stop = Stop::Cancelled;
+            break;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            stop = Stop::Timeout;
+            break;
+        }
+        match rx.recv_timeout((deadline - now).min(POLL)) {
+            Ok(Chunk::Data(b)) => {
+                if !on_chunk(&b) {
+                    stop = Stop::Early;
+                    break;
+                }
+            }
+            Ok(Chunk::Eof) | Err(RecvTimeoutError::Disconnected) => break,
+            Ok(Chunk::Failed(e)) => {
+                io_error = Some(e);
+                break;
+            }
+            Err(RecvTimeoutError::Timeout) => {}
         }
     }
-    if !stopped_early && filled > 0 {
-        let _ = on_chunk(&buf[..filled]);
+    drop(rx);
+    if stop != Stop::Natural || io_error.is_some() {
+        kill_tree(&mut child);
     }
-    if stopped_early {
-        if let Ok(mut c) = child.lock() {
-            let _ = c.kill();
+
+    // Wait for the process itself, still honouring the deadline and cancellation.
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) => {}
+            Err(e) => {
+                kill_tree(&mut child);
+                let _ = child.wait();
+                return Err(MediaError::Io(e.to_string()));
+            }
         }
-    }
-    drop(stdout);
-    let status = {
-        let mut c = child
-            .lock()
-            .map_err(|_| MediaError::Io("process lock poisoned".into()))?;
-        c.wait().map_err(|e| MediaError::Io(e.to_string()))?
+        if stop == Stop::Natural {
+            if cancel.is_cancelled() {
+                stop = Stop::Cancelled;
+                kill_tree(&mut child);
+            } else if Instant::now() >= deadline {
+                stop = Stop::Timeout;
+                kill_tree(&mut child);
+            }
+        }
+        thread::sleep(Duration::from_millis(5));
     };
-    let reason = state.swap(1, Ordering::SeqCst);
-    let _ = watchdog.join();
-    let (stderr_tail, kept) = err_thread.join().unwrap_or_default();
-    match reason {
-        2 => Err(MediaError::Timeout {
+
+    let grace = if stop == Stop::Natural && io_error.is_none() {
+        STDERR_GRACE
+    } else {
+        STDERR_GRACE_KILLED
+    };
+    let (stderr_tail, kept) = err_rx.recv_timeout(grace).unwrap_or_default();
+    if let Some(e) = io_error {
+        return Err(MediaError::Io(e));
+    }
+    match stop {
+        Stop::Timeout => Err(MediaError::Timeout {
             secs: limits.timeout.as_secs(),
             stderr: stderr_tail,
         }),
-        3 => Err(MediaError::Cancelled),
-        _ => Ok(Finished {
-            status: if stopped_early { exit_ok() } else { status },
+        Stop::Cancelled => Err(MediaError::Cancelled),
+        Stop::Early => Ok(Finished {
+            status: exit_ok(),
+            stderr_tail,
+            kept,
+        }),
+        Stop::Natural => Ok(Finished {
+            status,
             stderr_tail,
             kept,
         }),
     }
-}
-
-fn finish_err(
-    child: &Arc<Mutex<Child>>,
-    state: &Arc<AtomicU8>,
-    watchdog: thread::JoinHandle<()>,
-    e: MediaError,
-) -> Result<Finished, MediaError> {
-    if let Ok(mut c) = child.lock() {
-        let _ = c.kill();
-        let _ = c.wait();
-    }
-    state.store(1, Ordering::SeqCst);
-    let _ = watchdog.join();
-    Err(e)
 }
 
 #[cfg(unix)]
@@ -266,6 +337,22 @@ mod tests {
         ("/bin/sh".into(), vec!["-c".into(), script.into()])
     }
 
+    /// True while a process whose command line contains `marker` is alive.
+    fn running(marker: &str) -> Option<bool> {
+        let out = Command::new("pgrep").args(["-f", marker]).output().ok()?;
+        Some(out.status.success())
+    }
+
+    fn assert_gone(marker: &str) {
+        for _ in 0..50 {
+            match running(marker) {
+                None | Some(false) => return,
+                Some(true) => thread::sleep(Duration::from_millis(20)),
+            }
+        }
+        panic!("a process matching '{marker}' survived the kill");
+    }
+
     #[test]
     fn collects_output_and_status() {
         let (p, a) = sh("printf hello; echo oops >&2; exit 3");
@@ -294,11 +381,88 @@ mod tests {
             "{:?}",
             r.err()
         );
-        assert!(t0.elapsed() < Duration::from_secs(3));
+        assert!(t0.elapsed() < Duration::from_secs(2));
         let tok = CancelToken::new();
         tok.cancel();
         let r = run(&p, &a, Limits::secs(10), &tok);
         assert!(matches!(r, Err(MediaError::Cancelled)));
+    }
+
+    /// A forking wrapper (`; :` stops shells from exec-ing the last command, as dash always
+    /// does) keeps a grandchild that holds the pipes. Timeout and cancel must still return
+    /// promptly and leave no orphan behind.
+    #[test]
+    fn kills_forking_wrappers_without_hanging() {
+        let (p, a) = sh("sleep 29.31; :");
+        let t0 = Instant::now();
+        let r = run(
+            &p,
+            &a,
+            Limits {
+                timeout: Duration::from_millis(300),
+                max_stdout: 1024,
+            },
+            &CancelToken::new(),
+        );
+        assert!(
+            matches!(r, Err(MediaError::Timeout { .. })),
+            "{:?}",
+            r.err()
+        );
+        assert!(
+            t0.elapsed() < Duration::from_secs(2),
+            "took {:?}",
+            t0.elapsed()
+        );
+        assert_gone("sleep 29.31");
+
+        let (p, a) = sh("sleep 29.32; :");
+        let tok = CancelToken::new();
+        let canceller = {
+            let tok = tok.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(300));
+                tok.cancel();
+            })
+        };
+        let t0 = Instant::now();
+        let r = run(&p, &a, Limits::secs(30), &tok);
+        canceller.join().unwrap();
+        assert!(matches!(r, Err(MediaError::Cancelled)), "{:?}", r.err());
+        assert!(
+            t0.elapsed() < Duration::from_secs(2),
+            "took {:?}",
+            t0.elapsed()
+        );
+        assert_gone("sleep 29.32");
+    }
+
+    #[test]
+    fn early_stop_kills_a_forking_writer() {
+        // The grandchild `yes` writes forever; stopping after 2 chunks must not hang.
+        let (p, a) = sh("yes cinecut-early-stop-marker; :");
+        let t0 = Instant::now();
+        let mut n = 0;
+        let fin = run_stream(
+            &p,
+            &a,
+            Limits::secs(10),
+            &CancelToken::new(),
+            4096,
+            |_| None,
+            &mut |_| {
+                n += 1;
+                n < 2
+            },
+        )
+        .unwrap();
+        assert!(fin.status.success());
+        assert!(
+            t0.elapsed() < Duration::from_secs(2),
+            "took {:?}",
+            t0.elapsed()
+        );
+        assert_gone("yes cinecut-early-stop-marker");
     }
 
     #[test]
@@ -368,5 +532,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(fin.kept, vec!["1.5", "2"]);
+    }
+
+    #[test]
+    fn missing_program_is_a_spawn_error() {
+        let r = run(
+            Path::new("/nonexistent/cinecut-no-such-binary"),
+            &[],
+            Limits::secs(1),
+            &CancelToken::new(),
+        );
+        assert!(matches!(r, Err(MediaError::Spawn { .. })));
     }
 }
