@@ -29,6 +29,8 @@ pub const REQUIRED_FILTERS: &[&str] = &[
     "setpts",
     "asetpts",
     "showinfo",
+    "amix",
+    "adelay",
 ];
 
 /// H.264 encoders in order of preference, then a universally available fallback.

@@ -47,7 +47,9 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 | `append(items...)` | add to the end |
 | `insert(item, at=N \| before=clip \| after=clip)` | insert (1-based `at`) |
 | `remove(clip \| N)` | remove every use of a clip, or the item at position N (the clip stays in the project) |
-| `del("name")` | delete a clip (and its timeline uses), value, annotation, or an unused asset |
+| `music(source, at=0s, volume=-18db, fade_in=, fade_out=)` | place a clip on the A2 music track at timeline time `at` (`source`: an asset = its whole audio, or a clip); see [Audio track](#audio-track-a2) |
+| `remove_music(clip)` / `remove_music()` | take a clip off A2 (the clip stays in the project) / clear A2 |
+| `del("name")` | delete a clip (and its uses on every track), value, annotation, or an unused asset |
 | `annotate(asset, from, to, "text", tags=[], confidence=, method="agent", model=, evidence=[t...])` | persistent observation; `annotate(clip, "text")` uses the clip's source range |
 | `lint_policy(min_clip=, ignore=["CODE"...])` | configure lint |
 | `dur(x)`, `dur()`, `shots(asset)` | queries (reported as notes) |
@@ -69,8 +71,28 @@ An operation applied to an asset (other than `trim`/`shot`) first takes the whol
 - V1 is magnetic: items butt together. Clip length = `round((to-from) * fps)` frames (ties to even); `gap(d)` likewise.
 - Different source frame rates are resampled to the project rate; different sizes/aspects are fitted and letterboxed (`LETTERBOX`, `RATE_CONVERSION` infos).
 - A source without audio contributes silence (`NO_AUDIO` info).
+- A2 (music) items are positioned, not magnetic; see below.
 - Evaluation is atomic. In strict mode (default) the resulting project must have no `ERROR` diagnostics.
 - The language cannot run commands, write files or open the network.
+
+## Audio track (A2)
+
+V1 clips carry their source audio (A1). `music()` puts music or ambience on **A2**:
+
+```python
+song = load("music/theme.m4a")
+bed  = music(song | trim(30s, 75s), at=2s, fade_in=1s, fade_out=3s)   # -18 dB by default
+bed  = music(song | trim(30s, 75s), at=1.5s, volume=-15db)            # re-run: updates bed in place
+remove_music(bed)                                                      # off A2; the clip stays
+```
+
+- `source` is an asset (its whole audio stream) or a clip. A clip keeps its own `volume()` and fades unless `volume=`/`fade_in=`/`fade_out=` are given; otherwise the bed's gain is −18 dB.
+- `at` is the timeline time of the bed's first sample. A2 items are **positioned**: V1 edits never move them.
+- A bed plays its exact source range, sample-accurate (no frame rounding). Fades are linear over the item's full length and keep their shape when a range render starts inside a fade.
+- A2 is added to the V1 audio without normalization: levels add, V1 is not turned down.
+- Rules (validated): items on A2 must not overlap (`AUDIO_OVERLAP`); the source needs an audio stream (`NO_AUDIO_STREAM`); `at` must not be negative; audio past the timeline end is cut (`AUDIO_PAST_END`, info).
+- Bound to a name, re-running `bed = music(...)` updates the clip and its position. Options go inside `music()`; piping `music(...)` into another operation is an error. The empty A2 track disappears, so adding and removing music returns the project to the identical state.
+- Observations show the track as `A2: bed[00:02.000+45s -18.0dB, fade_in 1s, fade_out 3s]`.
 
 ## Errors
 

@@ -4,7 +4,7 @@
 //! Warnings are likely technical problems. Infos are notable facts that may be intentional.
 //! Every diagnostic names the affected object and, when it has one, its timeline range.
 
-use crate::project::{Item, PlacedKind, Project};
+use crate::project::{Item, PlacedKind, Project, TrackKind};
 use crate::time::Time;
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -123,7 +123,15 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
         ));
     }
 
-    for track in &p.timeline.tracks {
+    for (ti, track) in p.timeline.tracks.iter().enumerate() {
+        if ti > 0 && track.kind == TrackKind::Video {
+            out.push(Diagnostic::new(
+                Severity::Error,
+                "BAD_TRACK",
+                track.id.clone(),
+                "only one video track (V1) is supported",
+            ));
+        }
         if track.items.len() > MAX_TIMELINE_ITEMS {
             out.push(Diagnostic::new(
                 Severity::Error,
@@ -136,13 +144,35 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
             ));
         }
         for item in &track.items {
+            let misplaced = match (track.kind, item) {
+                (TrackKind::Video, Item::Placed { .. }) => Some("a positioned item"),
+                (TrackKind::Audio, Item::Clip { .. }) => Some("a magnetic clip"),
+                (TrackKind::Audio, Item::Gap { .. }) => Some("a gap"),
+                _ => None,
+            };
+            if let Some(what) = misplaced {
+                out.push(Diagnostic::new(
+                    Severity::Error,
+                    "BAD_ITEM",
+                    track.id.clone(),
+                    format!("track {} cannot hold {what}", track.id),
+                ));
+            }
             match item {
-                Item::Clip { clip } if !p.clips.contains_key(clip) => {
+                Item::Clip { clip } | Item::Placed { clip, .. } if !p.clips.contains_key(clip) => {
                     out.push(Diagnostic::new(
                         Severity::Error,
                         "UNKNOWN_CLIP",
                         clip.clone(),
                         format!("track {} references a clip that does not exist", track.id),
+                    ));
+                }
+                Item::Placed { clip, at } if at.is_negative() => {
+                    out.push(Diagnostic::new(
+                        Severity::Error,
+                        "BAD_PLACEMENT",
+                        clip.clone(),
+                        format!("position {at} on {} is before the timeline start", track.id),
                     ));
                 }
                 Item::Gap { duration }
@@ -166,9 +196,11 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
         .iter()
         .filter_map(|i| match i {
             Item::Clip { clip } => Some(clip.as_str()),
-            Item::Gap { .. } => None,
+            Item::Gap { .. } | Item::Placed { .. } => None,
         })
         .collect();
+    let audio = p.audio_layout();
+    let on_audio: BTreeSet<&str> = audio.iter().map(|x| x.clip.as_str()).collect();
 
     for c in p.clips.values() {
         let Some(a) = p.assets.get(&c.asset) else {
@@ -210,8 +242,15 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
             ));
             continue;
         }
-        let eff_out = c.src_in.saturating_add(fps.frames_to_time(frames));
-        let avail = a.video_duration();
+        // Clips used only on audio tracks play their exact source range (no frame
+        // quantization) and are measured against the audio stream.
+        let audio_only = on_audio.contains(c.id.as_str()) && !on_timeline.contains(c.id.as_str());
+        let (eff_out, avail, clip_len) = if audio_only {
+            (c.src_out, a.audio_duration(), c.src_len())
+        } else {
+            let len = fps.frames_to_time(frames);
+            (c.src_in.saturating_add(len), a.video_duration(), len)
+        };
         // Allow half a timeline frame of quantization slack past the end of the source
         // (renderers hold the last frame to fill it).
         let slack = Time(fps.frame_duration().0 / 2);
@@ -234,7 +273,6 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
                 format!("asset '{}' has no video stream; V1 needs video", a.id),
             ));
         }
-        let clip_len = fps.frames_to_time(frames);
         if c.fade_in.is_negative()
             || c.fade_out.is_negative()
             || c.fade_in.saturating_add(c.fade_out) > clip_len
@@ -256,6 +294,77 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
                 c.id.clone(),
                 format!("gain {} dB must be within -100..40", c.gain_db),
             ));
+        }
+    }
+
+    // Positioned audio items: audio source, no overlap within a track, end of timeline.
+    let total = p.duration();
+    for x in &audio {
+        if p.assets
+            .get(&x.asset)
+            .is_some_and(|a| a.media.audio.is_none())
+        {
+            out.push(
+                Diagnostic::new(
+                    Severity::Error,
+                    "NO_AUDIO_STREAM",
+                    x.clip.clone(),
+                    format!(
+                        "asset '{}' has no audio stream; {} needs audio",
+                        x.asset, x.track
+                    ),
+                )
+                .at(x.start, x.end),
+            );
+        }
+        if x.end > total {
+            let msg = if x.start >= total {
+                format!(
+                    "starts at {}, after the timeline end {}; it is not heard",
+                    x.start.clock_short(),
+                    total.clock_short()
+                )
+            } else {
+                format!(
+                    "runs past the timeline end {}; the rest is not rendered",
+                    total.clock_short()
+                )
+            };
+            out.push(
+                Diagnostic::new(Severity::Info, "AUDIO_PAST_END", x.clip.clone(), msg)
+                    .at(x.start.max(total), x.end),
+            );
+        }
+    }
+    let mut by_track: Vec<&crate::project::PlacedAudio> = audio.iter().collect();
+    by_track.sort_by(|a, b| a.track.cmp(&b.track).then(a.start.cmp(&b.start)));
+    // Compare each item with the one reaching furthest so far on its track, so a long item
+    // is reported against every later item it covers.
+    let mut furthest: Option<&crate::project::PlacedAudio> = None;
+    for next in by_track {
+        let prev = match furthest {
+            Some(f) if f.track == next.track => f,
+            _ => {
+                furthest = Some(next);
+                continue;
+            }
+        };
+        if next.end > prev.end {
+            furthest = Some(next);
+        }
+        if next.start < prev.end {
+            out.push(
+                Diagnostic::new(
+                    Severity::Error,
+                    "AUDIO_OVERLAP",
+                    next.clip.clone(),
+                    format!(
+                        "overlaps '{}' on {}; items on one audio track must not overlap",
+                        prev.clip, next.track
+                    ),
+                )
+                .at(next.start, prev.end.min(next.end)),
+            );
         }
     }
 
@@ -583,6 +692,124 @@ mod tests {
         assert_eq!(summary(&d), "1 warn, 2 info");
         p.settings.lint.ignore = vec!["SHORT_CLIP".into(), "GAP".into()];
         assert_eq!(codes(&validate(&p)), vec!["NO_AUDIO"]);
+    }
+
+    #[test]
+    fn audio_track_rules() {
+        use crate::project::{AUDIO_TRACK, Track, TrackKind};
+        let mut p = project();
+        p.assets.insert("silent".into(), asset("silent", 10, false));
+        let mut song = asset("song", 30, true);
+        song.media.video = None;
+        song.media.audio.as_mut().unwrap().duration = Some(Time::parse_secs("29.5").unwrap());
+        p.assets.insert("song".into(), song);
+        p.clips.insert(
+            "c".into(),
+            Clip::new("c", "a", Time::ZERO, Time::from_secs(4)),
+        );
+        p.main_track_mut()
+            .items
+            .push(Item::Clip { clip: "c".into() });
+        // Exact source range of an audio-only use: 0.3 s (not frame-aligned) is fine.
+        p.clips.insert(
+            "bed".into(),
+            Clip::new("bed", "song", Time::ZERO, Time::parse_secs("2.3").unwrap()),
+        );
+        let place = |clip: &str, at: Time| Item::Placed {
+            clip: clip.into(),
+            at,
+        };
+        p.audio_track_mut().items = vec![place("bed", Time::ZERO)];
+        assert!(validate(&p).is_empty(), "{:?}", validate(&p));
+
+        // Past the end of the timeline: info, not an error.
+        p.audio_track_mut().items = vec![place("bed", Time::from_secs(3))];
+        let d = validate(&p);
+        let past = d.iter().find(|x| x.code == "AUDIO_PAST_END").unwrap();
+        assert_eq!(past.severity, Severity::Info);
+        assert_eq!(
+            past.range,
+            Some((Time::from_secs(4), Time::parse_secs("5.3").unwrap()))
+        );
+        assert!(!has_errors(&d));
+
+        // Overlap, no audio stream, negative position, audio range past the audio stream.
+        p.clips.insert(
+            "quiet".into(),
+            Clip::new("quiet", "silent", Time::ZERO, Time::from_secs(1)),
+        );
+        p.clips.insert(
+            "tail".into(),
+            Clip::new("tail", "song", Time::from_secs(29), Time::from_secs(30)),
+        );
+        p.audio_track_mut().items = vec![
+            place("bed", Time::ZERO),
+            place("quiet", Time::from_secs(2)),
+            place("tail", Time::from_secs(-1)),
+        ];
+        let d = validate(&p);
+        let c = codes(&d);
+        for code in [
+            "AUDIO_OVERLAP",
+            "NO_AUDIO_STREAM",
+            "BAD_PLACEMENT",
+            "OUT_OF_RANGE",
+        ] {
+            assert!(c.contains(&code), "missing {code} in {c:?}");
+        }
+        let overlap = d.iter().find(|x| x.code == "AUDIO_OVERLAP").unwrap();
+        assert_eq!(overlap.object, "quiet");
+        assert_eq!(
+            overlap.range,
+            Some((Time::from_secs(2), Time::parse_secs("2.3").unwrap()))
+        );
+
+        // A long item is reported against every later item it covers.
+        p.clips.insert(
+            "long".into(),
+            Clip::new("long", "song", Time::ZERO, Time::from_secs(10)),
+        );
+        p.clips.insert(
+            "b".into(),
+            Clip::new("b", "song", Time::ZERO, Time::from_secs(1)),
+        );
+        p.audio_track_mut().items = vec![
+            place("long", Time::ZERO),
+            place("b", Time::from_secs(2)),
+            place("bed", Time::from_secs(5)),
+        ];
+        let overlaps: Vec<String> = validate(&p)
+            .into_iter()
+            .filter(|x| x.code == "AUDIO_OVERLAP")
+            .map(|x| x.object)
+            .collect();
+        assert_eq!(overlaps, vec!["b", "bed"]);
+
+        // Items on the wrong kind of track, unknown clips, a second video track.
+        p.audio_track_mut().items = vec![
+            Item::Gap {
+                duration: Time::from_secs(1),
+            },
+            place("ghost", Time::ZERO),
+        ];
+        p.main_track_mut().items.push(place("bed", Time::ZERO));
+        p.timeline.tracks.push(Track {
+            id: "V2".into(),
+            kind: TrackKind::Video,
+            items: Vec::new(),
+        });
+        let d = validate(&p);
+        let bad: Vec<&str> = d
+            .iter()
+            .filter(|x| x.code == "BAD_ITEM")
+            .map(|x| x.object.as_str())
+            .collect();
+        assert_eq!(bad, vec!["V1", AUDIO_TRACK], "{d:?}");
+        let c = codes(&d);
+        assert!(
+            c.contains(&"UNKNOWN_CLIP") && c.contains(&"BAD_TRACK"),
+            "{c:?}"
+        );
     }
 
     #[test]

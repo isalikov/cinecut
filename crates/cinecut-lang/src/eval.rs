@@ -6,7 +6,7 @@
 
 use crate::ast::{Arg, BinOp, Call, Expr, ExprKind, Program, Span, StmtKind};
 use crate::error::{LangError, suggest};
-use cinecut_core::project::{Annotation, Asset, Clip, Item, Project, Scalar};
+use cinecut_core::project::{AUDIO_TRACK, Annotation, Asset, Clip, Item, Project, Scalar};
 use cinecut_core::time::{Rate, Time, div_round};
 
 /// Services the evaluator needs from the engine.
@@ -38,6 +38,8 @@ pub const FUNCTIONS: &[&str] = &[
     "dur",
     "shot",
     "shots",
+    "music",
+    "remove_music",
 ];
 pub const PIPE_OPS: &[&str] = &[
     "trim", "shot", "mute", "volume", "fade_in", "fade_out", "fade",
@@ -45,6 +47,8 @@ pub const PIPE_OPS: &[&str] = &[
 const UNITS: &str = "s, ms, f (timeline frames), min, db, %";
 const MAX_STEPS: usize = 200_000;
 const MAX_LIST: usize = 2_000;
+/// Default gain of a music bed, so it sits under dialogue and source sound.
+pub const DEFAULT_MUSIC_DB: f64 = -18.0;
 
 #[derive(Debug, Clone)]
 struct ClipVal {
@@ -335,6 +339,8 @@ impl Ev<'_> {
 
     fn describe_result(&self, v: &Val, expr: &Expr) -> Option<String> {
         let label = match &expr.kind {
+            // The observation already shows the A2 line.
+            ExprKind::Call(c) if c.name == "music" => return None,
             ExprKind::Call(c) => c.name.clone(),
             ExprKind::Ident(n) => n.clone(),
             _ => "value".into(),
@@ -399,6 +405,14 @@ impl Ev<'_> {
                 self.call(call, args, bind)
             }
             ExprKind::Pipe { base, op } => {
+                if let ExprKind::Call(c) = &base.kind {
+                    if c.name == "music" {
+                        return Err(LangError::new(
+                            op.span,
+                            "music() places its clip on A2 directly; pipe the source instead: music(song | trim(...)), with volume=/fade_in=/fade_out= inside music()",
+                        ));
+                    }
+                }
                 let b = self.expr(base, None)?;
                 let args = self.args(op, Some((b, base.span)))?;
                 self.pipe(op, args)
@@ -742,6 +756,40 @@ impl Ev<'_> {
                 Ok(Val::Unit)
             }
             "annotate" => self.annotate(a, bind),
+            "music" => self.music(a, bind),
+            "remove_music" => {
+                a.check(1, &["clip"])?;
+                match a.get(0, "clip") {
+                    None => self.p.audio_track_mut().items.clear(),
+                    Some((v, sp)) => {
+                        let id = match &v {
+                            Val::Clip(ClipVal { id: Some(id), .. }) => id.clone(),
+                            Val::Str(s) => s.clone(),
+                            other => {
+                                return Err(LangError::new(
+                                    sp,
+                                    format!(
+                                        "remove_music() takes a named music clip, got a {}",
+                                        other.kind()
+                                    ),
+                                ));
+                            }
+                        };
+                        let track = &mut self.p.audio_track_mut().items;
+                        let before = track.len();
+                        track.retain(|i| !matches!(i, Item::Placed { clip, .. } if *clip == id));
+                        if track.len() == before {
+                            self.p.prune_empty_tracks();
+                            return Err(LangError::new(
+                                sp,
+                                format!("'{id}' is not on {AUDIO_TRACK}"),
+                            ));
+                        }
+                    }
+                }
+                self.p.prune_empty_tracks();
+                Ok(Val::Unit)
+            }
             "lint_policy" => {
                 a.check(0, &["min_clip", "ignore"])?;
                 if let Some((v, sp)) = a.kw("min_clip") {
@@ -1123,10 +1171,12 @@ impl Ev<'_> {
 
     fn delete(&mut self, name: &str, sp: Span) -> Result<(), LangError> {
         if self.p.clips.remove(name).is_some() {
-            self.p
-                .main_track_mut()
-                .items
-                .retain(|i| !matches!(i, Item::Clip { clip } if clip == name));
+            for track in &mut self.p.timeline.tracks {
+                track.items.retain(|i| {
+                    !matches!(i, Item::Clip { clip } | Item::Placed { clip, .. } if clip == name)
+                });
+            }
+            self.p.prune_empty_tracks();
             return Ok(());
         }
         if self.p.values.remove(name).is_some() || self.p.annotations.remove(name).is_some() {
@@ -1154,6 +1204,79 @@ impl Ev<'_> {
             return Ok(());
         }
         Err(LangError::new(sp, format!("nothing named '{name}'")))
+    }
+
+    /// `music(source, at=0s, volume=-18db, fade_in=, fade_out=)`: place a clip (an asset means
+    /// its whole audio) on the A2 track at timeline time `at`. Bound to a name, re-running it
+    /// updates that clip and its position in place.
+    fn music(&mut self, a: Args, bind: Option<&str>) -> Result<Val, LangError> {
+        a.check(2, &["source", "at", "volume", "fade_in", "fade_out"])?;
+        let (src, ssp) = a.req(0, "source")?;
+        let mut clip = match &src {
+            Val::Asset(id) => {
+                Clip::new("", id.clone(), Time::ZERO, self.asset(id).audio_duration())
+            }
+            Val::Clip(cv) => cv.clip.clone(),
+            other => {
+                return Err(LangError::new(
+                    ssp,
+                    format!("music() takes an asset or clip, got a {}", other.kind()),
+                ));
+            }
+        };
+        let at = match a.get(1, "at") {
+            Some((v, sp)) => {
+                let t = self.to_time(&v, sp, "at")?;
+                if t.is_negative() {
+                    return Err(LangError::new(sp, "at must not be negative"));
+                }
+                t
+            }
+            None => Time::ZERO,
+        };
+        clip.gain_db = match a.kw("volume") {
+            Some((v, sp)) => self.to_num(&v, sp, "volume (dB, e.g. -18db)")?,
+            // A clip keeps its own volume(); otherwise the bed sits at the default level.
+            None if clip.gain_db != 0.0 => clip.gain_db,
+            None => DEFAULT_MUSIC_DB,
+        };
+        for (key, is_in) in [("fade_in", true), ("fade_out", false)] {
+            if let Some((v, sp)) = a.kw(key) {
+                let d = self.to_time(&v, sp, key)?;
+                if d.is_negative() {
+                    return Err(LangError::new(sp, format!("{key} must not be negative")));
+                }
+                if is_in {
+                    clip.fade_in = d;
+                } else {
+                    clip.fade_out = d;
+                }
+            }
+        }
+        let id = match bind {
+            Some(name) => name.to_string(),
+            None => self.fresh("clip"),
+        };
+        clip.id = id.clone();
+        self.p.clips.insert(id.clone(), clip.clone());
+        let track = &mut self.p.audio_track_mut().items;
+        match track
+            .iter_mut()
+            .find(|i| matches!(i, Item::Placed { clip, .. } if *clip == id))
+        {
+            Some(Item::Placed { at: pos, .. }) => *pos = at,
+            _ => track.push(Item::Placed {
+                clip: id.clone(),
+                at,
+            }),
+        }
+        track.sort_by(|x, y| match (x, y) {
+            (Item::Placed { clip: c1, at: a1 }, Item::Placed { clip: c2, at: a2 }) => {
+                a1.cmp(a2).then_with(|| c1.cmp(c2))
+            }
+            _ => std::cmp::Ordering::Equal,
+        });
+        Ok(Val::Clip(ClipVal { id: Some(id), clip }))
     }
 
     fn annotate(&mut self, a: Args, bind: Option<&str>) -> Result<Val, LangError> {

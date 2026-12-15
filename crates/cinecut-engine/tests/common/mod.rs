@@ -7,6 +7,8 @@
 //!   pattern [0,2), black [2,3), static bars [3,5), zooming fractal [5,8). Audio: 440 Hz,
 //!   silence [2,3), 660 Hz.
 //! - `pal43.mp4`: 640x480 (4:3), 25 fps, 3 s, no audio.
+//! - `tone660.m4a`: audio only, a 660 Hz sine at 48 kHz, 6 s (a "music" source). All sines
+//!   have FFmpeg's default amplitude (1/8, -18.1 dBFS), so their levels compare directly.
 
 #![allow(
     dead_code,
@@ -94,6 +96,8 @@ pub fn fixtures() -> &'static Path {
         run(&args.iter().map(|s| s.as_str()).collect::<Vec<_>>());
         let pal = dir.join("pal43.mp4");
         run(&["-f", "lavfi", "-i", "testsrc=s=640x480:r=25:d=3", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", &pal.to_string_lossy()]);
+        let tone = dir.join("tone660.m4a");
+        run(&["-f", "lavfi", "-i", "sine=f=660:sample_rate=48000:d=6", "-c:a", "aac", "-b:a", "128k", &tone.to_string_lossy()]);
         dir
     })
 }
@@ -104,7 +108,13 @@ pub fn workdir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("cinecut-it-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("workdir");
-    for f in ["red.mp4", "blue.mp4", "shots.mp4", "pal43.mp4"] {
+    for f in [
+        "red.mp4",
+        "blue.mp4",
+        "shots.mp4",
+        "pal43.mp4",
+        "tone660.m4a",
+    ] {
         std::fs::copy(src.join(f), dir.join(f)).expect("copy fixture");
     }
     dir.canonicalize().expect("canonical workdir")
@@ -146,6 +156,26 @@ pub fn zero_cross_hz(samples: &[f32], rate: u32) -> f64 {
         .filter(|w| (w[0] <= 0.0) != (w[1] <= 0.0))
         .count();
     crossings as f64 / 2.0 / (samples.len() as f64 / rate as f64)
+}
+
+/// Level in dBFS of the `freq` component of mono f32 samples: the amplitude of a sine at that
+/// frequency (Goertzel/DTFT at exactly `freq`, Hann window), so mixed tones are measured
+/// separately. A full-scale sine reads 0 dB; FFmpeg's default `sine` source reads -18.1 dB.
+pub fn tone_db(samples: &[f32], rate: u32, freq: f64) -> f64 {
+    let n = samples.len();
+    if n < 2 {
+        return f64::NEG_INFINITY;
+    }
+    let (mut re, mut im, mut wsum) = (0.0f64, 0.0f64, 0.0f64);
+    for (i, &v) in samples.iter().enumerate() {
+        let w = 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / (n - 1) as f64).cos();
+        let ph = std::f64::consts::TAU * freq * i as f64 / rate as f64;
+        re += v as f64 * w * ph.cos();
+        im -= v as f64 * w * ph.sin();
+        wsum += w;
+    }
+    let amp = 2.0 * re.hypot(im) / wsum;
+    20.0 * amp.max(1e-12).log10()
 }
 
 /// Decode mono f32 audio of `[from, from+dur)` seconds from a file.

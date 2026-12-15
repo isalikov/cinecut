@@ -28,8 +28,9 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ⬜ Dissolve/fade detection, blur metric
 - ⬜ Cross-project annotation library keyed by fingerprint; SQLite index when needed
 
-## Milestone 3 — Nonlinear editing ⬜
-- ⬜ Multiple video/audio tracks, overlays, music bed, audio mixing and ducking
+## Milestone 3 — Nonlinear editing 🟡
+- ✅ Music/ambience bed on A2: positioned, sample-accurate, mixed under V1 without normalization
+- ⬜ More video/audio tracks, overlays, ducking
 - ⬜ Transitions (crossfade), speed changes, crop/scale/position, text and subtitles (rendered by Cinecut, not `drawtext`)
 - ⬜ Ripple/roll/slip edits, markers, nested sequences
 - ⬜ Revision-aware incremental render planning

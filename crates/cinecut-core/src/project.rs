@@ -5,6 +5,10 @@
 //! container timestamps. A clip's timeline length is its source length quantized to whole
 //! timeline frames (nearest, ties to even); the effective source out point is
 //! `src_in + frames / fps`, which is what renders.
+//!
+//! Tracks: `V1` (always `tracks[0]`) is magnetic video with linked source audio. `A2`, present
+//! only while it has items, holds *positioned* audio items (music, ambience): each plays its
+//! clip's exact source range from timeline time `at`, sample-accurate and not frame-quantized.
 
 use crate::time::{Rate, Time};
 use serde::{Deserialize, Serialize};
@@ -154,6 +158,15 @@ impl Asset {
             .unwrap_or(self.media.duration)
     }
 
+    /// Usable audio duration (audio stream duration when known).
+    pub fn audio_duration(&self) -> Time {
+        self.media
+            .audio
+            .as_ref()
+            .and_then(|a| a.duration)
+            .unwrap_or(self.media.duration)
+    }
+
     pub fn file_name(&self) -> &str {
         self.path.rsplit(['/', '\\']).next().unwrap_or(&self.path)
     }
@@ -210,7 +223,12 @@ impl Clip {
 pub enum TrackKind {
     /// Video with linked source audio.
     Video,
+    /// Positioned audio-only items (music, ambience).
+    Audio,
 }
+
+/// Id of the music/ambience track (V1's linked source audio is A1).
+pub const AUDIO_TRACK: &str = "A2";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Timeline {
@@ -239,8 +257,17 @@ pub struct Track {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Item {
-    Clip { clip: String },
-    Gap { duration: Time },
+    Clip {
+        clip: String,
+    },
+    Gap {
+        duration: Time,
+    },
+    /// A clip positioned at timeline time `at` (audio tracks only).
+    Placed {
+        clip: String,
+        at: Time,
+    },
 }
 
 /// A persistent, timestamped observation about source media.
@@ -293,6 +320,20 @@ pub enum PlacedKind {
     Gap,
 }
 
+/// An audio-track item resolved to exact timeline times: it plays the clip's source range
+/// `[src_in, src_out)` over `[start, end)`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedAudio {
+    pub track: String,
+    pub index: usize,
+    pub clip: String,
+    pub asset: String,
+    pub start: Time,
+    pub end: Time,
+    pub src_in: Time,
+    pub src_out: Time,
+}
+
 impl Placed {
     pub fn end(&self) -> i64 {
         self.start + self.frames
@@ -331,6 +372,72 @@ impl Project {
         &mut self.timeline.tracks[0]
     }
 
+    /// The music/ambience track, when it exists.
+    pub fn audio_track(&self) -> Option<&Track> {
+        self.timeline.tracks.iter().find(|t| t.id == AUDIO_TRACK)
+    }
+
+    /// The music/ambience track, created on first use.
+    pub fn audio_track_mut(&mut self) -> &mut Track {
+        let i = match self
+            .timeline
+            .tracks
+            .iter()
+            .position(|t| t.id == AUDIO_TRACK)
+        {
+            Some(i) => i,
+            None => {
+                self.timeline.tracks.push(Track {
+                    id: AUDIO_TRACK.into(),
+                    kind: TrackKind::Audio,
+                    items: Vec::new(),
+                });
+                self.timeline.tracks.len() - 1
+            }
+        };
+        &mut self.timeline.tracks[i]
+    }
+
+    /// Remove audio tracks that have no items, so adding and removing music returns the
+    /// project to an identical state (and identical content id).
+    pub fn prune_empty_tracks(&mut self) {
+        self.timeline
+            .tracks
+            .retain(|t| t.kind != TrackKind::Audio || !t.items.is_empty());
+    }
+
+    /// Resolve the positioned items of every audio track (in track order, then position).
+    /// Items whose clip is unknown are skipped (validation reports them).
+    pub fn audio_layout(&self) -> Vec<PlacedAudio> {
+        let mut out = Vec::new();
+        for track in self
+            .timeline
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Audio)
+        {
+            for (index, item) in track.items.iter().enumerate() {
+                let Item::Placed { clip, at } = item else {
+                    continue;
+                };
+                let Some(c) = self.clips.get(clip) else {
+                    continue;
+                };
+                out.push(PlacedAudio {
+                    track: track.id.clone(),
+                    index,
+                    clip: c.id.clone(),
+                    asset: c.asset.clone(),
+                    start: *at,
+                    end: at.saturating_add(c.src_len()),
+                    src_in: c.src_in,
+                    src_out: c.src_out,
+                });
+            }
+        }
+        out
+    }
+
     /// Resolve the main track into absolute frame positions. Unknown clips are skipped
     /// (validation reports them).
     pub fn layout(&self) -> Vec<Placed> {
@@ -367,6 +474,8 @@ impl Project {
                     });
                     cursor = cursor.saturating_add(frames);
                 }
+                // Positioned items belong to audio tracks; validation reports them on V1.
+                Item::Placed { .. } => {}
             }
         }
         out
@@ -457,8 +566,8 @@ impl Project {
                 p.version
             ));
         }
-        if p.timeline.tracks.is_empty() {
-            return Err("invalid project file: timeline has no tracks".into());
+        if p.timeline.tracks.first().map(|t| t.kind) != Some(TrackKind::Video) {
+            return Err("invalid project file: the first track must be the video track V1".into());
         }
         Ok(p)
     }
@@ -573,6 +682,51 @@ mod tests {
         let newer = text.replace("\"version\": 1", "\"version\": 99");
         assert!(Project::from_json(&newer).unwrap_err().contains("newer"));
         assert!(Project::from_json("{}").is_err());
+    }
+
+    #[test]
+    fn audio_track_layout_round_trip_and_pruning() {
+        let mut p = Project::new("a2");
+        p.assets.insert("a".into(), asset("a", 60));
+        p.clips.insert(
+            "bed".into(),
+            Clip::new(
+                "bed",
+                "a",
+                Time::from_secs(10),
+                Time::parse_secs("12.5").unwrap(),
+            ),
+        );
+        let empty = p.clone();
+        assert!(p.audio_track().is_none());
+        p.audio_track_mut().items.push(Item::Placed {
+            clip: "bed".into(),
+            at: Time::from_secs(3),
+        });
+        assert_eq!(p.timeline.tracks.len(), 2);
+        assert_eq!(p.audio_track().unwrap().kind, TrackKind::Audio);
+        let l = p.audio_layout();
+        assert_eq!(l.len(), 1);
+        assert_eq!(
+            (l[0].start, l[0].end, l[0].src_in),
+            (
+                Time::from_secs(3),
+                Time::parse_secs("5.5").unwrap(),
+                Time::from_secs(10)
+            ),
+            "exact source length, not frame-quantized"
+        );
+        assert!(p.layout().is_empty(), "A2 does not affect V1");
+        let text = p.to_json();
+        assert!(text.contains("\"type\": \"placed\"") && text.contains("\"kind\": \"audio\""));
+        assert_eq!(Project::from_json(&text).unwrap(), p);
+        p.audio_track_mut().items.clear();
+        p.prune_empty_tracks();
+        assert_eq!(p, empty);
+        assert_eq!(p.content_id(), empty.content_id());
+        // The first track must be V1.
+        let swapped = text.replacen("\"kind\": \"video\"", "\"kind\": \"audio\"", 1);
+        assert!(Project::from_json(&swapped).unwrap_err().contains("V1"));
     }
 
     #[test]

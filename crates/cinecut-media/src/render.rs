@@ -4,7 +4,10 @@
 //! frame-accurate when transcoding). Its video is resampled to the timeline rate, fitted and
 //! letterboxed, padded by repeating the last frame if the source runs short, and cut to an
 //! exact frame count; its audio is resampled, padded with silence and cut to an exact sample
-//! count. Segments are concatenated. Output goes to a temporary file that is renamed into
+//! count. Segments are concatenated. Positioned audio layers (music) are decoded from their
+//! item start, faded on their full length, cut to the plan range sample-exactly, delayed to
+//! their offset and mixed over the concatenated audio with `amix` (no normalization), cut to
+//! the plan's exact sample count. Output goes to a temporary file that is renamed into
 //! place only after the result has been verified, so a failed render never leaves a
 //! truncated file at the destination.
 
@@ -113,10 +116,10 @@ pub fn compile(
     if plan.segments.is_empty() {
         return Err(MediaError::Unsupported("nothing to render".into()));
     }
-    if plan.segments.len() > MAX_RENDER_SEGMENTS {
+    let inputs = plan.segments.len() + plan.audio_layers.len();
+    if inputs > MAX_RENDER_SEGMENTS {
         return Err(MediaError::Unsupported(format!(
-            "{} segments exceed {MAX_RENDER_SEGMENTS} per render; render the timeline in ranges",
-            plan.segments.len()
+            "{inputs} segments and audio layers exceed {MAX_RENDER_SEGMENTS} per render; render the timeline in ranges"
         )));
     }
     let (w, h) = output_size(plan, profile);
@@ -207,10 +210,78 @@ pub fn compile(
         graph.push(format!("{a}[a{i}]"));
         concat_in.push_str(&format!("[v{i}][a{i}]"));
     }
+    let concat_audio = if plan.audio_layers.is_empty() {
+        "aout"
+    } else {
+        "abed"
+    };
     graph.push(format!(
-        "{concat_in}concat=n={}:v=1:a=1[vout][aout]",
+        "{concat_in}concat=n={}:v=1:a=1[vout][{concat_audio}]",
         plan.segments.len()
     ));
+    if !plan.audio_layers.is_empty() {
+        let mut mix_in = String::from("[abed]");
+        for (j, layer) in plan.audio_layers.iter().enumerate() {
+            // Decode from the item start so fades keep their shape when the range starts
+            // inside the item; the head is cut off afterwards.
+            let needed = layer.head + layer.samples;
+            args.extend(
+                ["-protocol_whitelist", "file", "-ss"]
+                    .iter()
+                    .map(OsString::from),
+            );
+            args.push(layer.src_in.decimal_secs().into());
+            args.push("-t".into());
+            args.push(
+                Time::from_samples(needed, sr)
+                    .saturating_add(Time::from_millis(500))
+                    .decimal_secs()
+                    .into(),
+            );
+            args.push("-i".into());
+            args.push(Backend::input(Path::new(&layer.path)));
+            let k = input;
+            input += 1;
+            let mut a = format!(
+                "[{k}:a:0]asetpts=PTS-STARTPTS,aresample={sr},aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_len={needed},atrim=end_sample={needed}"
+            );
+            if layer.fade_in_samples > 0 {
+                a.push_str(&format!(
+                    ",afade=t=in:start_sample=0:nb_samples={}",
+                    layer.fade_in_samples
+                ));
+            }
+            let fade_out_at = layer.item_samples - layer.fade_out_samples;
+            if layer.fade_out_samples > 0 && fade_out_at < needed {
+                a.push_str(&format!(
+                    ",afade=t=out:start_sample={fade_out_at}:nb_samples={}",
+                    layer.fade_out_samples
+                ));
+            }
+            if layer.gain_db != 0.0 {
+                a.push_str(&format!(",volume={:.3}dB", layer.gain_db));
+            }
+            if layer.head > 0 {
+                a.push_str(&format!(
+                    ",atrim=start_sample={},asetpts=PTS-STARTPTS",
+                    layer.head
+                ));
+            }
+            if layer.offset > 0 {
+                a.push_str(&format!(",adelay=delays={}S:all=1", layer.offset));
+            }
+            graph.push(format!("{a}[m{j}]"));
+            mix_in.push_str(&format!("[m{j}]"));
+        }
+        // `duration=first` truncates the mix on FFmpeg 6.1 in some graphs; layers never
+        // extend past the plan, so the longest input is the concatenated audio and `atrim`
+        // pins the exact sample count.
+        graph.push(format!(
+            "{mix_in}amix=inputs={}:normalize=0:duration=longest,atrim=end_sample={}[aout]",
+            plan.audio_layers.len() + 1,
+            plan.total_samples
+        ));
+    }
     args.push("-filter_complex".into());
     args.push(graph.join(";").into());
     args.extend(
@@ -459,6 +530,7 @@ mod tests {
                     mute: false,
                 },
             ],
+            audio_layers: Vec::new(),
             content_id: "x".into(),
         }
     }
@@ -486,6 +558,67 @@ mod tests {
         assert!(g.contains("color=c=black:s=1280x720:r=30/1"));
         assert!(g.ends_with("[v0][a0][v1][a1]concat=n=2:v=1:a=1[vout][aout]"));
         assert_eq!(joined.last().unwrap(), "/out/x.mp4");
+    }
+
+    #[test]
+    fn audio_layers_are_delayed_faded_and_mixed() {
+        use cinecut_core::plan::AudioLayer;
+        let mut p = plan();
+        p.audio_layers = vec![
+            AudioLayer {
+                clip: "bed".into(),
+                asset: "song".into(),
+                path: "/m/song.m4a".into(),
+                src_in: Time::from_secs(10),
+                item_samples: 192_000,
+                head: 0,
+                samples: 72_000,
+                offset: 72_000,
+                fade_in_samples: 48_000,
+                fade_out_samples: 24_000,
+                gain_db: -18.0,
+            },
+            AudioLayer {
+                clip: "sting".into(),
+                asset: "song".into(),
+                path: "/m/song.m4a".into(),
+                src_in: Time::ZERO,
+                item_samples: 96_000,
+                head: 24_000,
+                samples: 48_000,
+                offset: 0,
+                fade_in_samples: 0,
+                fade_out_samples: 48_000,
+                gain_db: 0.0,
+            },
+        ];
+        let args = compile(&p, Profile::Final, "libx264", Path::new("/out/x.mp4")).unwrap();
+        let joined: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(joined.iter().filter(|a| *a == "-i").count(), 3);
+        assert!(joined.contains(&"file:/m/song.m4a".to_string()));
+        assert!(
+            joined.contains(&"10.000000000".to_string()),
+            "bed seeks to its item start"
+        );
+        let g = &joined[joined.iter().position(|a| a == "-filter_complex").unwrap() + 1];
+        assert!(g.contains("concat=n=2:v=1:a=1[vout][abed]"), "{g}");
+        // bed: fade-out lies beyond the rendered part, so only the fade-in is applied.
+        assert!(
+            g.contains("[1:a:0]asetpts=PTS-STARTPTS,aresample=48000"),
+            "{g}"
+        );
+        assert!(g.contains("apad=whole_len=72000,atrim=end_sample=72000,afade=t=in:start_sample=0:nb_samples=48000,volume=-18.000dB,adelay=delays=72000S:all=1[m0]"), "{g}");
+        // sting: decoded from the item start, faded on the full item, head cut afterwards.
+        assert!(g.contains("atrim=end_sample=72000,afade=t=out:start_sample=48000:nb_samples=48000,atrim=start_sample=24000,asetpts=PTS-STARTPTS[m1]"), "{g}");
+        assert!(
+            g.ends_with(
+                "[abed][m0][m1]amix=inputs=3:normalize=0:duration=longest,atrim=end_sample=144000[aout]"
+            ),
+            "{g}"
+        );
     }
 
     #[test]

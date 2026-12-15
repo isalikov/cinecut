@@ -1,5 +1,5 @@
 use super::*;
-use cinecut_core::project::{Asset, AudioInfo, Item, MediaInfo, Scalar, VideoInfo};
+use cinecut_core::project::{Asset, AudioInfo, Item, MediaInfo, Scalar, TrackKind, VideoInfo};
 use cinecut_core::time::{Rate, Time};
 use cinecut_core::validate;
 
@@ -59,11 +59,24 @@ impl Host for FakeHost {
         }
         self.imports += 1;
         let secs = if path.contains("long") { 120 } else { 20 };
+        let mut media = media(secs);
+        if path.contains("song") {
+            // Audio only, 30 s; the audio stream is a little shorter than the container.
+            media.video = None;
+            media.duration = Time::from_secs(30);
+            if let Some(a) = media.audio.as_mut() {
+                a.duration = Some(Time::parse_secs("29.9").unwrap());
+            }
+        }
+        if path.contains("silent") {
+            media.audio = None;
+            media.audio_streams = 0;
+        }
         Ok(Asset {
             id: String::new(),
             path: format!("/media/{path}"),
             fingerprint: format!("fp-{path}"),
-            media: media(secs),
+            media,
         })
     }
 
@@ -189,6 +202,7 @@ fn edits_insert_remove_append() {
         .map(|i| match i {
             Item::Clip { clip } => clip.clone(),
             Item::Gap { duration } => format!("gap {duration}"),
+            Item::Placed { clip, at } => format!("{clip}@{at}"),
         })
         .collect();
     assert_eq!(ids, vec!["intro", "gap 1s", "gap 2s"]);
@@ -338,4 +352,136 @@ fn parse_time_arguments() {
     );
     assert!(parse_time("1.5f", fps).is_err());
     assert!(parse_time("3q", fps).is_err());
+}
+
+const BED: &str = r#"
+project(fps=30, size=(1280,720))
+city = load("city.mp4")
+song = load("song.m4a")
+timeline(city | trim(0, 10s))
+bed = music(song | trim(5s, 20s), at=2s, fade_out=2s)
+"#;
+
+fn codes(p: &Project) -> Vec<String> {
+    validate::validate(p).into_iter().map(|d| d.code).collect()
+}
+
+#[test]
+fn music_places_a_bed_on_a2() {
+    let out = run(BED).unwrap();
+    assert!(out.notes.is_empty(), "{:?}", out.notes);
+    let p = out.project;
+    let a2 = p.audio_track().unwrap();
+    assert_eq!((a2.id.as_str(), a2.kind), ("A2", TrackKind::Audio));
+    assert_eq!(
+        a2.items,
+        vec![Item::Placed {
+            clip: "bed".into(),
+            at: Time::from_secs(2)
+        }]
+    );
+    let bed = &p.clips["bed"];
+    assert_eq!(
+        (bed.src_in, bed.src_out),
+        (Time::from_secs(5), Time::from_secs(20))
+    );
+    assert_eq!((bed.gain_db, bed.fade_out), (-18.0, Time::from_secs(2)));
+    assert_eq!(p.total_frames(), 300, "music does not change the V1 length");
+    // 2 s + 15 s runs past the 10 s timeline: an info, not an error.
+    assert_eq!(codes(&p), vec!["AUDIO_PAST_END"]);
+
+    // Re-running the named statement updates the clip and its position in place.
+    let mut host = FakeHost::new();
+    let moved = eval_source(
+        &p,
+        "bed = music(song | trim(5s, 10s), at=1s, volume=-12db)",
+        &mut host,
+    )
+    .unwrap()
+    .project;
+    assert_eq!(
+        moved.audio_track().unwrap().items,
+        vec![Item::Placed {
+            clip: "bed".into(),
+            at: Time::from_secs(1)
+        }]
+    );
+    assert_eq!(moved.clips["bed"].gain_db, -12.0);
+    assert_eq!(
+        cinecut_core::diff::diff(&p, &moved),
+        vec!["~bed", "~timeline"]
+    );
+    assert!(codes(&moved).is_empty());
+
+    // A whole asset uses its audio duration; a clip keeps its own volume(); items sort by time.
+    let two = eval_source(
+        &moved,
+        "sting = music(song | trim(0, 1s) | volume(-3db), at=7s)\nall = music(song, at=8s)",
+        &mut host,
+    )
+    .unwrap()
+    .project;
+    assert_eq!(two.clips["sting"].gain_db, -3.0);
+    assert_eq!(two.clips["all"].src_out, Time::parse_secs("29.9").unwrap());
+    let order: Vec<&str> = two
+        .audio_track()
+        .unwrap()
+        .items
+        .iter()
+        .map(|i| match i {
+            Item::Placed { clip, .. } => clip.as_str(),
+            _ => "?",
+        })
+        .collect();
+    assert_eq!(order, vec!["bed", "sting", "all"]);
+    // Overlapping items are a validation error.
+    let overlap = eval_source(&two, "x = music(song | trim(0, 3s), at=6s)", &mut host)
+        .unwrap()
+        .project;
+    assert!(codes(&overlap).contains(&"AUDIO_OVERLAP".to_string()));
+
+    // remove_music keeps the clip; removing the last item drops the empty track again.
+    let removed = eval_source(&moved, "remove_music(bed)", &mut host)
+        .unwrap()
+        .project;
+    assert!(removed.audio_track().is_none());
+    assert!(removed.clips.contains_key("bed"));
+    assert_eq!(
+        removed.timeline,
+        run(BED
+            .replace("bed = music", "bed = ")
+            .replace(", at=2s, fade_out=2s", "")
+            .as_str())
+        .unwrap()
+        .project
+        .timeline
+    );
+    let cleared = eval_source(&two, "remove_music()", &mut host)
+        .unwrap()
+        .project;
+    assert!(cleared.audio_track().is_none());
+    // del removes the clip and its placement.
+    let deleted = eval_source(&moved, "del(\"bed\")", &mut host)
+        .unwrap()
+        .project;
+    assert!(deleted.audio_track().is_none() && !deleted.clips.contains_key("bed"));
+}
+
+#[test]
+fn music_errors() {
+    let base = run(BED).unwrap().project;
+    let mut host = FakeHost::new();
+    let mut err = |src: &str| eval_source(&base, src, &mut host).unwrap_err();
+    assert!(err("x = music(song) | volume(-6db)").contains("pipe the source instead"));
+    assert!(err("x = music(song, at=-1s)").contains("must not be negative"));
+    assert!(err("x = music(song, fade_in=-1s)").contains("must not be negative"));
+    assert!(err("x = music(2s)").contains("takes an asset or clip"));
+    assert!(err("remove_music(city)").contains("takes a named music clip"));
+    assert!(err("c = city | trim(0, 1s)\nremove_music(c)").contains("'c' is not on A2"));
+    assert!(err("music = 3").contains("built-in name"));
+    // A source without audio is rejected by validation (strict eval rolls it back).
+    let silent = eval_source(&base, "s = load(\"silent.mp4\")\nx = music(s)", &mut host)
+        .unwrap()
+        .project;
+    assert!(codes(&silent).contains(&"NO_AUDIO_STREAM".to_string()));
 }

@@ -15,7 +15,8 @@ A project is one UTF-8 JSON file (`.cinecut`), written atomically. It references
                          "media": { "container": "mov,mp4,m4a,3gp,3g2,mj2", "duration": 14112000000, "start": 0, "...": "..." } } },
   "clips": { "open": { "id": "open", "asset": "alpha", "src_in": 2540160000, "src_out": 5362560000,
                        "gain_db": 0.0, "mute": false, "fade_in": 352800000, "fade_out": 0 } },
-  "timeline": { "tracks": [ { "id": "V1", "kind": "video", "items": [ { "type": "clip", "clip": "open" }, { "type": "gap", "duration": 705600000 } ] } ] },
+  "timeline": { "tracks": [ { "id": "V1", "kind": "video", "items": [ { "type": "clip", "clip": "open" }, { "type": "gap", "duration": 705600000 } ] },
+                            { "id": "A2", "kind": "audio", "items": [ { "type": "placed", "clip": "bed", "at": 1411200000 } ] } ] },
   "annotations": { "n3": { "id": "n3", "asset": "alpha", "start": 2540160000, "end": 5362560000, "text": "...", "tags": ["hero"],
                            "confidence": null, "method": "agent", "model": null, "evidence": [2587200000] } },
   "values": { "t0": { "type": "time", "value": 8749440000 } },
@@ -25,6 +26,8 @@ A project is one UTF-8 JSON file (`.cinecut`), written atomically. It references
 ```
 
 All times are integers in **flicks**. Readers reject a different `format` and any `version` newer than they support; unknown fields are ignored.
+
+Tracks: the first track is always `V1` (`kind: "video"`, magnetic `clip`/`gap` items). `A2` (`kind: "audio"`) exists only while it has items; each item is `placed`: a clip played from timeline time `at`. Builds before the A2 track cannot read projects that use it (unknown `audio`/`placed` variants); projects without it are unchanged.
 
 ## Time
 
@@ -40,10 +43,11 @@ All times are integers in **flicks**. Readers reject a different `format` and an
 - Timeline frame k of a clip shows the source frame at `src_in + k / fps` (FFmpeg `fps` filter, nearest timestamp, when rates differ).
 - Audio sample counts derive from cumulative frame positions: `samples(k) = round(k * sample_rate * den / num)`; a segment from frame a to b has `samples(b) − samples(a)` samples, so the total stays within one sample of the video at any length.
 - Fades are frame-exact for video and sample-exact for audio and stay at their timeline positions when a range render cuts into a clip.
+- An A2 item covers `[at, at + (src_out − src_in))` exactly (not frame-quantized); in a render it starts at sample `round(at · sample_rate)` from the timeline start, and anything past the timeline end is cut. Its fades are applied over its full length before a range render cuts it, so they keep their shape.
 
 ## Invariants (validated)
 
-Errors (`ERROR`, block strict evaluation and rendering): clip range reversed or before 0; effective out point beyond the source (+½ frame); clip shorter than one frame; missing asset; missing or changed source file; unknown clip on the timeline; gap shorter than a frame; fades longer than the clip; gain outside −100..40 dB; V1 clip from an asset without video; invalid size/fps/sample rate; too many items/assets. See `inspect q=spec topic=lint` for warnings and infos.
+Errors (`ERROR`, block strict evaluation and rendering): clip range reversed or before 0; effective out point beyond the source (+½ frame); clip shorter than one frame; missing asset; missing or changed source file; unknown clip on the timeline; gap shorter than a frame; fades longer than the clip; gain outside −100..40 dB; V1 clip from an asset without video; A2 clip from an asset without audio, overlapping A2 items, negative `at`, an item on the wrong kind of track, a second video track; invalid size/fps/sample rate; too many items/assets. A clip used only on A2 is checked against the asset's audio duration with its exact range. See `inspect q=spec topic=lint` for warnings and infos.
 
 ## Revisions
 

@@ -29,8 +29,9 @@ when an item lands.
   (`FUNCTIONS`/`PIPE_OPS`, `Ev::call`/`Ev::pipe`), the GBNF if syntax changes
   (`grammar/cine_pipe.gbnf`), `docs/LANGUAGE.md`, and either `SPEC` or a topic in
   `cinecut-lang/src/lib.rs`. Keep `SPEC` under ~1.7 KB (test `spec_is_compact`); put detail in topics.
-- **MCP schema budget**: `tools/list` is 1,042 o200k tokens; do not grow it by more than ~150
-  tokens per milestone. Prefer new `watch` modes / `inspect` queries / language functions over new tools.
+- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1 and is 1,089 after P1.1
+  (measure with `benchmarks/schema_tokens.py`); do not grow it by more than ~150 tokens per
+  milestone. Prefer new `watch` modes / `inspect` queries / language functions over new tools.
 - **Verification is mandatory**: renders are probed against the plan (`media/render.rs::verify`).
   New render features need FFmpeg-backed integration tests that read back real output
   (golden frames via the frame-code fixtures in `crates/cinecut-engine/tests/common/mod.rs`,
@@ -81,7 +82,15 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
 
 ### P1 — Audio: music bed, crossfades, loudness
 
-- [ ] **P1.1 Second audio track (music/ambience bed).**
+- [x] **P1.1 Second audio track (music/ambience bed).** Done: `TrackKind::Audio`,
+  `Item::Placed { clip, at }`, track `A2` (exists only while it has items; `audio_layout()`);
+  validation `NO_AUDIO_STREAM`, `AUDIO_OVERLAP`, `BAD_PLACEMENT`, `BAD_ITEM`, `BAD_TRACK`
+  (errors), `AUDIO_PAST_END` (info); `music()` / `remove_music()`; plan `audio_layers` with
+  exact sample offsets; render decodes each layer from its item start, fades on the full item,
+  cuts the head, `adelay`, `amix=normalize=0:duration=longest` + `atrim` to the plan length
+  (`duration=first` truncated the mix on FFmpeg 6.1). Tests read the mix with a
+  Goertzel helper (`tests/common::tone_db`, `tests/music.rs`). Topic `audio`, decision D11.
+  Schema 1,042 → 1,089 tokens. Original design notes:
   - Model (`core/project.rs`): `TrackKind::Audio`; audio-track items are *positioned*, not
     magnetic: `Item::Placed { clip, at: Time }` (or a dedicated `AudioItem`). Track id `A2`
     (V1 keeps its linked source audio as A1). Validation: items must not overlap on one audio

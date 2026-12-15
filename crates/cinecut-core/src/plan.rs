@@ -4,6 +4,9 @@
 //! list of segments with exact frame and sample counts. Sample counts are derived from
 //! cumulative frame positions so audio and video stay in sync to within one sample. Backends
 //! (FFmpeg today) compile a plan; they never interpret the project directly.
+//!
+//! Positioned audio items (the `A2` music track) become `AudioLayer`s mixed over the V1
+//! audio. Their offsets and lengths are exact sample counts relative to the plan start.
 
 use crate::project::{PlacedKind, Project};
 use crate::time::{Rate, Time};
@@ -20,6 +23,8 @@ pub struct RenderPlan {
     pub total_frames: i64,
     pub total_samples: i64,
     pub segments: Vec<Segment>,
+    /// Audio mixed over the segments' audio, in track order then position.
+    pub audio_layers: Vec<AudioLayer>,
     /// Content id of the project state this plan was built from.
     pub content_id: String,
 }
@@ -50,6 +55,29 @@ pub enum SegmentSource {
     },
     /// Black video and silence.
     Gap,
+}
+
+/// One positioned audio item, clipped to the plan range. The item's fades are defined on its
+/// full length; `head` samples at its start are skipped when the range begins inside it, so
+/// fades keep their exact shape in range renders.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AudioLayer {
+    pub clip: String,
+    pub asset: String,
+    pub path: String,
+    /// Source time of the item's first sample (not of the first rendered sample).
+    pub src_in: Time,
+    /// Full item length in samples.
+    pub item_samples: i64,
+    /// Samples skipped at the item start (non-zero when the range starts inside the item).
+    pub head: i64,
+    /// Samples rendered.
+    pub samples: i64,
+    /// Position of the first rendered sample, in samples from the plan start.
+    pub offset: i64,
+    pub fade_in_samples: i64,
+    pub fade_out_samples: i64,
+    pub gain_db: f64,
 }
 
 impl RenderPlan {
@@ -140,6 +168,37 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             mute,
         });
     }
+    let sr = s.sample_rate;
+    let plan_start = fps.frames_to_samples(from, sr);
+    let plan_end = fps.frames_to_samples(to, sr);
+    let mut audio_layers = Vec::new();
+    for x in project.audio_layout() {
+        let c = &project.clips[&x.clip];
+        if c.mute {
+            continue;
+        }
+        let item_start = x.start.to_samples(sr);
+        let item_end = x.end.to_samples(sr);
+        let lo = item_start.max(plan_start);
+        let hi = item_end.min(plan_end);
+        if hi <= lo {
+            continue;
+        }
+        let item_samples = item_end - item_start;
+        audio_layers.push(AudioLayer {
+            clip: x.clip.clone(),
+            asset: x.asset.clone(),
+            path: project.assets[&x.asset].path.clone(),
+            src_in: x.src_in,
+            item_samples,
+            head: lo - item_start,
+            samples: hi - lo,
+            offset: lo - plan_start,
+            fade_in_samples: c.fade_in.to_samples(sr).clamp(0, item_samples),
+            fade_out_samples: c.fade_out.to_samples(sr).clamp(0, item_samples),
+            gain_db: c.gain_db,
+        });
+    }
     Ok(RenderPlan {
         width: s.width,
         height: s.height,
@@ -149,6 +208,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
         total_frames: to - from,
         total_samples: fps.frames_to_samples(to - from, s.sample_rate),
         segments,
+        audio_layers,
         content_id: project.content_id(),
     })
 }
@@ -248,6 +308,66 @@ mod tests {
             SegmentSource::Gap => panic!("expected media"),
         }
         assert_eq!(plan.segments.iter().map(|s| s.frames).sum::<i64>(), 90);
+    }
+
+    #[test]
+    fn audio_layers_have_exact_sample_offsets() {
+        use crate::project::{AudioInfo, Track, TrackKind};
+        let mut p = project();
+        // Timeline at 29.97 fps: c1 (60f) + gap (30f) + c2 (45f) = 135 frames = 216,216 samples.
+        let mut song = p.assets["a"].clone();
+        song.id = "song".into();
+        song.path = "/m/song.m4a".into();
+        song.media.video = None;
+        song.media.audio = Some(AudioInfo {
+            codec: "aac".into(),
+            sample_rate: 44100,
+            channels: 2,
+            layout: None,
+            duration: Some(Time::from_secs(60)),
+        });
+        p.assets.insert("song".into(), song);
+        let mut bed = Clip::new("bed", "song", Time::from_secs(10), Time::from_secs(14));
+        bed.gain_db = -18.0;
+        bed.fade_in = Time::from_secs(1);
+        bed.fade_out = Time::from_millis(500);
+        p.clips.insert("bed".into(), bed);
+        p.timeline.tracks.push(Track {
+            id: "A2".into(),
+            kind: TrackKind::Audio,
+            items: vec![Item::Placed {
+                clip: "bed".into(),
+                at: Time::parse_secs("1.5").unwrap(),
+            }],
+        });
+        let full = plan(&p, None).unwrap();
+        assert_eq!(full.audio_layers.len(), 1);
+        let l = &full.audio_layers[0];
+        assert_eq!(full.total_samples, 216_216);
+        assert_eq!(
+            (l.offset, l.head, l.samples, l.item_samples),
+            (72_000, 0, 216_216 - 72_000, 192_000),
+            "1.5 s offset, 4 s long at 48 kHz, cut at the timeline end"
+        );
+        assert_eq!((l.fade_in_samples, l.fade_out_samples), (48_000, 24_000));
+        assert_eq!((l.src_in, l.gain_db), (Time::from_secs(10), -18.0));
+
+        // Range starting inside the item: the head is skipped, fades stay on the full item.
+        let r = plan(&p, Some((90, 120))).unwrap();
+        let start = p.settings.fps.frames_to_time(90).to_samples(48_000);
+        let l = &r.audio_layers[0];
+        assert_eq!(l.offset, 0);
+        assert_eq!(l.head, start - 72_000);
+        assert_eq!(
+            l.samples, r.total_samples,
+            "the item covers the whole range"
+        );
+        assert_eq!(l.item_samples, 192_000);
+
+        // A range that ends before the item contributes no layer; a muted item neither.
+        assert!(plan(&p, Some((0, 30))).unwrap().audio_layers.is_empty());
+        p.clips.get_mut("bed").unwrap().mute = true;
+        assert!(plan(&p, None).unwrap().audio_layers.is_empty());
     }
 
     #[test]

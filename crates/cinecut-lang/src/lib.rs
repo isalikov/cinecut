@@ -62,10 +62,11 @@ c = a | trim(from, to)            clip by source time; trim(from, dur=3s); on a 
 c = a | shot(3)                   3rd detected shot (needs watch mode="shots" or `cinecut scan` first)
 | mute | volume(-6db) | fade_in(0.5s) | fade_out(1s) | fade(0.3s)
 timeline(c1, gap(1s), c2)         set V1 in order (an asset = whole file); append(c3) insert(c, after=c1|before=c1|at=N) remove(c|N)
+bed = music(song, at=2s, volume=-18db, fade_in=1s, fade_out=2s)   music on A2 (positioned, not magnetic); remove_music(bed)
 annotate(a, from, to, "text", tags=["b-roll"], confidence=0.8, evidence=[12.4s])   annotate(c, "text")
 project("Name", fps=30, size=(1920,1080))   lint_policy(min_clip=0.3s, ignore=["GAP"])   del("name")
 dur(x) dur() shots(a); t0 = 12.4s (named values persist); + - * / on times
-Re-assigning a name updates that clip in place (stable id). V1 is magnetic: clips butt together, gap() inserts black+silence. Other fps/sizes are resampled and letterboxed. Topics: time, lint, watch, annotations."#;
+Re-assigning a name updates that clip in place (stable id). V1 is magnetic: clips butt together, gap() inserts black+silence. Other fps/sizes are resampled and letterboxed. Topics: time, lint, watch, annotations, audio."#;
 
 /// Progressive documentation topics.
 pub fn topic(name: &str) -> Option<&'static str> {
@@ -74,11 +75,12 @@ pub fn topic(name: &str) -> Option<&'static str> {
         "lint" => TOPIC_LINT,
         "watch" => TOPIC_WATCH,
         "annotations" | "annotate" => TOPIC_ANNOTATIONS,
+        "audio" | "music" => TOPIC_AUDIO,
         _ => return None,
     })
 }
 
-pub const TOPICS: &[&str] = &["time", "lint", "watch", "annotations"];
+pub const TOPICS: &[&str] = &["time", "lint", "watch", "annotations", "audio"];
 
 const TOPIC_TIME: &str = r#"Time semantics
 - Canonical time is integer flicks (1/705600000 s): exact for 23.976/24/25/29.97/30/50/59.94/60 fps and 8-192 kHz audio. No floating-point seconds are stored.
@@ -89,9 +91,9 @@ const TOPIC_TIME: &str = r#"Time semantics
 - Audio sample counts derive from cumulative frame positions, so A/V stay in sync within one sample at any length."#;
 
 const TOPIC_LINT: &str = r#"Lint codes (ERROR blocks strict eval; WARN/INFO never block and can be ignored via lint_policy)
-ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN NO_VIDEO BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS
+ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN NO_VIDEO NO_AUDIO_STREAM AUDIO_OVERLAP BAD_PLACEMENT BAD_ITEM BAD_TRACK BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS
 WARN: SHORT_CLIP (below min_clip) BLACK_FRAMES FROZEN_FRAMES AUDIO_CLIPPING LOUD_AUDIO QUIET_AUDIO CUT_IN_SPEECH*
-INFO: NO_AUDIO RATE_CONVERSION VFR_SOURCE LETTERBOX GAP EMPTY_TIMELINE
+INFO: NO_AUDIO RATE_CONVERSION VFR_SOURCE LETTERBOX GAP EMPTY_TIMELINE AUDIO_PAST_END
 Analysis-based checks (BLACK_FRAMES, FROZEN_FRAMES, AUDIO_CLIPPING, LOUD_AUDIO, QUIET_AUDIO) run only for assets that have been analyzed (watch mode="shots" or `cinecut scan`). *planned
 Each finding names the object and its timeline range; fix it with trim/remove/volume or suppress it with lint_policy(ignore=[...])."#;
 
@@ -108,6 +110,15 @@ annotate(a, 12s, 15.5s, "subject enters room", tags=["action","best"], confidenc
 annotate(c, "usable b-roll") annotates a clip's source range.
 Fields: asset, [start,end), text, tags, optional confidence, method (default "agent"), optional model, evidence frame times.
 Query with inspect(q="annotations", tag="best") or text="room". Cinecut never invents semantic labels: shot boundaries and levels are measured; everything semantic comes from you."#;
+
+const TOPIC_AUDIO: &str = r#"Audio tracks: V1 clips carry their source audio (A1); A2 holds music and ambience.
+bed = music(source, at=0s, volume=-18db, fade_in=1s, fade_out=2s)
+- source: an asset (its whole audio stream) or a clip (song | trim(30s, 60s)). A clip keeps its own volume()/fades unless volume=/fade_in=/fade_out= are given; otherwise the bed sits at -18 dB.
+- at: timeline time of the bed's first sample. A2 items are positioned, not magnetic: V1 edits never move them.
+- A bed plays its exact source range, sample-accurate (no frame rounding); fades are linear over the item's full length, also when a range render starts inside a fade.
+- Rules: items on A2 must not overlap (AUDIO_OVERLAP); the source needs an audio stream (NO_AUDIO_STREAM); audio past the timeline end is cut (AUDIO_PAST_END, info).
+- Re-running `bed = music(...)` updates the clip and its position in place. remove_music(bed) takes it off A2 (the clip stays; del("bed") deletes it); remove_music() clears A2. Put options inside music(): piping music() into other operations is an error.
+- Mix: A2 is added to the V1 audio without normalization (levels add, V1 is not turned down). watch target="timeline" mode="audio" measures the rendered mix."#;
 
 #[cfg(test)]
 mod tests;

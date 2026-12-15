@@ -320,8 +320,9 @@ impl Engine {
             .count();
         let gaps = layout.len() - clips;
         let total = layout.last().map(|x| x.end()).unwrap_or(0);
+        let music = p.audio_layout().len();
         let mut t = format!(
-            "OK rev={} dur={} ({total}f @{fps}fps {}x{}) V1: {clips} clip{}{}",
+            "OK rev={} dur={} ({total}f @{fps}fps {}x{}) V1: {clips} clip{}{}{}",
             self.rev(),
             fps.frames_to_time(total).clock_short(),
             p.settings.width,
@@ -329,6 +330,11 @@ impl Engine {
             if clips == 1 { "" } else { "s" },
             if gaps > 0 {
                 format!(", {gaps} gap{}", if gaps == 1 { "" } else { "s" })
+            } else {
+                String::new()
+            },
+            if music > 0 {
+                format!("; A2: {music} item{}", if music == 1 { "" } else { "s" })
             } else {
                 String::new()
             }
@@ -369,6 +375,9 @@ impl Engine {
                         String::new()
                     }
                 ));
+            }
+            if let Some(a2) = audio_line(p) {
+                t.push_str(&format!("\n{a2}"));
             }
         }
         for n in notes {
@@ -533,8 +542,9 @@ impl Engine {
 
     fn summary_line(&self) -> String {
         let p = self.project();
+        let music = p.audio_layout().len();
         format!(
-            "'{}' {}x{} @{}fps: {} assets, {} clips, {} timeline items ({}), {} annotations",
+            "'{}' {}x{} @{}fps: {} assets, {} clips, {} timeline items ({}){}, {} annotations",
             p.name,
             p.settings.width,
             p.settings.height,
@@ -543,6 +553,11 @@ impl Engine {
             p.clips.len(),
             p.main_track().items.len(),
             p.duration().clock_short(),
+            if music > 0 {
+                format!(", {music} on A2")
+            } else {
+                String::new()
+            },
             p.annotations.len()
         )
     }
@@ -795,6 +810,7 @@ impl Engine {
                         )),
                     }
                 }
+                let audio = p.audio_layout();
                 let unused: Vec<&str> = p
                     .clips
                     .keys()
@@ -803,10 +819,28 @@ impl Engine {
                             .items
                             .iter()
                             .any(|i| matches!(i, Item::Clip { clip } if clip == *k))
+                            && !audio.iter().any(|x| x.clip == **k)
                     })
                     .map(|s| s.as_str())
                     .collect();
                 let mut t = page("V1", layout.len(), offset, lines);
+                if !audio.is_empty() {
+                    t.push_str(&format!("\n{}: {}", audio[0].track, audio.len()));
+                    for (i, x) in audio.iter().enumerate() {
+                        let c = &p.clips[&x.clip];
+                        t.push_str(&format!(
+                            "\n{}. {} T {}-{} <- {} {}-{} [{}]",
+                            i + 1,
+                            x.clip,
+                            x.start.clock_short(),
+                            x.end.clock_short(),
+                            x.asset,
+                            x.src_in.clock_short(),
+                            x.src_out.clock_short(),
+                            audio_flags(c).join(", ")
+                        ));
+                    }
+                }
                 if !unused.is_empty() {
                     t.push_str(&format!("\noff-timeline clips: {}", unused.join(", ")));
                 }
@@ -1149,6 +1183,51 @@ impl Engine {
             data,
         }
     }
+}
+
+/// Gain, mute and fades of a positioned audio clip, e.g. `["-18.0dB", "fade_in 1s"]`.
+fn audio_flags(c: &cinecut_core::Clip) -> Vec<String> {
+    let mut f = vec![if c.mute {
+        "mute".to_string()
+    } else {
+        format!("{:+.1}dB", c.gain_db)
+    }];
+    if c.fade_in.0 > 0 {
+        f.push(format!("fade_in {}", c.fade_in.short()));
+    }
+    if c.fade_out.0 > 0 {
+        f.push(format!("fade_out {}", c.fade_out.short()));
+    }
+    f
+}
+
+/// One-line view of the audio track: `A2: bed[00:00.500+13s -18.0dB, fade_out 2s]`.
+fn audio_line(p: &Project) -> Option<String> {
+    let audio = p.audio_layout();
+    let first = audio.first()?;
+    let items: Vec<String> = audio
+        .iter()
+        .take(12)
+        .map(|x| {
+            format!(
+                "{}[{}+{} {}]",
+                x.clip,
+                x.start.clock_short(),
+                x.end.saturating_sub(x.start).short(),
+                audio_flags(&p.clips[&x.clip]).join(", ")
+            )
+        })
+        .collect();
+    Some(format!(
+        "{}: {}{}",
+        first.track,
+        items.join(" "),
+        if audio.len() > 12 {
+            format!(" …(+{})", audio.len() - 12)
+        } else {
+            String::new()
+        }
+    ))
 }
 
 fn ranges(r: &[(Time, Time)]) -> String {

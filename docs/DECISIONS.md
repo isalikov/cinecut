@@ -61,3 +61,7 @@ Fingerprint = FNV-1a-64 over size + first/middle/last MiB. Fast on huge files, s
 ## D10. License: MIT
 
 Chosen by the owner. Cinecut contains no Sculta code, so Sculta's GPL does not apply. FFmpeg is executed as a separate program, never linked; a distribution that ships an FFmpeg binary alongside Cinecut must comply with that binary's license (LGPL or GPL depending on its build flags).
+
+## D11. Music on a positioned A2 track, sample-accurate, mixed without normalization
+
+A music bed is placed by time (`Item::Placed { clip, at }`), not inserted into the magnetic V1: re-cutting the picture must not drag the music along, and beds usually start at a musical moment rather than at a cut. Beds play their exact source range in samples (no frame rounding) because audio edits are heard at sample resolution. The mix uses `amix` with `normalize=0`, so adding a bed never lowers V1 dialogue; the bed's level is explicit (`volume=`, default −18 dB). Fades are applied over the item's full length before a range render cuts it, so a range starting inside a fade continues it exactly. Trade-offs: one music track for now (overlapping beds are an error, no crossfades between beds), no ducking, and the summed mix can clip; the loudness target (P1.3) and lint are the guard.
