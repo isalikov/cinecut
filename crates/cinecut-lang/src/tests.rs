@@ -1068,3 +1068,78 @@ pip = place(sea | trim(0, 3s) | transform(scale=[(0s, 0.2), (1s, 0.5)], pos=[(0s
         .project;
     assert!(codes(&unordered).contains(&"BAD_KEYS".to_string()));
 }
+
+#[test]
+fn split_replaces_a_clip_on_every_track() {
+    let out = run(r#"
+project(fps=30)
+city = load("city.mp4")
+song = load("song.m4a")
+a = city | trim(0, 2s)
+c = city | trim(10s, 14s) | fade_in(0.5s) | fade_out(1s)
+b = city | trim(5s, 7s)
+timeline(a, dissolve(0.5s), c, b)
+pip = place(city | trim(2s, 4s), at=1s)
+bed = music(song | trim(0, 3s), at=0.5s)
+split(c, at=1.5s)
+split(pip, at=0.5s)
+split(bed, at=1s)
+"#)
+    .unwrap();
+    let p = out.project;
+    assert_eq!(v1(&p), vec!["a", "dissolve 0.5s", "c_a", "c_b", "b"]);
+    assert!(!p.clips.contains_key("c") && !p.clips.contains_key("pip"));
+    let (ca, cb) = (&p.clips["c_a"], &p.clips["c_b"]);
+    assert_eq!(
+        (ca.src_out, cb.src_in),
+        (
+            Time::parse_secs("11.5").unwrap(),
+            Time::parse_secs("11.5").unwrap()
+        )
+    );
+    assert_eq!(
+        (ca.fade_out, cb.fade_in, cb.fade_out),
+        (Time::ZERO, Time::ZERO, Time::from_secs(1))
+    );
+    // 2 + 4 + 2 s minus the 0.5 s dissolve: unchanged by the split.
+    assert_eq!(p.total_frames(), 225);
+    assert_eq!(
+        overlay_items(&p, "V2"),
+        vec![
+            ("pip_a".to_string(), Time::from_secs(1)),
+            ("pip_b".to_string(), Time::parse_secs("1.5").unwrap())
+        ]
+    );
+    let a2: Vec<(String, Time)> = p
+        .audio_track()
+        .unwrap()
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Placed { clip, at } => Some((clip.clone(), *at)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        a2,
+        vec![
+            ("bed_a".to_string(), Time::parse_secs("0.5").unwrap()),
+            ("bed_b".to_string(), Time::parse_secs("1.5").unwrap())
+        ]
+    );
+    assert_eq!(p.clips["bed_b"].gain_db, -18.0);
+    assert!(
+        !codes(&p)
+            .iter()
+            .any(|c| c == "AUDIO_OVERLAP" || c == "VIDEO_OVERLAP"),
+        "{:?}",
+        codes(&p)
+    );
+    let mut host = FakeHost::new();
+    let mut err = |src: &str| eval_source(&p, src, &mut host).unwrap_err();
+    assert!(err("split(a, at=0s)").contains("must lie inside 'a': 1f..59f"));
+    assert!(err("split(a, at=2s)").contains("must lie inside"));
+    assert!(err("split(a | trim(0, 1s), at=0.5s)").contains("takes a named clip"));
+    assert!(err("split(city, at=1s)").contains("takes a named clip"));
+    assert!(err("c_a_a = 1\nsplit(c_a, at=0.5s)").contains("'c_a_a' already exists"));
+}

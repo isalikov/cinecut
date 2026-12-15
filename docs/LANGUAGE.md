@@ -47,6 +47,7 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 | `append(items...)` | add to the end |
 | `insert(item, at=N \| before=clip \| after=clip)` | insert (1-based `at`) |
 | `remove(clip \| N)` | remove every use of a clip on V1 and the overlay tracks, or the V1 item at position N (the clip stays in the project); a removed clip takes the dissolves touching it along |
+| `split(clip, at=d)` | cut a named clip `d` after its start (timeline time, rounded to a frame) into `clip_a` and `clip_b`, which replace it on every track; see [Split](#split) |
 | `dissolve(d)` | a cross-dissolve of length `d`, used as an item between two clips; see [Dissolves](#dissolves) |
 | `music(source, at=0s, volume=-18db, fade_in=, fade_out=)` | place a clip on the A2 music track at timeline time `at` (`source`: an asset = its whole audio, or a clip); see [Audio track](#audio-track-a2) |
 | `remove_music(clip)` / `remove_music()` | take a clip off A2 (the clip stays in the project) / clear A2 |
@@ -84,6 +85,19 @@ An operation applied to an asset (other than `trim`/`shot`/`phrase`) first takes
 - `dissolve(d)` between two clips overlaps them by `d` (the timeline gets `d` shorter); see below.
 - Evaluation is atomic. In strict mode (default) the resulting project must have no `ERROR` diagnostics.
 - The language cannot run commands, write files or open the network.
+
+## Split
+
+```python
+split(interview, at=12.4s)        # interview -> interview_a + interview_b on V1 (and wherever it was used)
+interview_b = interview_b | trim(1s)          # then edit the halves by name
+remove(interview_a)
+```
+
+- `at` is the time from the clip's start on its track (timeline time, so at 2x speed `at=1s` is 2 s of source), rounded to a frame; it must leave at least one frame on each side.
+- `clip_a` and `clip_b` replace every use of the clip — on V1 (dissolves around it stay around the pair), on overlay tracks (`clip_b` placed where `clip_a` ends) and on A2 — and the original clip is deleted. Both keep the source, speed, gain, mute and transform; `clip_a` keeps the fade-in, `clip_b` the fade-out; keyframes are split so both halves play the same curves.
+- The render does not change: the halves show exactly the frames the clip showed (also for sped or rate-converted clips, whose second half starts between source frames). A sped clip's time-stretched sound meets with a slight phase jump at the cut (measured within 1 dB of a pure tone in the 40 ms across it).
+- Errors: `at` outside the clip, `clip_a`/`clip_b` already taken, an unnamed or modified clip (`split(c | trim(...), ...)`).
 
 ## Speed
 

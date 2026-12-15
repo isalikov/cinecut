@@ -57,20 +57,20 @@ pub fn parse_time(text: &str, fps: cinecut_core::Rate) -> Result<cinecut_core::T
 /// Compact language reference (shown in the MCP `eval` tool description and `cinecut spec`).
 pub const SPEC: &str = r#"Cine-Pipe: one statement per line, # comments, a leading | continues the line above.
 Time: 2.5s 500ms 48f (frames) 1.5min 01:15.5; bare numbers are seconds; ranges are [from,to).
-a = load("a.mp4")   import (sources are never modified)
+a = load("a.mp4")   import (never modifies sources)
 c = a | trim(from, to)   source time; trim(from, dur=3s); on a clip: clip-relative
 c = a | shot(3)   3rd detected shot (needs watch mode="shots")
 c = a | phrase("lazy dog", n=2)   spoken words (needs inspect q=transcript)
 | mute | volume(-6db) | volume(keys=[(0s,-20db),(2s,0db)]) | fade_in(0.5s) | fade_out(1s) | fade(0.3s) | speed(2)
-timeline(c1, gap(1s), c2, dissolve(0.5s), c3)   set V1 (asset = whole file); append(c3) insert(c, after=|before=|at=N) remove(c|N)
+timeline(c1, gap(1s), c2, dissolve(0.5s), c3)   set V1 (asset = whole file); append(c3) insert(c, after=|before=|at=N) remove(c|N) split(c, at=1s)
 pip = place(c | transform(scale=0.4, pos=(0.75,0.25), opacity=0.8, crop=(l,t,r,b)), at=1s, track="V2")   over V1 on V2..V9; scale/pos/opacity also take keys
-bed = music(song, at=2s, volume=-18db, fade_out=2s)   music on A2; remove_music(bed)
-t = title("Hi", at=2s, dur=3s, pos="bottom", fade=0.3s)   text on T1; remove_title(t)
+bed = music(song, at=2s, fade_out=2s)   music on A2; remove_music(bed)
+t = title("Hi", at=2s, dur=3s, fade=0.3s)   text on T1; remove_title(t)
 subtitles("subs.srt") or subtitles(from=a)   cues, burned in; export kind=subtitles out=x.srt
 annotate(a, from, to, "text", tags=["b-roll"])   annotate(c, "text")
 project("Name", fps=30, size=(1920,1080), loudness=-14)   lint_policy(min_clip=0.3s, ignore=["GAP"])   del("name")
 dur(x) dur() shots(a); t0 = 12.4s persists; + - * / on times
-Re-assigning a name updates it in place. V1 is magnetic: clips butt together, gap() inserts black+silence, dissolve(d) overlaps its neighbours by d; V2+, A2, T1 are positioned. Other fps/sizes are resampled/letterboxed. Topics: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays."#;
+Re-assigning a name updates it in place. V1 is magnetic: clips butt together, gap() inserts black+silence, dissolve(d) overlaps its neighbours by d; V2+, A2, T1 are positioned. Other fps/sizes are resampled/letterboxed. Topics: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays, editing."#;
 
 /// Progressive documentation topics.
 pub fn topic(name: &str) -> Option<&'static str> {
@@ -85,6 +85,7 @@ pub fn topic(name: &str) -> Option<&'static str> {
         "titles" | "title" | "text" => TOPIC_TITLES,
         "subtitles" | "subtitle" | "srt" => TOPIC_SUBTITLES,
         "overlays" | "overlay" | "place" | "transform" | "pip" => TOPIC_OVERLAYS,
+        "editing" | "edit" | "split" => TOPIC_EDITING,
         _ => return None,
     })
 }
@@ -100,6 +101,7 @@ pub const TOPICS: &[&str] = &[
     "titles",
     "subtitles",
     "overlays",
+    "editing",
 ];
 
 const TOPIC_TIME: &str = r#"Time semantics
@@ -199,6 +201,11 @@ cut = place(broll | trim(0, 3s) | mute, at=10s)    no transform: fitted into the
 - Re-running `pip = place(...)` moves it (also to another track); remove(pip) takes it off (the clip stays); del("pip") deletes it.
 - Lint: VIDEO_OVERLAP (items on one track overlap), BAD_TRANSFORM (scale outside 0.01..4, opacity outside 0..1, pos outside -1..2, crop leaving nothing), NO_VIDEO, OVERLAY_OUTSIDE_FRAME (WARN: the picture leaves the frame), VIDEO_PAST_END (info).
 - watch target="timeline" labels frames with the overlays on them (c1@00:02.000 +pip)."#;
+
+const TOPIC_EDITING: &str = r#"Editing operations
+split(c, at=1.5s)   cut the named clip c at 1.5 s from its start (timeline time, rounded to a frame) into c_a and c_b; they replace c everywhere it is used (V1, overlay tracks, A2) and c is deleted. Both keep the source, speed, gain, mute and transform; c_a keeps the fade-in, c_b the fade-out; keyframes are split so both halves play the same curves. The render does not change (a sped clip's time-stretched sound meets with a slight phase jump at the cut). Errors: at not inside the clip (1 frame .. length - 1 frame), c_a/c_b already taken, an unnamed or modified clip.
+Then edit the halves by name: c_b = c_b | trim(0.5s), remove(c_a), insert(gap(1s), after=c_a), timeline(c_b, c_a).
+remove(c|N) takes a clip off V1 and the overlay tracks (the clip stays; del("c") deletes it); insert(item, at=N|before=c|after=c); append(...); timeline(...) replaces V1."#;
 
 #[cfg(test)]
 mod tests;

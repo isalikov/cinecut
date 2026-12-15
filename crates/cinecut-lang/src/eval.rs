@@ -52,6 +52,7 @@ pub const FUNCTIONS: &[&str] = &[
     "music",
     "remove_music",
     "place",
+    "split",
     "dissolve",
     "title",
     "remove_title",
@@ -845,6 +846,7 @@ impl Ev<'_> {
             "annotate" => self.annotate(a, bind),
             "music" => self.music(a, bind),
             "place" => self.place(a, bind),
+            "split" => self.split(a),
             "subtitles" => self.subtitles(a),
             "remove_subtitles" => {
                 a.check(0, &[])?;
@@ -1907,6 +1909,87 @@ impl Ev<'_> {
                 "pos must be (x, y): the picture's centre as fractions of the frame",
             )),
         }
+    }
+
+    /// `split(c, at=1.5s)`: cut a named clip `at` (clip-local timeline time, rounded to a frame)
+    /// into `c_a` and `c_b`, which replace every use of `c` (V1, overlay tracks, A2) and `c`.
+    fn split(&mut self, a: Args) -> Result<Val, LangError> {
+        a.check(2, &["clip", "at"])?;
+        let (v, sp) = a.req(0, "clip")?;
+        let (id, clip) = match &v {
+            Val::Clip(ClipVal { id: Some(id), clip }) if self.p.clips.get(id) == Some(clip) => {
+                (id.clone(), clip.clone())
+            }
+            other => {
+                return Err(LangError::new(
+                    sp,
+                    format!("split() takes a named clip, got a {}", other.kind()),
+                ));
+            }
+        };
+        let (tv, tsp) = a.req(1, "at")?;
+        let at = self.to_time(&tv, tsp, "split point (time from the clip's start)")?;
+        let fps = self.fps();
+        let n = fps.time_to_frames_round(at);
+        let ids = (format!("{id}_a"), format!("{id}_b"));
+        for name in [&ids.0, &ids.1] {
+            if self.taken(name) {
+                return Err(LangError::new(
+                    a.span,
+                    format!("'{name}' already exists; rename or del(\"{name}\") it first"),
+                ));
+            }
+        }
+        let total = clip.frames(fps);
+        let Some((ca, cb)) = clip.split(n, fps, (&ids.0, &ids.1)) else {
+            return Err(LangError::new(
+                tsp,
+                format!(
+                    "at must lie inside '{id}': 1f..{}f from its start (it is {} long)",
+                    total - 1,
+                    fps.frames_to_time(total)
+                ),
+            ));
+        };
+        let a_len = ca.timeline_len();
+        for track in &mut self.p.timeline.tracks {
+            let video = track.kind == TrackKind::Video;
+            let mut items = Vec::with_capacity(track.items.len() + 1);
+            for item in track.items.drain(..) {
+                match item {
+                    Item::Clip { clip } if clip == id => {
+                        items.push(Item::Clip {
+                            clip: ids.0.clone(),
+                        });
+                        items.push(Item::Clip {
+                            clip: ids.1.clone(),
+                        });
+                    }
+                    Item::Placed { clip, at } if clip == id => {
+                        // Overlays are frame-quantized; A2 items play exact times.
+                        let b_at = if video {
+                            fps.frames_to_time(fps.time_to_frames_round(at) + n)
+                        } else {
+                            at.saturating_add(a_len)
+                        };
+                        items.push(Item::Placed {
+                            clip: ids.0.clone(),
+                            at,
+                        });
+                        items.push(Item::Placed {
+                            clip: ids.1.clone(),
+                            at: b_at,
+                        });
+                    }
+                    other => items.push(other),
+                }
+            }
+            track.items = items;
+        }
+        self.p.clips.remove(&id);
+        self.p.clips.insert(ids.0.clone(), ca);
+        self.p.clips.insert(ids.1.clone(), cb);
+        Ok(Val::Unit)
     }
 
     /// Take clip `id` off every overlay video track; returns the number of items removed.

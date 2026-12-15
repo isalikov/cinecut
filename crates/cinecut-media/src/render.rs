@@ -144,12 +144,41 @@ pub fn title_images(
     Ok(out)
 }
 
-/// `setpts` that starts a stream at 0 and plays it at `speed` (an exact ratio).
-fn setpts(speed: Speed) -> String {
-    if speed.is_one() {
-        "setpts=PTS-STARTPTS".into()
+/// Inputs are seeked this far before the first source time they need, so the source frame
+/// shown at the start (which may lie before it) is decoded too.
+const SEEK_LEAD: Time = Time(352_800_000);
+
+/// The seek point for a stream that must start at source time `at`, and how far before `at`
+/// it lies.
+fn seek_point(at: Time) -> (Time, Time) {
+    let e = at.saturating_sub(SEEK_LEAD).max(Time::ZERO);
+    (e, at.saturating_sub(e))
+}
+
+/// `setpts` that puts source time `at` (`off` after the seek point) at 0 and plays at `speed`
+/// (an exact ratio). Timestamps stay relative to `at`, not to the first decoded frame, so the
+/// `fps` stage (`start_time=0`) picks the source frame nearest to `at + k · speed / fps`
+/// wherever `at` falls between source frames — the same frames a longer clip shows there.
+fn setpts(speed: Speed, off: Time) -> String {
+    let base = if off.0 == 0 {
+        "PTS".to_string()
     } else {
-        format!("setpts=(PTS-STARTPTS)*{}/{}", speed.den, speed.num)
+        format!("PTS-{}/TB", off.decimal_secs())
+    };
+    if speed.is_one() {
+        format!("setpts={base}")
+    } else {
+        format!("setpts=({base})*{}/{}", speed.den, speed.num)
+    }
+}
+
+/// Drops the seek lead from a stream's sound (sample-exact).
+fn lead_trim(off: Time, sr: u32) -> String {
+    let n = off.to_samples(sr);
+    if n > 0 {
+        format!(",atrim=start_sample={n},asetpts=PTS-STARTPTS")
+    } else {
+        String::new()
     }
 }
 
@@ -270,6 +299,7 @@ fn build(
                 ..
             } => {
                 // Without video, a source without audio needs no input at all.
+                let (seek, off) = seek_point(*src_in);
                 let k = if video || *has_audio {
                     let seg_len = seg.speed.src(plan.fps.frames_to_time(seg.skip + n));
                     args.extend(
@@ -277,10 +307,11 @@ fn build(
                             .iter()
                             .map(OsString::from),
                     );
-                    args.push(src_in.decimal_secs().into());
+                    args.push(seek.decimal_secs().into());
                     args.push("-t".into());
                     args.push(
                         seg_len
+                            .saturating_add(off)
                             .saturating_add(Time::from_millis(500))
                             .decimal_secs()
                             .into(),
@@ -293,8 +324,8 @@ fn build(
                     usize::MAX
                 };
                 let v = format!(
-                    "[{k}:v:0]{},fps={fps},scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bicubic,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop=-1,trim={}end_frame={},setpts=PTS-STARTPTS",
-                    setpts(seg.speed),
+                    "[{k}:v:0]{},fps={fps}:start_time=0,scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bicubic,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop=-1,trim={}end_frame={},setpts=PTS-STARTPTS",
+                    setpts(seg.speed, off),
                     if seg.skip > 0 {
                         format!("start_frame={}:", seg.skip)
                     } else {
@@ -305,7 +336,8 @@ fn build(
                 let a = if *has_audio {
                     let (ss, end) = (seg.skip_samples, seg.skip_samples + s);
                     format!(
-                        "[{k}:a:0]asetpts=PTS-STARTPTS,aresample={sr},aformat=sample_fmts=fltp:channel_layouts=stereo{},apad=whole_len={end},atrim={}end_sample={end},asetpts=PTS-STARTPTS",
+                        "[{k}:a:0]asetpts=PTS-STARTPTS,aresample={sr},aformat=sample_fmts=fltp:channel_layouts=stereo{}{},apad=whole_len={end},atrim={}end_sample={end},asetpts=PTS-STARTPTS",
+                        lead_trim(off, sr),
                         atempo(seg.speed),
                         if ss > 0 {
                             format!("start_sample={ss}:")
@@ -506,16 +538,16 @@ fn build(
                 .iter()
                 .map(OsString::from),
         );
-        args.push(
+        let (seek, off) = seek_point(
             o.src_in
-                .saturating_add(o.speed.src(plan.fps.frames_to_time(skip)))
-                .decimal_secs()
-                .into(),
+                .saturating_add(o.speed.src(plan.fps.frames_to_time(skip))),
         );
+        args.push(seek.decimal_secs().into());
         args.push("-t".into());
         args.push(
             o.speed
                 .src(plan.fps.frames_to_time(needed))
+                .saturating_add(off)
                 .saturating_add(Time::from_millis(500))
                 .decimal_secs()
                 .into(),
@@ -556,8 +588,8 @@ fn build(
             _ => String::new(),
         };
         let mut c = format!(
-            "[{k}:v:0]{},fps={fps},crop={cw}:{ch}:{cx}:{cy},{early}{scale}:flags=bicubic,setsar=1,format=yuva420p,tpad=stop_mode=clone:stop=-1,trim=end_frame={needed}",
-            setpts(o.speed),
+            "[{k}:v:0]{},fps={fps}:start_time=0,crop={cw}:{ch}:{cx}:{cy},{early}{scale}:flags=bicubic,setsar=1,format=yuva420p,tpad=stop_mode=clone:stop=-1,trim=end_frame={needed}",
+            setpts(o.speed, off),
         );
         if o.fade_in_frames > 0 && skip == 0 {
             c.push_str(&format!(",fade=t=in:s=0:n={}:alpha=1", o.fade_in_frames));
@@ -1125,7 +1157,11 @@ mod tests {
             "file:/m/http://x.mp4",
             "inputs are forced to the file protocol"
         );
-        assert_eq!(joined[i - 3], "1.500000000");
+        assert_eq!(
+            joined[i - 3],
+            "1.000000000",
+            "seeked 0.5 s before the in point"
+        );
         let g = &joined[joined.iter().position(|a| a == "-filter_complex").unwrap() + 1];
         assert!(g.contains("trim=end_frame=60"), "{g}");
         assert!(g.contains("atrim=end_sample=96000"));
@@ -1415,15 +1451,15 @@ mod tests {
         assert_eq!(
             &inputs[1..],
             &[
-                ("2.000000000", "1.500000000"),
-                ("2.666666667", "0.833333333")
+                ("1.500000000", "2.000000000"),
+                ("2.166666667", "1.333333333")
             ],
             "first from its start; second from frame 20 (no fade reaches the shown part)"
         );
         let g = graph_of(&args);
         assert!(g.contains("concat=n=2:v=1:a=1[vbase][aout]"), "{g}");
         // 1920x540 after the crop, fitted into 1280x720 (1280x360) and halved: 640x180.
-        assert!(g.contains("[1:v:0]setpts=PTS-STARTPTS,fps=30/1,crop=1920:540:0:0,scale=640:180:flags=bicubic,setsar=1,format=yuva420p,tpad=stop_mode=clone:stop=-1,trim=end_frame=30,fade=t=in:s=0:n=6:alpha=1,lut=a=val*0.5000,setpts=PTS-STARTPTS+0.500000000/TB[o0]"), "{g}");
+        assert!(g.contains("[1:v:0]setpts=PTS-0.500000000/TB,fps=30/1:start_time=0,crop=1920:540:0:0,scale=640:180:flags=bicubic,setsar=1,format=yuva420p,tpad=stop_mode=clone:stop=-1,trim=end_frame=30,fade=t=in:s=0:n=6:alpha=1,lut=a=val*0.5000,setpts=PTS-STARTPTS+0.500000000/TB[o0]"), "{g}");
         // Seeked to frame 20: the fade-out (frames 24..30) starts at decoded frame 4.
         assert!(g.contains("trim=end_frame=10,fade=t=out:s=4:n=6:alpha=1,lut=a=val*0.5000,setpts=PTS-STARTPTS+0.000000000/TB[o1]"), "{g}");
         assert!(
@@ -1484,8 +1520,8 @@ mod tests {
             ",atempo=0.5,atempo=0.5,atempo=0.800000"
         );
         assert_eq!(
-            setpts(Speed::new(2, 1).unwrap()),
-            "setpts=(PTS-STARTPTS)*1/2"
+            setpts(Speed::new(2, 1).unwrap(), Time::from_millis(500)),
+            "setpts=(PTS-0.500000000/TB)*1/2"
         );
         let mut p = plan();
         p.segments[0].speed = Speed::new(2, 1).unwrap();
@@ -1500,12 +1536,12 @@ mod tests {
         let t = joined.iter().position(|a| a == "-t").unwrap();
         assert_eq!(
             joined[t + 1],
-            "5.166666667",
-            "(10 + 60) frames at 2x + 0.5 s"
+            "5.666666667",
+            "(10 + 60) frames at 2x + 0.5 s lead + 0.5 s"
         );
         let g = graph_of(&args);
         assert!(
-            g.contains("[0:v:0]setpts=(PTS-STARTPTS)*1/2,fps=30/1"),
+            g.contains("[0:v:0]setpts=(PTS-0.500000000/TB)*1/2,fps=30/1:start_time=0"),
             "{g}"
         );
         assert!(
@@ -1514,7 +1550,7 @@ mod tests {
             ),
             "{g}"
         );
-        assert!(g.contains("channel_layouts=stereo,atempo=2.000000,apad=whole_len=112000,atrim=start_sample=16000:end_sample=112000,asetpts"), "{g}");
+        assert!(g.contains("channel_layouts=stereo,atrim=start_sample=24000,asetpts=PTS-STARTPTS,atempo=2.000000,apad=whole_len=112000,atrim=start_sample=16000:end_sample=112000,asetpts"), "{g}");
         // Without a skip the graph is the plain one.
         p.segments[0].speed = Speed::ONE;
         p.segments[0].skip = 0;

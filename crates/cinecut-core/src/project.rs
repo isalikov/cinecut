@@ -276,6 +276,64 @@ impl Keys {
     }
 }
 
+impl Keys {
+    /// Split at clip-local time `cut`: the keys before it (plus the value at `cut`, so the
+    /// first part's curve is unchanged) and the keys after it shifted to start at 0 (with the
+    /// value at `cut` as their first key).
+    pub fn split(&self, cut: Time) -> (Keys, Keys) {
+        fn part(keys: &[Key], cut: Time) -> (Vec<Key>, Vec<Key>) {
+            if keys.is_empty() {
+                return (Vec::new(), Vec::new());
+            }
+            let pts: Vec<_> = keys.iter().map(|k| (k.at, k.v)).collect();
+            let at_cut = interpolate(&pts, cut).unwrap_or(0.0);
+            let mut a: Vec<Key> = keys.iter().filter(|k| k.at < cut).copied().collect();
+            if keys.iter().any(|k| k.at >= cut) {
+                a.push(Key { at: cut, v: at_cut });
+            }
+            let mut b = vec![Key {
+                at: Time::ZERO,
+                v: at_cut,
+            }];
+            b.extend(keys.iter().filter(|k| k.at > cut).map(|k| Key {
+                at: k.at.saturating_sub(cut),
+                v: k.v,
+            }));
+            (a, b)
+        }
+        let (va, vb) = part(&self.volume, cut);
+        let (sa, sb) = part(&self.scale, cut);
+        let (oa, ob) = part(&self.opacity, cut);
+        let xs: Vec<Key> = self.pos.iter().map(|k| Key { at: k.at, v: k.x }).collect();
+        let ys: Vec<Key> = self.pos.iter().map(|k| Key { at: k.at, v: k.y }).collect();
+        let ((xa, xb), (ya, yb)) = (part(&xs, cut), part(&ys, cut));
+        let pos = |x: Vec<Key>, y: Vec<Key>| -> Vec<PosKey> {
+            x.iter()
+                .zip(y)
+                .map(|(x, y)| PosKey {
+                    at: x.at,
+                    x: x.v,
+                    y: y.v,
+                })
+                .collect()
+        };
+        (
+            Keys {
+                volume: va,
+                scale: sa,
+                pos: pos(xa, ya),
+                opacity: oa,
+            },
+            Keys {
+                volume: vb,
+                scale: sb,
+                pos: pos(xb, yb),
+                opacity: ob,
+            },
+        )
+    }
+}
+
 /// Linear interpolation of `(at, value)` points at time `t` (held before the first and after
 /// the last point); `None` without points.
 pub fn interpolate(points: &[(Time, f64)], t: Time) -> Option<f64> {
@@ -401,6 +459,30 @@ impl Clip {
             speed: Speed::ONE,
             keys: Box::default(),
         }
+    }
+
+    /// Split after `frames` timeline frames into two clips covering the same source: the first
+    /// keeps the fade-in, the second the fade-out; speed, gain, mute and transform are kept;
+    /// keyframes are split so both parts play the same curves. `None` unless
+    /// `0 < frames < self.frames(fps)`.
+    pub fn split(&self, frames: i64, fps: Rate, ids: (&str, &str)) -> Option<(Clip, Clip)> {
+        if frames <= 0 || frames >= self.frames(fps) {
+            return None;
+        }
+        let cut = fps.frames_to_time(frames);
+        let mid = self.src_in.saturating_add(self.speed.src(cut));
+        let (ka, kb) = self.keys.split(cut);
+        let mut a = self.clone();
+        a.id = ids.0.to_string();
+        a.src_out = mid;
+        a.fade_out = Time::ZERO;
+        a.keys = Box::new(ka);
+        let mut b = self.clone();
+        b.id = ids.1.to_string();
+        b.src_in = mid;
+        b.fade_in = Time::ZERO;
+        b.keys = Box::new(kb);
+        Some((a, b))
     }
 
     /// The clip's transform at clip-local timeline time `t` (keyframes applied); `None` when
@@ -1602,6 +1684,84 @@ mod tests {
             "{text}"
         );
         assert_eq!(serde_json::from_str::<Clip>(&text).unwrap(), c);
+    }
+
+    #[test]
+    fn split_keeps_the_source_fades_speed_and_curves() {
+        let fps = Rate::fps(30);
+        let mut c = Clip::new("c", "a", Time::from_secs(1), Time::from_secs(5));
+        c.speed = Speed::new(2, 1).unwrap();
+        c.fade_in = Time::from_millis(300);
+        c.fade_out = Time::from_millis(200);
+        c.gain_db = -3.0;
+        c.keys.volume = vec![
+            Key {
+                at: Time::ZERO,
+                v: -20.0,
+            },
+            Key {
+                at: Time::from_secs(2),
+                v: 0.0,
+            },
+        ];
+        // 4 s at 2x = 60 frames; cut after 15 frames (0.5 s of timeline = 1 s of source).
+        let (a, b) = c.split(15, fps, ("c_a", "c_b")).unwrap();
+        assert_eq!((a.id.as_str(), b.id.as_str()), ("c_a", "c_b"));
+        assert_eq!(
+            (a.src_in, a.src_out, b.src_in, b.src_out),
+            (
+                Time::from_secs(1),
+                Time::from_secs(2),
+                Time::from_secs(2),
+                Time::from_secs(5)
+            )
+        );
+        assert_eq!((a.frames(fps), b.frames(fps)), (15, 45));
+        assert_eq!(
+            (a.fade_in, a.fade_out, b.fade_in, b.fade_out),
+            (
+                Time::from_millis(300),
+                Time::ZERO,
+                Time::ZERO,
+                Time::from_millis(200)
+            )
+        );
+        assert_eq!((a.speed, b.gain_db), (c.speed, -3.0));
+        // The ramp continues: a ends at -15 dB at 0.5 s, b starts there.
+        let kv = |k: &Keys| k.volume.iter().map(|k| (k.at, k.v)).collect::<Vec<_>>();
+        assert_eq!(
+            kv(&a.keys),
+            vec![(Time::ZERO, -20.0), (Time::from_millis(500), -15.0)]
+        );
+        assert_eq!(
+            kv(&b.keys),
+            vec![(Time::ZERO, -15.0), (Time::parse_secs("1.5").unwrap(), 0.0)]
+        );
+        // Keys entirely before the cut stay as they are; b holds the last value.
+        let mut d = Clip::new("d", "a", Time::ZERO, Time::from_secs(4));
+        d.keys.pos = vec![
+            PosKey {
+                at: Time::ZERO,
+                x: 0.2,
+                y: 0.4,
+            },
+            PosKey {
+                at: Time::from_secs(1),
+                x: 0.8,
+                y: 0.6,
+            },
+        ];
+        let (a, b) = d.split(60, fps, ("d_a", "d_b")).unwrap();
+        assert_eq!(a.keys.pos, d.keys.pos);
+        assert_eq!(
+            b.keys.pos,
+            vec![PosKey {
+                at: Time::ZERO,
+                x: 0.8,
+                y: 0.6
+            }]
+        );
+        assert!(d.split(0, fps, ("x", "y")).is_none() && d.split(120, fps, ("x", "y")).is_none());
     }
 
     #[test]

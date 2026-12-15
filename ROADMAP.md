@@ -39,7 +39,8 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ✅ Subtitles: from SRT/VTT or transcripts (following the cut), burned in or exported as SRT/VTT, `SUBTITLE_OVERFLOW` lint
 - ✅ Clip speed (`speed()`: exact ratio, frame mapping like rate conversion, pitch-preserving `atempo`, frame-exact ranges)
 - ⬜ Other transitions
-- ⬜ Ripple/roll/slip edits, markers, nested sequences
+- ✅ `split(clip, at=)` into stable halves on every track, render-identical
+- ⬜ Trim/roll/slip edits, markers, nested sequences
 - ⬜ Revision-aware incremental render planning
 
 ## Milestone 4 — Professional workflow ⬜
