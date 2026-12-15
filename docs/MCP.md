@@ -15,7 +15,7 @@ Protocol: `initialize` with versions 2024-11-05, 2025-03-26, 2025-06-18, 2025-11
 
 Requests run one at a time. `notifications/cancelled` with the request id stops a running render or analysis (the FFmpeg process is killed, temporary files are removed, and the destination file is left untouched).
 
-## Tools (1,307 o200k tokens in total)
+## Tools (1,303 o200k tokens in total)
 
 ### eval `{code, strict?=true, preview?=false}`
 Runs Cine-Pipe atomically. Reply:
@@ -28,10 +28,10 @@ lint: clean (2 info)
 preview: stale (rev 6) | export: none
 ```
 
-Overlay tracks add `; V2: N clips` and a line per track `V2: pip[00:04.000+210f 30%, (0.82, 0.8)]`. Titles add `; T1: N titles` and a line `T1: hello[00:02.000+3s "Hello, world"]`. Sped clips show their factor (`fast[00:00.000+75f 4x]`). Dissolves appear in the V1 line as `dissolve[15f]` and in the counts (`V1: 3 clips, 1 dissolve`). When the A2 music track has items the first line adds `; A2: N items` and a line `A2: bed[00:00.500+13s -18.0dB]` follows the V1 line. With `preview: true` the reply also contains a rendered contact sheet of the new cut (8 frames) — edit and look in one call. Errors: `ERR line L:C: ...` plus `rolled back: rev=N unchanged`.
+Markers add `; N markers` and, when they change, a line `markers: 00:04.000 beat, 00:12.500 drop`. Overlay tracks add `; V2: N clips` and a line per track `V2: pip[00:04.000+210f 30%, (0.82, 0.8)]`. Titles add `; T1: N titles` and a line `T1: hello[00:02.000+3s "Hello, world"]`. Sped clips show their factor (`fast[00:00.000+75f 4x]`). Dissolves appear in the V1 line as `dissolve[15f]` and in the counts (`V1: 3 clips, 1 dissolve`). When the A2 music track has items the first line adds `; A2: N items` and a line `A2: bed[00:00.500+13s -18.0dB]` follows the V1 line. With `preview: true` the reply also contains a rendered contact sheet of the new cut (8 frames) — edit and look in one call. Errors: `ERR line L:C: ...` plus `rolled back: rev=N unchanged`.
 
 ### inspect `{q, id?, tag?, text?, topic?, from?, to?, analyze?, limit?, offset?}`
-`status` · `assets` · `asset` (`id`; `analyze=true` runs shot/audio analysis) · `timeline` (V1, then the overlay tracks with source ranges and transforms, then A2 with positions, gains and fades) · `annotations` (`id`=asset, `tag`, `text`) · `transcript` (`id`=asset, `from`/`to`; transcribes with the optional whisper.cpp backend on first use, then cached; lines `00:02.010-00:04.800 The quick brown fox …`, all words in `structuredContent.words`) · `search` (`text`: the phrase in every transcribed asset, with `on V1: clip@time`, and in annotation texts) · `lint` · `spec` (`topic`: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays) · `doctor` (FFmpeg version against the 6.0 minimum, encoders, filters, transcription backend, cache). Lists paginate with `limit`/`offset`.
+`status` · `assets` · `asset` (`id`; `analyze=true` runs shot/audio analysis) · `timeline` (V1, then the overlay tracks with source ranges and transforms, A2 with positions, gains and fades, titles, markers and subtitles) · `annotations` (`id`=asset, `tag`, `text`) · `transcript` (`id`=asset, `from`/`to`; transcribes with the optional whisper.cpp backend on first use, then cached; lines `00:02.010-00:04.800 The quick brown fox …`, all words in `structuredContent.words`) · `search` (`text`: the phrase in every transcribed asset, with `on V1: clip@time`, and in annotation texts) · `lint` · `spec` (`topic`: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays) · `doctor` (FFmpeg version against the 6.0 minimum, encoders, filters, transcription backend, cache). Lists paginate with `limit`/`offset`.
 
 ### watch `{target, mode?, from?, to?, n?, size?, times?, format?}`
 Returns standard image content blocks (`{"type":"image","data":<base64>,"mimeType":"image/jpeg"}`) plus a text mapping and `structuredContent.frames[]` (`i`, source/clip/timeline times, shot, item).

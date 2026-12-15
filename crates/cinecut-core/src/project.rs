@@ -41,6 +41,10 @@ pub struct Project {
     /// Subtitle cues in timeline time (omitted when there are none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtitles: Option<crate::subtitle::Subtitles>,
+    /// Timeline markers, sorted by time (omitted when there are none). Positioned, not
+    /// magnetic: V1 edits never move them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<Marker>,
     /// Named scalar values bound by Cine-Pipe statements (`t0 = 12.4s`).
     #[serde(default)]
     pub values: BTreeMap<String, Scalar>,
@@ -659,6 +663,13 @@ pub struct Title {
     pub fade_out: Time,
 }
 
+/// A labelled point in timeline time.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Marker {
+    pub at: Time,
+    pub label: String,
+}
+
 /// An overlay video item resolved to timeline frames: it shows the clip from `src_in` over
 /// `[start, start + frames)`.
 #[derive(Debug, Clone, PartialEq)]
@@ -801,6 +812,7 @@ impl Project {
             annotations: BTreeMap::new(),
             titles: BTreeMap::new(),
             subtitles: None,
+            markers: Vec::new(),
             values: BTreeMap::new(),
             counters: Counters::default(),
             saved_rev: 0,

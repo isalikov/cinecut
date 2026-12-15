@@ -681,6 +681,32 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
         }
     }
 
+    // Markers: a label at a time inside the timeline.
+    for m in &p.markers {
+        if m.at.is_negative() || m.label.trim().is_empty() {
+            out.push(Diagnostic::new(
+                Severity::Error,
+                "BAD_MARKER",
+                if m.label.is_empty() {
+                    "marker"
+                } else {
+                    m.label.as_str()
+                },
+                format!("marker at {} needs a label and a time from 0", m.at),
+            ));
+        } else if fps.time_to_frames_round(m.at) >= total_frames && total_frames > 0 {
+            out.push(
+                Diagnostic::new(
+                    Severity::Info,
+                    "MARKER_PAST_END",
+                    m.label.clone(),
+                    "lies after the timeline end",
+                )
+                .at(m.at, m.at),
+            );
+        }
+    }
+
     // Overlay video items: no overlap within a track, end of timeline, inside the frame.
     let frame = (s.width, s.height);
     for (i, x) in overlays.iter().enumerate() {

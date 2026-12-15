@@ -377,6 +377,14 @@ impl Engine {
             match &p.subtitles {
                 Some(st) => format!("; subtitles: {} cues", st.cues.len()),
                 None => String::new(),
+            } + &if p.markers.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "; {} marker{}",
+                    p.markers.len(),
+                    if p.markers.len() == 1 { "" } else { "s" }
+                )
             }
         );
         let d = cinecut_core::diff::diff(before, p);
@@ -389,6 +397,11 @@ impl Engine {
             || (p.subtitles.is_some() && d.iter().any(|x| x == "~timeline"))
         {
             if let Some(line) = subtitles_line(p) {
+                t.push_str(&format!("\n{line}"));
+            }
+        }
+        if d.iter().any(|x| x == "~markers") {
+            if let Some(line) = markers_line(p) {
                 t.push_str(&format!("\n{line}"));
             }
         }
@@ -1086,6 +1099,12 @@ impl Engine {
                         ));
                     }
                 }
+                if !p.markers.is_empty() {
+                    t.push_str(&format!("\nmarkers: {}", p.markers.len()));
+                    for (i, m) in p.markers.iter().enumerate() {
+                        t.push_str(&format!("\n{}. {} {}", i + 1, m.at.clock_short(), m.label));
+                    }
+                }
                 if let (Some(line), Some(st)) = (subtitles_line(&p), &p.subtitles) {
                     t.push_str(&format!("\n{line}"));
                     for (i, c) in st.cues.iter().enumerate().take(10) {
@@ -1535,6 +1554,28 @@ fn audio_flags(c: &cinecut_core::Clip) -> Vec<String> {
         f.push(format!("fade_out {}", c.fade_out.short()));
     }
     f
+}
+
+/// `markers: 00:12.000 drop, 00:20.000 outro` (at most 12).
+fn markers_line(p: &Project) -> Option<String> {
+    if p.markers.is_empty() {
+        return None;
+    }
+    let items: Vec<String> = p
+        .markers
+        .iter()
+        .take(12)
+        .map(|m| format!("{} {}", m.at.clock_short(), m.label))
+        .collect();
+    Some(format!(
+        "markers: {}{}",
+        items.join(", "),
+        if p.markers.len() > 12 {
+            format!(" …(+{})", p.markers.len() - 12)
+        } else {
+            String::new()
+        }
+    ))
 }
 
 /// Overlay items per track, in drawing order: `[("V2", 2), ("V3", 1)]`.

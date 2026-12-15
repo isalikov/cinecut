@@ -17,6 +17,9 @@ pub fn diff(old: &Project, new: &Project) -> Vec<String> {
         (Some(a), Some(b)) if a != b => out.push("~subtitles".into()),
         _ => {}
     }
+    if old.markers != new.markers {
+        out.push("~markers".into());
+    }
     if old.settings != new.settings {
         out.push("~settings".into());
     }

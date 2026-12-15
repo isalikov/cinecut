@@ -55,6 +55,8 @@ pub const FUNCTIONS: &[&str] = &[
     "split",
     "roll",
     "slip",
+    "marker",
+    "remove_markers",
     "dissolve",
     "title",
     "remove_title",
@@ -395,7 +397,9 @@ impl Ev<'_> {
     fn describe_result(&self, v: &Val, expr: &Expr) -> Option<String> {
         let label = match &expr.kind {
             // The observation already shows the A2 line.
-            ExprKind::Call(c) if matches!(c.name.as_str(), "music" | "title" | "place") => {
+            ExprKind::Call(c)
+                if matches!(c.name.as_str(), "music" | "title" | "place" | "marker") =>
+            {
                 return None;
             }
             ExprKind::Call(c) => c.name.clone(),
@@ -852,6 +856,22 @@ impl Ev<'_> {
             "place" => self.place(a, bind),
             "split" => self.split(a),
             "roll" | "slip" => self.roll_slip(&call.name, a),
+            "marker" => self.marker(a),
+            "remove_markers" => {
+                a.check(1, &["label"])?;
+                match a.get(0, "label") {
+                    None => self.p.markers.clear(),
+                    Some((v, sp)) => {
+                        let label = self.to_str(&v, sp, "marker label")?.to_string();
+                        let before = self.p.markers.len();
+                        self.p.markers.retain(|m| m.label != label);
+                        if self.p.markers.len() == before {
+                            return Err(LangError::new(sp, format!("no marker \"{label}\"")));
+                        }
+                    }
+                }
+                Ok(Val::Unit)
+            }
             "subtitles" => self.subtitles(a),
             "remove_subtitles" => {
                 a.check(0, &[])?;
@@ -1935,6 +1955,84 @@ impl Ev<'_> {
                 "pos must be (x, y): the picture's centre as fractions of the frame",
             )),
         }
+    }
+
+    /// `marker(12s, "drop")` adds a marker and returns its time; `marker("drop", n=)` returns
+    /// the time of the marker with that label (the nth by time when there are several).
+    fn marker(&mut self, a: Args) -> Result<Val, LangError> {
+        a.check(2, &["at", "label", "n"])?;
+        let (first, fsp) = a.req(0, "at")?;
+        if let Val::Str(label) = &first {
+            if a.pos.len() > 1 {
+                return Err(LangError::new(
+                    a.span,
+                    "marker() takes a time and a label: marker(12s, \"drop\")",
+                ));
+            }
+            let hits: Vec<Time> = self
+                .p
+                .markers
+                .iter()
+                .filter(|m| m.label == *label)
+                .map(|m| m.at)
+                .collect();
+            let n = match a.kw("n") {
+                Some((v, sp)) => {
+                    let n = self.to_num(&v, sp, "n")?;
+                    if n.fract() != 0.0 || n < 1.0 || n > hits.len() as f64 {
+                        return Err(LangError::new(
+                            sp,
+                            format!(
+                                "\"{label}\" marks {} time(s); n must be 1..{}",
+                                hits.len(),
+                                hits.len()
+                            ),
+                        ));
+                    }
+                    n as usize
+                }
+                None if hits.len() == 1 => 1,
+                None if hits.is_empty() => {
+                    let known: Vec<&str> =
+                        self.p.markers.iter().map(|m| m.label.as_str()).collect();
+                    return Err(LangError::new(
+                        fsp,
+                        format!(
+                            "no marker \"{label}\"{}",
+                            if known.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" (markers: {})", known.join(", "))
+                            }
+                        ),
+                    ));
+                }
+                None => {
+                    return Err(LangError::new(
+                        fsp,
+                        format!("\"{label}\" marks {} times; pick one with n=", hits.len()),
+                    ));
+                }
+            };
+            return Ok(Val::Time(hits[n - 1]));
+        }
+        if a.kw("n").is_some() {
+            return Err(LangError::new(
+                a.span,
+                "n= picks among markers: marker(\"label\", n=2)",
+            ));
+        }
+        let at = self.to_time(&first, fsp, "marker time")?;
+        let (lv, lsp) = a.req(1, "label")?;
+        let label = self.to_str(&lv, lsp, "marker label")?.to_string();
+        let m = cinecut_core::project::Marker { at, label };
+        if !self.p.markers.contains(&m) {
+            self.p.markers.push(m);
+            self.p
+                .markers
+                .sort_by(|x, y| x.at.cmp(&y.at).then_with(|| x.label.cmp(&y.label)));
+        }
+        Ok(Val::Time(at))
     }
 
     /// `roll(a, b, d)`: move the cut between adjacent V1 clips `a` and `b` by `d` of timeline

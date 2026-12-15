@@ -47,6 +47,8 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 | `append(items...)` | add to the end |
 | `insert(item, at=N \| before=clip \| after=clip)` | insert (1-based `at`) |
 | `remove(clip \| N)` | remove every use of a clip on V1 and the overlay tracks, or the V1 item at position N (the clip stays in the project); a removed clip takes the dissolves touching it along |
+| `marker(t, "label")` / `marker("label", n=)` | add a timeline marker (returns its time) / the time of the marker with that label; see [Markers](#markers) |
+| `remove_markers("label")` / `remove_markers()` | remove the markers with a label / all markers |
 | `roll(a, b, d)` | move the cut between adjacent V1 clips by `d` (timeline length stays); see [Edits relative to the cut](#edits-relative-to-the-cut) |
 | `slip(clip, d)` | play a clip's source `d` later (in and out together; length and position stay) |
 | `split(clip, at=d)` | cut a named clip `d` after its start (timeline time, rounded to a frame) into `clip_a` and `clip_b`, which replace it on every track; see [Split](#split) |
@@ -115,6 +117,22 @@ slip(c, -10f)              # c shows source 10 frames earlier, in the same place
 - `trim_in` keeps keyframes with the material (a later start drops the keys before it, keeping the value there); `trim_out` does not touch them.
 - `roll(a, b, d)` needs `b` directly after `a` on V1 (a dissolve between them stays); `slip` keeps keyframes where they are.
 - An edit that leaves less than a frame is an error; running past the source is `OUT_OF_RANGE` (strict eval rolls it back).
+
+## Markers
+
+```python
+marker(12.5s, "drop")
+marker(4s, "beat")
+marker(6s, "beat")
+bed = music(song, at=marker("drop"))          # a marker's time, anywhere a time is accepted
+logo = place(badge, at=marker("beat", n=2))   # n= picks among markers sharing a label
+remove_markers("beat")
+```
+
+- Markers are labelled timeline times, kept sorted; the same time and label is stored once, and several markers may share a label. They are positioned: V1 edits never move them.
+- `marker("label")` is an error when no marker or several markers carry the label (then `n=` is required).
+- Observations add `; N markers` and a line `markers: 00:04.000 beat, 00:12.500 drop` when they change; `inspect q=timeline` lists them.
+- Rules: `BAD_MARKER` (empty label, negative time) is an error; `MARKER_PAST_END` (info) for a marker after the timeline end.
 
 ## Speed
 

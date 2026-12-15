@@ -112,3 +112,42 @@ timeline(a, b)
         ],
     );
 }
+
+#[test]
+fn markers_are_shown_listed_and_saved() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = common::workdir("markers");
+    let mut e = engine(&dir);
+    let text = eval(
+        &mut e,
+        "project(fps=30, size=(320,180))\nred = load(\"red.mp4\")\ntimeline(red | trim(0, 3s))\nmarker(2s, \"outro\")\nmarker(0.5s, \"title\")",
+    );
+    assert!(text.contains("V1: 1 clip; 2 markers"), "{text}");
+    assert!(
+        text.contains("markers: 00:00.500 title, 00:02.000 outro"),
+        "{text}"
+    );
+    let r = e.inspect(
+        &cinecut_engine::InspectReq {
+            q: Some("timeline".into()),
+            ..Default::default()
+        },
+        &CancelToken::new(),
+    );
+    assert!(
+        r.text
+            .contains("markers: 2\n1. 00:00.500 title\n2. 00:02.000 outro"),
+        "{}",
+        r.text
+    );
+    let markers = e.project().markers.clone();
+    drop(e);
+    let file = std::fs::read_to_string(dir.join("trims.cinecut")).unwrap();
+    assert!(
+        file.contains("\"markers\"") && file.contains("\"outro\""),
+        "{file}"
+    );
+    assert_eq!(engine(&dir).project().markers, markers);
+}

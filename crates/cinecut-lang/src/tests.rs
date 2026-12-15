@@ -1193,3 +1193,59 @@ slip(c, +3f)
         .project;
     assert_eq!(rippled.total_frames(), before - 10);
 }
+
+#[test]
+fn markers_label_times_and_resolve_them() {
+    let out = run(r#"
+project(fps=30)
+city = load("city.mp4")
+song = load("song.m4a")
+timeline(city | trim(0, 10s))
+marker(4s, "drop")
+marker(1s, "beat")
+marker(3s, "beat")
+marker(4s, "drop")
+bed = music(song | trim(0, 2s), at=marker("drop"))
+t = marker("beat", n=2)
+"#)
+    .unwrap();
+    let p = out.project;
+    assert!(out.notes.is_empty(), "{:?}", out.notes);
+    let m: Vec<(Time, &str)> = p.markers.iter().map(|m| (m.at, m.label.as_str())).collect();
+    assert_eq!(
+        m,
+        vec![
+            (Time::from_secs(1), "beat"),
+            (Time::from_secs(3), "beat"),
+            (Time::from_secs(4), "drop")
+        ],
+        "sorted, duplicates kept once"
+    );
+    assert_eq!(p.audio_layout()[0].start, Time::from_secs(4));
+    assert_eq!(p.values["t"], Scalar::Time(Time::from_secs(3)));
+    let mut host = FakeHost::new();
+    let mut err = |src: &str| eval_source(&p, src, &mut host).unwrap_err();
+    assert!(err("x = marker(\"beat\")").contains("marks 2 times; pick one with n="));
+    assert!(
+        err("x = marker(\"intro\")").contains("no marker \"intro\" (markers: beat, beat, drop)")
+    );
+    assert!(err("x = marker(\"beat\", n=3)").contains("n must be 1..2"));
+    assert!(err("marker(2s)").contains("missing argument 'label'"));
+    assert!(err("remove_markers(\"intro\")").contains("no marker"));
+    let q = eval_source(&p, "remove_markers(\"beat\")", &mut host)
+        .unwrap()
+        .project;
+    assert_eq!(q.markers.len(), 1);
+    let q = eval_source(&p, "remove_markers()", &mut host)
+        .unwrap()
+        .project;
+    assert!(q.markers.is_empty());
+    let late = eval_source(&p, "marker(20s, \"end\")", &mut host)
+        .unwrap()
+        .project;
+    assert!(codes(&late).contains(&"MARKER_PAST_END".to_string()));
+    let bad = eval_source(&p, "marker(1s, \" \")", &mut host)
+        .unwrap()
+        .project;
+    assert!(codes(&bad).contains(&"BAD_MARKER".to_string()));
+}
