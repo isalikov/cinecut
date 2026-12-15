@@ -317,7 +317,13 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
   `finds_dissolves_and_fades_but_not_motion` (dissolve, fade, pan, exposure ramp), engine
   `tests/gradual.rs` (FFmpeg `xfade`/`fade` at their frames; the hard-cut fixture gives none).
   Original: gradual change over ≥ 6 frames with monotonic histogram drift.
-- [ ] **P6.3** Sharpness metric (Laplacian variance at 320 px on representative frames) → lint `BLURRY_SHOT`.
+- [x] **P6.3 Sharpness.** Done: `video::sharpness` (Laplacian variance of luma, `None` for
+  flat frames), `Shot.sharpness` (analysis version 3) measured by `decode::measure_sharpness`
+  on representative frames fitted into 320x320, `BLURRY_LIMIT` = 30 from measurements (sharp
+  1080p test images 235–1618, sigma 8 blur 15–33), lint `BLURRY_SHOT` (WARN), `inspect`
+  and `watch` metadata. Tests: unit `sharpness_ranks_detail_and_skips_flat_frames`, engine
+  `blurry_shots_are_measured_and_flagged`. Original: sharpness metric (Laplacian variance at
+  320 px on representative frames) → lint `BLURRY_SHOT`.
 - [ ] **P6.4** Cross-project annotation library keyed by fingerprint (`<cache>/v1/media/<fp>/notes.json`),
   merged into `inspect q=annotations` with `source=library`.
 - [ ] **P6.5** Hardware-accelerated decode for analysis where available (`-hwaccel videotoolbox|vaapi`)

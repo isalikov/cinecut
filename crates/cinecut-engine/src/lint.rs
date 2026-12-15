@@ -8,6 +8,7 @@ use cinecut_core::project::{PlacedKind, Project};
 use cinecut_core::time::Time;
 use cinecut_core::transcript;
 use cinecut_core::validate::{self, Diagnostic, Severity};
+use cinecut_perception::video::BLURRY_LIMIT;
 use std::path::Path;
 
 fn overlap(a: (Time, Time), b: (Time, Time)) -> Option<(Time, Time)> {
@@ -96,6 +97,28 @@ pub fn lint(p: &Project, cache: &Cache, transcript_key: Option<&str>) -> Vec<Dia
             }
         }
         if let Some(v) = cache.video(&a.fingerprint) {
+            for shot in &v.shots {
+                let Some(sh) = shot.sharpness.filter(|s| *s < BLURRY_LIMIT) else {
+                    continue;
+                };
+                if let Some((s, e)) = overlap(src, (shot.start, shot.end)) {
+                    out.push(
+                        Diagnostic::new(
+                            Severity::Warn,
+                            "BLURRY_SHOT",
+                            clip.clone(),
+                            format!(
+                                "shot {} of {} (source {}-{}) measures sharpness {sh:.0} (Laplacian variance of its representative frame at 320 px; below {BLURRY_LIMIT:.0}, as for a strong blur)",
+                                shot.n,
+                                a.id,
+                                shot.start.clock_short(),
+                                shot.end.clock_short()
+                            ),
+                        )
+                        .at(to_tl(s), to_tl(e)),
+                    );
+                }
+            }
             for r in &v.black {
                 if let Some((s, e)) = overlap(src, *r) {
                     out.push(

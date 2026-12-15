@@ -1279,13 +1279,16 @@ impl Engine {
                 t.push_str(&format!("\nshots ({}):", v.shots.len()));
                 for s in v.shots.iter().take(req.limit.unwrap_or(40)) {
                     t.push_str(&format!(
-                        "\n  #{} {}-{} rep {} motion {:.1} luma {:.0}",
+                        "\n  #{} {}-{} rep {} motion {:.1} luma {:.0}{}",
                         s.n,
                         s.start.clock_short(),
                         s.end.clock_short(),
                         s.rep.clock_short(),
                         s.motion,
-                        s.luma
+                        s.luma,
+                        s.sharpness
+                            .map(|v| format!(" sharpness {v:.0}"))
+                            .unwrap_or_default()
                     ));
                 }
                 if !v.black.is_empty() {
@@ -1418,6 +1421,14 @@ impl Engine {
                     cancel,
                 )
                 .map_err(|e| e.to_string())?;
+                let mut r = r;
+                cinecut_media::decode::measure_sharpness(
+                    backend,
+                    Path::new(&a.path),
+                    &mut r.shots,
+                    (v.display_width, v.display_height),
+                    cancel,
+                );
                 self.cache.put_video(&a.fingerprint, &r)?;
                 parts.push(format!(
                     "video: {} frames, {} shots",

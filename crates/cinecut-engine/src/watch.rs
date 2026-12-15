@@ -251,7 +251,7 @@ impl Engine {
                         t: rep.saturating_sub(*origin),
                         label: String::new(),
                         sub: Some(format!("shot {} {}-{}", s.n, s.start.clock_short(), s.end.clock_short())),
-                        meta: json!({ "shot": s.n, "shot_start": s.start.clock_short(), "shot_end": s.end.clock_short(), "motion": s.motion, "luma": s.luma }),
+                        meta: json!({ "shot": s.n, "shot_start": s.start.clock_short(), "shot_end": s.end.clock_short(), "motion": s.motion, "luma": s.luma, "sharpness": s.sharpness }),
                     });
                 }
             }

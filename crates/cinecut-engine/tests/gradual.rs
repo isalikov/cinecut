@@ -113,3 +113,72 @@ fn dissolves_and_fades_are_found_where_they_are() {
     assert!(!text.contains("gradual:"), "hard cuts only: {text}");
     assert!(text.contains("shots (4):"), "{text}");
 }
+
+#[test]
+fn blurry_shots_are_measured_and_flagged() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = common::workdir("blur");
+    // A sharp test pattern for 2 s, then a hard cut to strongly blurred colour bars.
+    make(
+        &dir,
+        "blur.mp4",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=640x360:r=30:d=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "smptebars=s=640x360:r=30:d=2",
+            "-filter_complex",
+            "[1]gblur=sigma=8[b];[0][b]concat=n=2:v=1:a=0",
+        ],
+    );
+    let mut e = Engine::new(Config {
+        fs: FsPolicy::new(std::slice::from_ref(&dir)).unwrap(),
+        cache_dir: dir.join(".cache"),
+        project: None,
+        base_dir: dir.clone(),
+    })
+    .unwrap();
+    let r = e.eval(
+        "b = load(\"blur.mp4\")",
+        &Default::default(),
+        &CancelToken::new(),
+    );
+    assert!(r.ok, "{}", r.text);
+    let r = e.inspect(
+        &InspectReq {
+            q: Some("asset".into()),
+            id: Some("b".into()),
+            analyze: true,
+            ..Default::default()
+        },
+        &CancelToken::new(),
+    );
+    assert!(r.ok && r.text.contains("shots (2):"), "{}", r.text);
+    let sharp: Vec<f32> = r
+        .text
+        .lines()
+        .filter_map(|l| l.split("sharpness ").nth(1))
+        .map(|v| v.trim().parse().unwrap())
+        .collect();
+    assert_eq!(sharp.len(), 2, "{}", r.text);
+    assert!(sharp[0] > 100.0 && sharp[1] < 30.0, "{sharp:?}");
+    // A clip from the blurred shot is flagged; one from the sharp shot is not.
+    let r = e.eval(
+        "timeline(b | trim(2.5s, 3.5s))",
+        &Default::default(),
+        &CancelToken::new(),
+    );
+    assert!(r.text.contains("WARN BLURRY_SHOT clip_1"), "{}", r.text);
+    let r = e.eval(
+        "timeline(b | trim(0.5s, 1.5s))",
+        &Default::default(),
+        &CancelToken::new(),
+    );
+    assert!(!r.text.contains("BLURRY_SHOT"), "{}", r.text);
+}

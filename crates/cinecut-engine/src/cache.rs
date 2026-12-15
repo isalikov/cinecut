@@ -274,6 +274,7 @@ mod tests {
                 rep: Time::ZERO,
                 motion: 1.0,
                 luma: 2.0,
+                sharpness: Some(120.0),
             }],
             black: vec![],
             frozen: vec![],

@@ -252,6 +252,27 @@ fn analysis_timeout(duration: Time) -> Limits {
     }
 }
 
+/// Measure the sharpness of every shot's representative frame (decoded fitted into 320x320
+/// for a source of display size `display`).
+pub fn measure_sharpness(
+    backend: &Backend,
+    path: &Path,
+    shots: &mut [cinecut_perception::video::Shot],
+    display: (u32, u32),
+    cancel: &CancelToken,
+) {
+    let (w, h) = fit_size(display.0, display.1, 320, 320);
+    let times: Vec<Time> = shots.iter().map(|s| s.rep).collect();
+    for (shot, img) in shots
+        .iter_mut()
+        .zip(extract_frames(backend, path, &times, w, h, cancel))
+    {
+        shot.sharpness = img
+            .ok()
+            .and_then(|i| cinecut_perception::video::sharpness(&i));
+    }
+}
+
 /// Decode every frame at 64x36 luma and run structural analysis. Frame times come from the
 /// decoder (`showinfo`), normalized so that `origin` (the container start) is source time 0.
 pub fn analyze_video(

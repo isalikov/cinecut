@@ -40,7 +40,7 @@ The protocol subset needed (stdio, initialize, tools/list, tools/call, cancellat
 
 ## D5. Perception computed in Rust from tiny decoded frames
 
-Decoding at 64x36 luma and computing statistics in Rust (instead of FFmpeg `scdet`/`blackdetect` log parsing) makes the algorithms deterministic, testable without FFmpeg, and backend-independent. Trade-off: no blur metric yet. Gradual transitions (P6.2) were first planned as monotonic histogram drift; on test patterns with few distinct levels the 16-bin histogram jumped by 0.3–0.8 per frame inside a smooth blend, so the detector follows a 16x9 thumbnail instead and requires the frames to lie on the straight path between the ends, which a blend does and a camera move does not.
+Decoding at 64x36 luma and computing statistics in Rust (instead of FFmpeg `scdet`/`blackdetect` log parsing) makes the algorithms deterministic, testable without FFmpeg, and backend-independent. Sharpness (P6.3) is the Laplacian variance of a 320 px representative frame per shot, a cheap and common focus measure; the threshold was set from measurements on blurred test images and only warns. Gradual transitions (P6.2) were first planned as monotonic histogram drift; on test patterns with few distinct levels the 16-bin histogram jumped by 0.3–0.8 per frame inside a smooth blend, so the detector follows a 16x9 thumbnail instead and requires the frames to lie on the straight path between the ends, which a blend does and a camera move does not.
 
 ## D6. Labels drawn by Cinecut, not FFmpeg
 

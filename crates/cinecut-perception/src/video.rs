@@ -17,7 +17,7 @@
 use cinecut_core::time::Time;
 use serde::{Deserialize, Serialize};
 
-pub const ANALYSIS_VERSION: u32 = 2;
+pub const ANALYSIS_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FrameStat {
@@ -76,6 +76,51 @@ pub struct Shot {
     pub motion: f32,
     /// Mean luma inside the shot (0..255).
     pub luma: f32,
+    /// Variance of the Laplacian of the representative frame at 320 px (higher is sharper);
+    /// `None` for flat frames or when not measured.
+    #[serde(default)]
+    pub sharpness: Option<f32>,
+}
+
+/// Shots measuring a sharpness below this are reported as blurry (`BLURRY_SHOT`). Measured
+/// at 320 px on 1080p test images: 235-1618 sharp, 59-156 after a Gaussian blur of sigma 4,
+/// 15-33 after sigma 8.
+pub const BLURRY_LIMIT: f32 = 30.0;
+
+/// Variance of the 4-neighbour Laplacian of an RGB image's luma, or `None` when the image
+/// is nearly flat (luma standard deviation below 10), where sharpness means nothing.
+pub fn sharpness(img: &crate::Image) -> Option<f32> {
+    let (w, h) = (img.w as usize, img.h as usize);
+    if w < 3 || h < 3 {
+        return None;
+    }
+    let luma: Vec<f32> = (0..w * h)
+        .map(|i| {
+            let [r, g, b] = img.get((i % w) as u32, (i / w) as u32);
+            0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32
+        })
+        .collect();
+    let n = luma.len() as f32;
+    let mean = luma.iter().sum::<f32>() / n;
+    let std = (luma.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / n).sqrt();
+    if std < 10.0 {
+        return None;
+    }
+    let mut lap = Vec::with_capacity((w - 2) * (h - 2));
+    for y in 1..h - 1 {
+        for x in 1..w - 1 {
+            let c = luma[y * w + x];
+            lap.push(
+                luma[y * w + x - 1]
+                    + luma[y * w + x + 1]
+                    + luma[(y - 1) * w + x]
+                    + luma[(y + 1) * w + x]
+                    - 4.0 * c,
+            );
+        }
+    }
+    let m = lap.iter().sum::<f32>() / lap.len() as f32;
+    Some(lap.iter().map(|v| (v - m) * (v - m)).sum::<f32>() / lap.len() as f32)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -461,6 +506,7 @@ pub fn analyze(stats: &[FrameStat], duration: Time, params: &VideoParams) -> Vid
             rep,
             motion,
             luma,
+            sharpness: None,
         });
     }
     let is_black = |s: &FrameStat| s.luma <= params.black_luma && s.std <= params.black_std;
@@ -545,6 +591,22 @@ mod tests {
             .zip(b)
             .map(|(x, y)| (*x as f32 * (1.0 - t) + *y as f32 * t).round() as u8)
             .collect()
+    }
+
+    #[test]
+    fn sharpness_ranks_detail_and_skips_flat_frames() {
+        let mut sharp = crate::Image::new(64, 64, [0, 0, 0]);
+        for y in 0..64 {
+            for x in 0..64 {
+                if (x / 2 + y / 2) % 2 == 0 {
+                    sharp.set(x, y, [255, 255, 255]);
+                }
+            }
+        }
+        let soft = sharp.resize(8, 8).resize(64, 64);
+        let (s, b) = (sharpness(&sharp).unwrap(), sharpness(&soft).unwrap_or(0.0));
+        assert!(s > 1000.0 && b < s / 10.0, "{s} vs {b}");
+        assert_eq!(sharpness(&crate::Image::new(64, 64, [90, 90, 90])), None);
     }
 
     #[test]
