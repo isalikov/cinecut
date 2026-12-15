@@ -18,14 +18,15 @@ acceptance criteria is **[docs/PLAN.md](PLAN.md)** — start there.
 - P1.3: `project(loudness=-14)` — one gain from the measured mix of the whole timeline (cached), `alimiter` at −1 dBFS, applied to every render; exports are measured and reported (FFmpeg `ebur128` agrees within ±0.5 LU); one corrective pass when the encode misses without limiting; `LOUDNESS_OFF_TARGET` when the limiter caps the mix. MCP schema 1,115 o200k tokens.
 - P2.1: optional transcription — `Transcriber` trait, whisper.cpp CLI backend (`CINECUT_WHISPER_MODEL`), measured silence ≥ 1 s removed before transcription (whisper otherwise anchored the first word at 0 after silence), cache per source + model, `doctor` line, `inspect q=transcript id= from= to=`. Real test with whisper.cpp 1.9.6 / `ggml-tiny.en` passes locally (gated); CI uses a stub `whisper-cli`. MCP schema 1,153 o200k tokens.
 - P2.2: `phrase("text", n=, pad=)` clips from spoken words, `inspect q=search` (transcripts with V1 places + annotations), transcript lines in `watch mode=audio` (source and timeline time), lint `CUT_IN_SPEECH`; all read cached transcripts only. MCP schema 1,198 o200k tokens.
-- P3.1: text rasterizer in `cinecut-perception::text` — bundled Inter 4.1 Bold (OFL, `assets/fonts/`), `ab_glyph` + GPOS pair kerning via `ttf-parser`, outline, box, alignment, wrapping, missing-glyph report, RGBA PNG (`encode::png_rgba`). Release binary re-measured: 2.00 MB (the rasterizer is not linked until titles use it). 128 tests green locally (FFmpeg 9.0.2) and in `scripts/ci_linux.sh` (Ubuntu 24.04, FFmpeg 6.1).
+- P3.1: text rasterizer in `cinecut-perception::text` — bundled Inter 4.1 Bold (OFL, `assets/fonts/`), `ab_glyph` + GPOS pair kerning via `ttf-parser`, outline, box, alignment, wrapping, missing-glyph report, RGBA PNG (`encode::png_rgba`). Release binary re-measured: 2.00 MB (the rasterizer is not linked until titles use it).
+- P3.2: titles on track T1 — `title(...)`/`remove_title()`, rendered per render size with the bundled font and overlaid after the join with frame-exact alpha fades (ranges continue them); lint `TEXT_OUTSIDE_SAFE_AREA`, `TEXT_TOO_SMALL`, `TEXT_MISSING_GLYPHS`. MCP schema 1,243 o200k tokens; release binary 2.63 MB. 134 tests green locally (FFmpeg 9.0.2) and in `scripts/ci_linux.sh` (Ubuntu 24.04, FFmpeg 6.1).
 
 ## Next
-- Continue with docs/PLAN.md from P3.2 (titles on an overlay track, `TEXT_OUTSIDE_SAFE_AREA`, `TEXT_TOO_SMALL`), then P3.3 subtitles.
+- Continue with docs/PLAN.md from P3.3 (subtitles: `subtitles("file.srt")` / from a transcript, burn-in via the title overlay path, `.srt`/`.vtt` export, `SUBTITLE_OVERFLOW`). `SPEC` is at 1,666 of 1,700 bytes — consolidate it first.
 - For the real whisper test: `brew install whisper-cpp`, download `ggml-tiny.en.bin`, set `CINECUT_WHISPER_MODEL`.
 
 ## Known limitations
-- Single video track with linked audio plus one music track (A2: no overlapping beds, no ducking; the summed mix is limited only when a loudness target is set); dissolves only (no other transitions); no speed, overlays, text.
+- Single video track with linked audio plus one music track (A2: no overlapping beds, no ducking; the summed mix is limited only when a loudness target is set); dissolves only (no other transitions); titles but no subtitles yet; no speed or video overlays.
 - No color management (pixel values pass through; HDR sources are not tone-mapped).
 - Anamorphic (non-square pixel) sources are scaled by storage size, not display aspect.
 - Undo history and checkpoints are per session (the project file and revision number persist).

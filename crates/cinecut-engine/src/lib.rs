@@ -339,8 +339,9 @@ impl Engine {
         let dissolves = count(|k| matches!(k, PlacedKind::Transition { .. }));
         let total = layout.last().map(|x| x.end()).unwrap_or(0);
         let music = p.audio_layout().len();
+        let titles = p.title_layout().len();
         let mut t = format!(
-            "OK rev={} dur={} ({total}f @{fps}fps {}x{}) V1: {clips} clip{}{}{}{}",
+            "OK rev={} dur={} ({total}f @{fps}fps {}x{}) V1: {clips} clip{}{}{}{}{}",
             self.rev(),
             fps.frames_to_time(total).clock_short(),
             p.settings.width,
@@ -363,6 +364,11 @@ impl Engine {
                 format!("; A2: {music} item{}", if music == 1 { "" } else { "s" })
             } else {
                 String::new()
+            },
+            if titles > 0 {
+                format!("; T1: {titles} title{}", if titles == 1 { "" } else { "s" })
+            } else {
+                String::new()
             }
         );
         let d = cinecut_core::diff::diff(before, p);
@@ -376,9 +382,10 @@ impl Engine {
                 t.push_str(&format!("\n  {}", asset_line(a)));
             }
         }
-        if d.iter()
-            .any(|x| x == "~timeline" || p.clips.contains_key(x.trim_start_matches(['+', '~'])))
-        {
+        if d.iter().any(|x| {
+            let id = x.trim_start_matches(['+', '~']);
+            x == "~timeline" || p.clips.contains_key(id) || p.titles.contains_key(id)
+        }) {
             let line: Vec<String> = layout
                 .iter()
                 .take(12)
@@ -407,6 +414,9 @@ impl Engine {
             }
             if let Some(a2) = audio_line(p) {
                 t.push_str(&format!("\n{a2}"));
+            }
+            if let Some(t1) = title_line(p) {
+                t.push_str(&format!("\n{t1}"));
             }
         }
         for n in notes {
@@ -963,6 +973,22 @@ impl Engine {
                         ));
                     }
                 }
+                let titles = p.title_layout();
+                if !titles.is_empty() {
+                    t.push_str(&format!("\nT1: {}", titles.len()));
+                    for (i, x) in titles.iter().enumerate() {
+                        let tt = &p.titles[&x.title];
+                        t.push_str(&format!(
+                            "\n{}. {} T {}-{} \"{}\" [{}]",
+                            i + 1,
+                            x.title,
+                            fps.frames_to_time(x.start).clock_short(),
+                            fps.frames_to_time(x.start + x.frames).clock_short(),
+                            tt.text.replace('\n', " / "),
+                            title_flags(tt).join(", ")
+                        ));
+                    }
+                }
                 if !unused.is_empty() {
                     t.push_str(&format!("\noff-timeline clips: {}", unused.join(", ")));
                 }
@@ -1362,6 +1388,65 @@ fn audio_flags(c: &cinecut_core::Clip) -> Vec<String> {
         f.push(format!("fade_out {}", c.fade_out.short()));
     }
     f
+}
+
+/// Position, size, box and fades of a title, e.g. `["bottom", "7.0%", "box", "fade 0.3s"]`.
+fn title_flags(t: &cinecut_core::project::Title) -> Vec<String> {
+    use cinecut_core::project::TitlePos;
+    let mut f = vec![
+        match t.pos {
+            TitlePos::Center => "center".to_string(),
+            TitlePos::Top => "top".into(),
+            TitlePos::Bottom => "bottom".into(),
+            TitlePos::At { x, y } => format!("({x}, {y})"),
+        },
+        format!("{:.1}%", t.size * 100.0),
+    ];
+    if t.bg.is_some() {
+        f.push("box".into());
+    }
+    if t.fade_in.0 > 0 || t.fade_out.0 > 0 {
+        f.push(if t.fade_in == t.fade_out {
+            format!("fade {}", t.fade_in.short())
+        } else {
+            format!("fade {}/{}", t.fade_in.short(), t.fade_out.short())
+        });
+    }
+    f
+}
+
+/// One-line view of the title track: `T1: t1[00:02.000+3s "Hello"]`.
+fn title_line(p: &Project) -> Option<String> {
+    let fps = p.settings.fps;
+    let titles = p.title_layout();
+    if titles.is_empty() {
+        return None;
+    }
+    let items: Vec<String> = titles
+        .iter()
+        .take(12)
+        .map(|x| {
+            let text = p.titles[&x.title].text.replace('\n', " / ");
+            let short: String = text.chars().take(24).collect();
+            format!(
+                "{}[{}+{} \"{}{}\"]",
+                x.title,
+                fps.frames_to_time(x.start).clock_short(),
+                fps.frames_to_time(x.frames).short(),
+                short,
+                if text.chars().count() > 24 { "…" } else { "" }
+            )
+        })
+        .collect();
+    Some(format!(
+        "T1: {}{}",
+        items.join(" "),
+        if titles.len() > 12 {
+            format!(" …(+{})", titles.len() - 12)
+        } else {
+            String::new()
+        }
+    ))
 }
 
 /// One-line view of the audio track: `A2: bed[00:00.500+13s -18.0dB, fade_out 2s]`.

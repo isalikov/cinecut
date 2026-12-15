@@ -12,6 +12,7 @@ pub mod error;
 pub mod probe;
 pub mod process;
 pub mod render;
+mod tmp;
 pub mod transcribe;
 
 pub use backend::{Backend, Capabilities, MIN_FFMPEG, VersionCheck};

@@ -66,6 +66,44 @@ impl Default for TextStyle {
     }
 }
 
+/// The text style, size and top-left position of a title in a frame of `w`x`h` pixels: font
+/// height = `size`·h, wrapped to the 90 % title-safe width, centred; a box (padding 25 % of
+/// the font height) when `bg` is set, otherwise a dark outline (6 %).
+pub fn title_layout(
+    text: &str,
+    pos: cinecut_core::project::TitlePos,
+    size: f64,
+    color: [u8; 4],
+    bg: Option<[u8; 4]>,
+    (w, h): (u32, u32),
+) -> (TextStyle, i64, i64, u32, u32) {
+    use cinecut_core::project::TitlePos;
+    let px = (size * h as f64).max(1.0) as f32;
+    let style = TextStyle {
+        size: px,
+        color,
+        outline: bg
+            .is_none()
+            .then_some(((px * 0.06).max(1.0), [0, 0, 0, 200])),
+        background: bg.map(|b| (b, px * 0.25)),
+        align: Align::Center,
+        max_width: Some((w as f64 * 0.9) as u32),
+    };
+    let (bw, bh) = measure(text, &style);
+    let (fw, fh) = (w as f64, h as f64);
+    let center_x = ((fw - bw as f64) / 2.0).round() as i64;
+    let (x, y) = match pos {
+        TitlePos::Center => (center_x, ((fh - bh as f64) / 2.0).round() as i64),
+        TitlePos::Top => (center_x, (fh * 0.08).round() as i64),
+        TitlePos::Bottom => (center_x, (fh * 0.92 - bh as f64).round() as i64),
+        TitlePos::At { x, y } => (
+            (x * fw - bw as f64 / 2.0).round() as i64,
+            (y * fh - bh as f64 / 2.0).round() as i64,
+        ),
+    };
+    (style, x, y, bw, bh)
+}
+
 fn font() -> Result<FontRef<'static>, String> {
     FontRef::try_from_slice(FONT_DATA).map_err(|e| format!("bundled font: {e}"))
 }
@@ -342,6 +380,48 @@ mod tests {
 
     fn alpha_rows(img: &RgbaImage, x: u32) -> usize {
         (0..img.h).filter(|&y| img.get(x, y)[3] >= 250).count()
+    }
+
+    #[test]
+    fn title_geometry() {
+        use cinecut_core::project::TitlePos;
+        let frame = (1920, 1080);
+        let white = [255, 255, 255, 255];
+        let (style, x, y, w, h) = title_layout("Hello", TitlePos::Bottom, 0.1, white, None, frame);
+        assert_eq!(style.size, 108.0, "10% of 1080");
+        assert!(style.outline.is_some() && style.background.is_none());
+        assert_eq!(
+            x,
+            ((1920 - w as i64) as f64 / 2.0).round() as i64,
+            "centred"
+        );
+        assert_eq!(
+            y + h as i64,
+            (1080.0f64 * 0.92).round() as i64,
+            "bottom edge at 92%"
+        );
+        let (_, _, y, _, _) = title_layout("Hello", TitlePos::Top, 0.1, white, None, frame);
+        assert_eq!(y, (1080.0f64 * 0.08).round() as i64);
+        let (_, x, y, w, h) = title_layout(
+            "Hello",
+            TitlePos::At { x: 0.25, y: 0.75 },
+            0.05,
+            white,
+            Some([0, 0, 0, 255]),
+            frame,
+        );
+        assert!(
+            (x + w as i64 / 2 - 480).abs() <= 1,
+            "box centre at 25% of the width"
+        );
+        assert!(
+            (y + h as i64 / 2 - 810).abs() <= 1,
+            "box centre at 75% of the height"
+        );
+        // Long text wraps inside the 90% title-safe width.
+        let long = "word ".repeat(60);
+        let (_, x, _, w, _) = title_layout(&long, TitlePos::Center, 0.05, white, None, frame);
+        assert!(w <= 1728 && x >= 96, "{x} {w}");
     }
 
     #[test]

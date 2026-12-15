@@ -64,10 +64,11 @@ c = a | phrase("lazy dog", n=2, pad=0.1s)   the spoken words (needs inspect q=tr
 | mute | volume(-6db) | fade_in(0.5s) | fade_out(1s) | fade(0.3s)
 timeline(c1, gap(1s), c2, dissolve(0.5s), c3)   set V1 in order (an asset = whole file); append(c3) insert(c, after=c1|before=c1|at=N) remove(c|N)
 bed = music(song, at=2s, volume=-18db, fade_in=1s, fade_out=2s)   music on A2 (positioned, not magnetic); remove_music(bed)
+t = title("Hi", at=2s, dur=3s, pos="bottom", size=0.07, fade=0.3s)   text on T1; remove_title(t)
 annotate(a, from, to, "text", tags=["b-roll"], confidence=0.8, evidence=[12.4s])   annotate(c, "text")
 project("Name", fps=30, size=(1920,1080), loudness=-14)   lint_policy(min_clip=0.3s, ignore=["GAP"])   del("name")
 dur(x) dur() shots(a); t0 = 12.4s (named values persist); + - * / on times
-Re-assigning a name updates that clip in place (stable id). V1 is magnetic: clips butt together, gap() inserts black+silence, dissolve(d) overlaps its neighbours by d. Other fps/sizes are resampled and letterboxed. Topics: time, lint, watch, annotations, audio, transitions, speech."#;
+Re-assigning a name updates that clip in place (stable id). V1 is magnetic: clips butt together, gap() inserts black+silence, dissolve(d) overlaps its neighbours by d. Other fps/sizes are resampled and letterboxed. Topics: time, lint, watch, annotations, audio, transitions, speech, titles."#;
 
 /// Progressive documentation topics.
 pub fn topic(name: &str) -> Option<&'static str> {
@@ -79,6 +80,7 @@ pub fn topic(name: &str) -> Option<&'static str> {
         "audio" | "music" => TOPIC_AUDIO,
         "transitions" | "transition" | "dissolve" => TOPIC_TRANSITIONS,
         "speech" | "transcript" | "phrase" => TOPIC_SPEECH,
+        "titles" | "title" | "text" => TOPIC_TITLES,
         _ => return None,
     })
 }
@@ -91,6 +93,7 @@ pub const TOPICS: &[&str] = &[
     "audio",
     "transitions",
     "speech",
+    "titles",
 ];
 
 const TOPIC_TIME: &str = r#"Time semantics
@@ -102,9 +105,9 @@ const TOPIC_TIME: &str = r#"Time semantics
 - Audio sample counts derive from cumulative frame positions, so A/V stay in sync within one sample at any length."#;
 
 const TOPIC_LINT: &str = r#"Lint codes (ERROR blocks strict eval; WARN/INFO never block and can be ignored via lint_policy)
-ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN NO_VIDEO NO_AUDIO_STREAM AUDIO_OVERLAP BAD_PLACEMENT BAD_ITEM BAD_TRACK BAD_TRANSITION TRANSITION_TOO_LONG BAD_LOUDNESS BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS
-WARN: SHORT_CLIP (below min_clip) BLACK_FRAMES FROZEN_FRAMES AUDIO_CLIPPING LOUD_AUDIO QUIET_AUDIO LOUDNESS_OFF_TARGET CUT_IN_SPEECH
-INFO: NO_AUDIO RATE_CONVERSION VFR_SOURCE LETTERBOX GAP EMPTY_TIMELINE AUDIO_PAST_END
+ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN NO_VIDEO NO_AUDIO_STREAM AUDIO_OVERLAP BAD_PLACEMENT BAD_ITEM BAD_TRACK BAD_TRANSITION TRANSITION_TOO_LONG BAD_TITLE UNKNOWN_TITLE BAD_LOUDNESS BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS
+WARN: SHORT_CLIP (below min_clip) BLACK_FRAMES FROZEN_FRAMES AUDIO_CLIPPING LOUD_AUDIO QUIET_AUDIO LOUDNESS_OFF_TARGET CUT_IN_SPEECH TEXT_OUTSIDE_SAFE_AREA TEXT_TOO_SMALL TEXT_MISSING_GLYPHS
+INFO: NO_AUDIO RATE_CONVERSION VFR_SOURCE LETTERBOX GAP EMPTY_TIMELINE AUDIO_PAST_END TITLE_PAST_END
 Analysis-based checks (BLACK_FRAMES, FROZEN_FRAMES, AUDIO_CLIPPING, LOUD_AUDIO, QUIET_AUDIO) run only for assets that have been analyzed (watch mode="shots" or `cinecut scan`); CUT_IN_SPEECH only for transcribed ones (inspect q=transcript).
 Each finding names the object and its timeline range; fix it with trim/remove/volume or suppress it with lint_policy(ignore=[...])."#;
 
@@ -151,6 +154,18 @@ c | phrase("dog")                             searches within a clip's range and
 - watch mode="audio" adds transcript lines for the range (asset/clip: source time; timeline: words of the unmuted V1 clips at their timeline times).
 - CUT_IN_SPEECH (WARN): a clip starts or ends inside a spoken word (by at least 50 ms); move the cut to a pause.
 - Word times are the model's estimates (about 0.1 s with ggml-tiny.en on clean speech); long silences are skipped before transcription so they do not shift the times."#;
+
+const TOPIC_TITLES: &str = r##"Titles: text drawn over the picture on track T1 (rendered by Cinecut with the bundled Inter Bold font, not drawtext)
+t = title("Hello, world", at=2s, dur=3s, pos="bottom", size=0.07, color="white", bg="#000000aa", fade=0.3s)
+- at/dur: timeline time, rounded to frames. Positioned, not magnetic: V1 edits never move titles. Later titles draw on top.
+- pos: "center" (default) | "top" (top edge at 8%) | "bottom" (bottom edge at 92%) | (x, y): box centre at fractions of the frame.
+- size: font height as a fraction of the frame height (default 0.07); previews and exports match. Text wraps to 90% of the width; "
+" breaks lines.
+- color/bg: "#rrggbb", "#rrggbbaa" or white/black/yellow/red/green/blue/gray. Without bg the text gets a dark outline.
+- fade= (both), fade_in=, fade_out=: alpha fades, frame-exact; a range render that starts inside a fade continues it.
+- Re-running `t = title(...)` updates it in place; remove_title(t) takes it off T1 (the title stays; del("t") deletes); remove_title() clears T1.
+- Lint: TEXT_OUTSIDE_SAFE_AREA (box leaves the central 90%), TEXT_TOO_SMALL (< 3.5% of the height), TEXT_MISSING_GLYPHS (the font lacks a character, e.g. emoji), TITLE_PAST_END (info).
+- Check placement with watch target="timeline" mode="frames" times=[...] (the preview includes titles)."##;
 
 #[cfg(test)]
 mod tests;

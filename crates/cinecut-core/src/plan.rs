@@ -13,7 +13,7 @@
 //! dissolve (`pre_roll`/`post_roll` extra frames) and the backend trims the joined result, so
 //! the blend keeps its exact progress.
 
-use crate::project::{PlacedKind, Project};
+use crate::project::{PlacedKind, Project, TitlePos};
 use crate::time::{Rate, Time};
 use crate::validate::{self, Diagnostic};
 
@@ -38,6 +38,8 @@ pub struct RenderPlan {
     pub segments: Vec<Segment>,
     /// Audio mixed over the segments' audio, in track order then position.
     pub audio_layers: Vec<AudioLayer>,
+    /// Titles drawn over the picture after the segments are joined, in drawing order.
+    pub titles: Vec<PlannedTitle>,
     /// Gain and peak limit applied to the final mix. `plan()` leaves it unset; the engine sets
     /// it from a measurement of the mix when the project has a loudness target.
     pub master: Option<Master>,
@@ -74,6 +76,26 @@ pub enum SegmentSource {
     },
     /// Black video and silence.
     Gap,
+}
+
+/// A title clipped to the plan range. Fades are defined on its full length; `head` frames at
+/// its start are skipped when the range begins inside it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlannedTitle {
+    pub id: String,
+    pub text: String,
+    pub pos: TitlePos,
+    pub size: f64,
+    pub color: [u8; 4],
+    pub bg: Option<[u8; 4]>,
+    pub total_frames: i64,
+    pub head: i64,
+    /// Frames shown.
+    pub frames: i64,
+    /// Output frame of the first shown frame.
+    pub offset: i64,
+    pub fade_in_frames: i64,
+    pub fade_out_frames: i64,
 }
 
 /// Master stage of the mix: one gain, then a sample-peak limiter.
@@ -253,6 +275,28 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             gain_db: c.gain_db,
         });
     }
+    let mut titles = Vec::new();
+    for x in project.title_layout() {
+        let t = &project.titles[&x.title];
+        let (lo, hi) = (x.start.max(from), (x.start + x.frames).min(to));
+        if hi <= lo {
+            continue;
+        }
+        titles.push(PlannedTitle {
+            id: t.id.clone(),
+            text: t.text.clone(),
+            pos: t.pos,
+            size: t.size,
+            color: t.color,
+            bg: t.bg,
+            total_frames: x.frames,
+            head: lo - x.start,
+            frames: hi - lo,
+            offset: lo - from,
+            fade_in_frames: fps.time_to_frames_round(t.fade_in).clamp(0, x.frames),
+            fade_out_frames: fps.time_to_frames_round(t.fade_out).clamp(0, x.frames),
+        });
+    }
     Ok(RenderPlan {
         width: s.width,
         height: s.height,
@@ -266,6 +310,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
         pre_roll_samples: pos(from),
         segments,
         audio_layers,
+        titles,
         master: None,
         content_id: project.content_id(),
     })
@@ -484,6 +529,42 @@ mod tests {
         let r = plan(&p, Some((60, 90))).unwrap();
         assert_eq!(r.segments.len(), 1);
         assert_eq!((r.segments[0].dissolve_in, r.pre_roll), (0, 0));
+    }
+
+    #[test]
+    fn titles_are_clipped_to_the_range_with_full_length_fades() {
+        use crate::project::{Title, TitlePos};
+        let mut p = project();
+        p.titles.insert(
+            "t".into(),
+            Title {
+                id: "t".into(),
+                text: "Hi".into(),
+                dur: Time::from_secs(1),
+                pos: TitlePos::Bottom,
+                size: 0.07,
+                color: [255, 255, 255, 255],
+                bg: None,
+                fade_in: Time::from_millis(200),
+                fade_out: Time::from_millis(200),
+            },
+        );
+        p.text_track_mut().items.push(Item::Title {
+            title: "t".into(),
+            at: Time::from_millis(500),
+        });
+        // 29.97 fps: starts at frame round(14.985) = 15, 30 frames, fades of 6 frames.
+        let full = plan(&p, None).unwrap();
+        let t = &full.titles[0];
+        assert_eq!(
+            (t.offset, t.head, t.frames, t.total_frames),
+            (15, 0, 30, 30)
+        );
+        assert_eq!((t.fade_in_frames, t.fade_out_frames), (6, 6));
+        let r = plan(&p, Some((20, 100))).unwrap();
+        let t = &r.titles[0];
+        assert_eq!((t.offset, t.head, t.frames, t.total_frames), (0, 5, 25, 30));
+        assert!(plan(&p, Some((50, 100))).unwrap().titles.is_empty());
     }
 
     #[test]

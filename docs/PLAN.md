@@ -29,7 +29,7 @@ when an item lands.
   (`FUNCTIONS`/`PIPE_OPS`, `Ev::call`/`Ev::pipe`), the GBNF if syntax changes
   (`grammar/cine_pipe.gbnf`), `docs/LANGUAGE.md`, and either `SPEC` or a topic in
   `cinecut-lang/src/lib.rs`. Keep `SPEC` under ~1.7 KB (test `spec_is_compact`); put detail in topics.
-- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1, 1,115 after P1 (P1.1–P1.3), 1,153 after P2.1 and is 1,198 after P2.2
+- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1, 1,115 after P1, 1,198 after P2 and is 1,243 after P3.2. `SPEC` is at 1,666 of its 1,700 bytes: consolidate it before adding P3.3's line
   (measure with `benchmarks/schema_tokens.py`); do not grow it by more than ~150 tokens per
   milestone. Prefer new `watch` modes / `inspect` queries / language functions over new tools.
 - **Verification is mandatory**: renders are probed against the plan (`media/render.rs::verify`).
@@ -186,7 +186,14 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
   pure-Rust glyph rasterizer (`ab_glyph` or `fontdue`) with one bundled OFL font (e.g. Inter or
   Noto Sans, license file in `assets/fonts/`); render text to RGBA PNG (needs an RGBA path in
   `perception/encode.rs`). Record the decision in `docs/DECISIONS.md`.
-- [ ] **P3.2 Titles.** `title("text", at=, dur=, pos=center|top|bottom|(x,y), size=, color=, bg=)`
+- [x] **P3.2 Titles.** Done: `Project.titles` + track `T1` (`TrackKind::Text`, `Item::Title`),
+  `title(text, at=, dur=, pos=, size=, color=, bg=, fade=, fade_in=, fade_out=)`, `remove_title()`,
+  validation (`BAD_TITLE`, `UNKNOWN_TITLE`, `TITLE_PAST_END`), plan `titles` (head/offset,
+  fades on full length), `media::render::title_images` (RGBA PNG at the render size via
+  `perception::text::title_layout`) + looped `-loop 1` inputs and an `overlay` chain after the
+  join (frame-exact, identical on FFmpeg 6.1 and 9.0), lint `TEXT_OUTSIDE_SAFE_AREA`,
+  `TEXT_TOO_SMALL` (< 3.5 %), plus `TEXT_MISSING_GLYPHS`. Tests: `tests/titles.rs` (golden pixels
+  per frame, fade alpha, range inside the fade, lint, persistence). Decision D17. Original: `title("text", at=, dur=, pos=center|top|bottom|(x,y), size=, color=, bg=)`
   on an overlay track; render as PNG inputs + `overlay=enable='between(t,a,b)'` (with fades).
   Lint `TEXT_OUTSIDE_SAFE_AREA` (WARN, 90 % title-safe), `TEXT_TOO_SMALL`.
 - [ ] **P3.3 Subtitles.** `subtitles("file.srt")` / from transcript (`subtitles(from=asset)`),

@@ -8,7 +8,7 @@
 
 The agent is the director and editor. Cinecut provides perception, memory, editing primitives, diagnostics and rendering. It does not generate video and does not invent semantic labels.
 
-> Status: **v0.1 (Milestone 1 complete, parts of Milestones 2 and 3).** One video track with linked audio plus a music track (A2), trims, gaps, dissolves, fades, volume, loudness targets, optional word-level transcripts (whisper.cpp) with phrase search and `phrase()` selection, annotations, shot/black/freeze/silence/loudness analysis, contact sheets, timeline previews, MCP + CLI. See [ROADMAP.md](ROADMAP.md) and [docs/STATUS.md](docs/STATUS.md).
+> Status: **v0.1 (Milestone 1 complete, parts of Milestones 2 and 3).** One video track with linked audio plus a music track (A2) and text titles (T1), trims, gaps, dissolves, fades, volume, loudness targets, optional word-level transcripts (whisper.cpp) with phrase search and `phrase()` selection, annotations, shot/black/freeze/silence/loudness analysis, contact sheets, timeline previews, MCP + CLI. See [ROADMAP.md](ROADMAP.md) and [docs/STATUS.md](docs/STATUS.md).
 
 ## The loop
 
@@ -25,7 +25,7 @@ A recorded agent session that edits four raw clips into a 13-second sequence thr
 Requirements: Rust 1.87+, **FFmpeg 6.0 or newer** with FFprobe on `PATH` (or `CINECUT_FFMPEG` / `CINECUT_FFPROBE`). Cinecut calls FFmpeg as a subprocess; it does not link or bundle it. CI tests FFmpeg 6.1 (Ubuntu 24.04) and the current Homebrew release (macOS); older versions are not tested, and `cinecut doctor` warns when it detects one (a development build whose version is not a release number cannot be checked and gets a note instead).
 
 ```bash
-cargo build --release          # -> target/release/cinecut (~2.0 MB)
+cargo build --release          # -> target/release/cinecut (~2.6 MB)
 target/release/cinecut doctor  # checks FFmpeg version, encoders, filters, transcription, cache
 ```
 
@@ -61,7 +61,7 @@ Exit codes: 0 ok, 1 error, 2 usage, 3 invalid edit or lint errors, 4 FFmpeg miss
 { "mcpServers": { "cinecut": { "command": "/path/to/cinecut", "args": ["mcp", "--root", "/path/to/project", "--project", "/path/to/project/edit.cinecut"] } } }
 ```
 
-Five tools, 1,198 `o200k` tokens of schema in total (measured with `benchmarks/schema_tokens.py`; the `eval` description includes the whole language reference, 533 tokens):
+Five tools, 1,243 `o200k` tokens of schema in total (measured with `benchmarks/schema_tokens.py`; the `eval` description includes the whole language reference, 578 tokens):
 
 | tool | purpose |
 |---|---|
@@ -90,13 +90,14 @@ Why this shape and what was learned from Sculta: [docs/ARCHITECTURE.md](docs/ARC
 ## What is verified
 
 - Frame accuracy: integration tests render real timelines and read back the source frame number encoded in each output frame (golden frames), the source identity, and the per-segment audio frequency.
+- Titles: an integration test reads the pixel inside a title's box frame by frame — absent the frame before, alpha 0 on the first fade frame, 0.5 half way, fully drawn to its last frame, absent after — at the position the shared layout computes, and a range render that starts inside the fade continues it.
 - Loudness targets: an export with `project(loudness=-14)` measures −14.0 LUFS with FFmpeg's own `ebur128` (independent of Cinecut's analyzer); peaks are held at −1 dBFS, range renders get the whole timeline's gain, and a target the limiter cannot reach is reported by lint.
 - Dissolves: integration tests read the frame code before, inside and after a dissolve (the midpoint is a red/blue blend, the frame count is the sum minus the overlap), measure the audio crossfade (both tones −6 dB at its midpoint), and render ranges that start or end inside a dissolve.
 - Music on A2: integration tests measure each tone of the rendered mix separately (Goertzel): the bed starts at its sample position at the requested level, V1 keeps its level, linear fades read −6 dB at their midpoint, and a range render that starts inside a fade continues it.
 - Every render is probed after encoding (frame count, duration, size, rate, audio stream); a render that does not match the plan is deleted and reported, never moved into place.
 - Integrated loudness matches FFmpeg's `ebur128` filter on the demo output (−14.9 LUFS both).
 - Transcripts: a stub `whisper-cli` in CI checks what whisper.cpp receives (16 kHz mono, long silences removed) and that word times map back to source time; with a real model (`CINECUT_WHISPER_MODEL`) a test finds the words of synthetic speech and the first word where the speech starts, after 2 s of silence, and `phrase("lazy dog")` selects exactly those words. A mock backend tests `phrase()`, `CUT_IN_SPEECH`, transcript lines in `watch` (including timeline times on a rendered preview) and search.
-- 128 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
+- 134 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
 
 ## Benchmarks (measured)
 
@@ -104,14 +105,14 @@ Apple M3 Pro, macOS 27.0, FFmpeg 9.0.2, release build, synthetic demo media (`sc
 
 | measurement | result |
 |---|---:|
-| binary size (`target/release/cinecut`, stripped, thin LTO; re-measured after P2.2) | 2.00 MB |
+| binary size (`target/release/cinecut`, stripped, thin LTO, incl. the 420 KB font; re-measured after P3.2) | 2.63 MB |
 | probe 4 files (cold cache) | 353 ms |
 | scan: decode + analyze 1,563 frames + audio (cold) | 1.21 s (1,287 frames/s) |
 | 12-frame contact sheet, cold / warm frame cache | 922 ms / 123 ms |
 | eval a 4-clip timeline (process start to saved project) | 146 ms |
 | preview render of a 13 s timeline at 640x360, verified | 0.79 s (16.4x realtime) |
 | final render, 13 s at 1280x720 libx264 crf 18, verified | 2.74 s (4.7x realtime) |
-| MCP tool schemas (`tools/list`, o200k) | 1,198 tokens |
+| MCP tool schemas (`tools/list`, o200k) | 1,243 tokens |
 
 No agent-efficiency comparison against raw FFmpeg has been run yet; the protocol for it is in [benchmarks/README.md](benchmarks/README.md).
 

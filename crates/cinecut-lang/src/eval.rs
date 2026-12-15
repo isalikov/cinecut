@@ -7,7 +7,8 @@
 use crate::ast::{Arg, BinOp, Call, Expr, ExprKind, Program, Span, StmtKind};
 use crate::error::{LangError, suggest};
 use cinecut_core::project::{
-    AUDIO_TRACK, Annotation, Asset, Clip, Item, Project, Scalar, TransitionKind,
+    AUDIO_TRACK, Annotation, Asset, Clip, Item, Project, Scalar, TEXT_TRACK, Title, TitlePos,
+    TransitionKind,
 };
 use cinecut_core::time::{Rate, Time, div_round};
 use cinecut_core::transcript::{Transcript, find_phrase};
@@ -47,6 +48,8 @@ pub const FUNCTIONS: &[&str] = &[
     "music",
     "remove_music",
     "dissolve",
+    "title",
+    "remove_title",
 ];
 pub const PIPE_OPS: &[&str] = &[
     "trim", "shot", "phrase", "mute", "volume", "fade_in", "fade_out", "fade",
@@ -78,6 +81,8 @@ enum Val {
     /// A dissolve of the given length, placed between two clips by timeline()/append()/insert().
     Dissolve(Time),
     Ann(String),
+    /// A title (by id) on the T1 track.
+    Title(String),
     Unit,
 }
 
@@ -94,6 +99,7 @@ impl Val {
             Val::Gap(_) => "gap",
             Val::Dissolve(_) => "dissolve",
             Val::Ann(_) => "annotation",
+            Val::Title(_) => "title",
             Val::Unit => "nothing",
         }
     }
@@ -239,6 +245,7 @@ impl Ev<'_> {
         self.p.clips.contains_key(name)
             || self.p.assets.contains_key(name)
             || self.p.annotations.contains_key(name)
+            || self.p.titles.contains_key(name)
             || self.p.values.contains_key(name)
     }
 
@@ -305,6 +312,14 @@ impl Ev<'_> {
                     ));
                 }
             }
+            Val::Title(id) => {
+                if id != name {
+                    return Err(LangError::new(
+                        span,
+                        format!("title '{id}' already has a name; refer to it as '{id}'"),
+                    ));
+                }
+            }
             Val::Time(t) => self.bind_scalar(name, Scalar::Time(t), span)?,
             Val::Num(n, _) => self.bind_scalar(name, Scalar::Number(n), span)?,
             Val::Str(s) => self.bind_scalar(name, Scalar::Text(s), span)?,
@@ -350,13 +365,13 @@ impl Ev<'_> {
     fn describe_result(&self, v: &Val, expr: &Expr) -> Option<String> {
         let label = match &expr.kind {
             // The observation already shows the A2 line.
-            ExprKind::Call(c) if c.name == "music" => return None,
+            ExprKind::Call(c) if c.name == "music" || c.name == "title" => return None,
             ExprKind::Call(c) => c.name.clone(),
             ExprKind::Ident(n) => n.clone(),
             _ => "value".into(),
         };
         match v {
-            Val::Unit | Val::Asset(_) | Val::Ann(_) => None,
+            Val::Unit | Val::Asset(_) | Val::Ann(_) | Val::Title(_) => None,
             Val::Time(t) => Some(format!("{label} = {t}")),
             Val::Num(n, _) => Some(format!("{label} = {n}")),
             Val::Str(s) => Some(format!("{label} = \"{s}\"")),
@@ -508,6 +523,9 @@ impl Ev<'_> {
         if self.p.annotations.contains_key(name) {
             return Ok(Val::Ann(name.to_string()));
         }
+        if self.p.titles.contains_key(name) {
+            return Ok(Val::Title(name.to_string()));
+        }
         if let Some(v) = self.p.values.get(name) {
             return Ok(match v {
                 Scalar::Time(t) => Val::Time(*t),
@@ -521,6 +539,7 @@ impl Ev<'_> {
             .keys()
             .chain(self.p.assets.keys())
             .chain(self.p.annotations.keys())
+            .chain(self.p.titles.keys())
             .chain(self.p.values.keys())
             .map(|s| s.as_str());
         let hint = suggest(name, names.chain(FUNCTIONS.iter().copied()));
@@ -786,6 +805,36 @@ impl Ev<'_> {
             }
             "annotate" => self.annotate(a, bind),
             "music" => self.music(a, bind),
+            "title" => self.title(a, bind),
+            "remove_title" => {
+                a.check(1, &["title"])?;
+                match a.get(0, "title") {
+                    None => self.p.text_track_mut().items.clear(),
+                    Some((v, sp)) => {
+                        let id = match &v {
+                            Val::Title(id) | Val::Str(id) => id.clone(),
+                            other => {
+                                return Err(LangError::new(
+                                    sp,
+                                    format!("remove_title() takes a title, got a {}", other.kind()),
+                                ));
+                            }
+                        };
+                        let track = &mut self.p.text_track_mut().items;
+                        let before = track.len();
+                        track.retain(|i| !matches!(i, Item::Title { title, .. } if *title == id));
+                        if track.len() == before {
+                            self.p.prune_empty_tracks();
+                            return Err(LangError::new(
+                                sp,
+                                format!("'{id}' is not on {TEXT_TRACK}"),
+                            ));
+                        }
+                    }
+                }
+                self.p.prune_empty_tracks();
+                Ok(Val::Unit)
+            }
             "remove_music" => {
                 a.check(1, &["clip"])?;
                 match a.get(0, "clip") {
@@ -1313,6 +1362,15 @@ impl Ev<'_> {
             self.p.remove_clip_uses(name);
             return Ok(());
         }
+        if self.p.titles.remove(name).is_some() {
+            for track in &mut self.p.timeline.tracks {
+                track
+                    .items
+                    .retain(|i| !matches!(i, Item::Title { title, .. } if title == name));
+            }
+            self.p.prune_empty_tracks();
+            return Ok(());
+        }
         if self.p.values.remove(name).is_some() || self.p.annotations.remove(name).is_some() {
             return Ok(());
         }
@@ -1338,6 +1396,137 @@ impl Ev<'_> {
             return Ok(());
         }
         Err(LangError::new(sp, format!("nothing named '{name}'")))
+    }
+
+    /// `title("text", at=0s, dur=3s, pos="center", size=0.07, color="white", bg=, fade=)`: a
+    /// text title on the T1 track. Bound to a name, re-running it updates the title in place.
+    fn title(&mut self, a: Args, bind: Option<&str>) -> Result<Val, LangError> {
+        a.check(
+            1,
+            &[
+                "text", "at", "dur", "pos", "size", "color", "bg", "fade", "fade_in", "fade_out",
+            ],
+        )?;
+        let (tv, tsp) = a.req(0, "text")?;
+        let text = self.to_str(&tv, tsp, "title text")?.to_string();
+        let time_kw = |ev: &Self, key: &str, default: Time| -> Result<Time, LangError> {
+            match a.kw(key) {
+                Some((v, sp)) => {
+                    let t = ev.to_time(&v, sp, key)?;
+                    if t.is_negative() {
+                        return Err(LangError::new(sp, format!("{key} must not be negative")));
+                    }
+                    Ok(t)
+                }
+                None => Ok(default),
+            }
+        };
+        let at = time_kw(self, "at", Time::ZERO)?;
+        let dur = time_kw(self, "dur", Time::from_secs(3))?;
+        let fade = time_kw(self, "fade", Time::ZERO)?;
+        let fade_in = time_kw(self, "fade_in", fade)?;
+        let fade_out = time_kw(self, "fade_out", fade)?;
+        let pos = match a.kw("pos") {
+            None => TitlePos::Center,
+            Some((Val::Str(s), sp)) => match s.as_str() {
+                "center" | "centre" | "middle" => TitlePos::Center,
+                "top" => TitlePos::Top,
+                "bottom" => TitlePos::Bottom,
+                other => {
+                    return Err(LangError::new(
+                        sp,
+                        format!(
+                            "pos must be \"center\", \"top\", \"bottom\" or (x, y), got \"{other}\""
+                        ),
+                    ));
+                }
+            },
+            Some((Val::List(l), sp)) if l.len() == 2 => TitlePos::At {
+                x: self.to_num(&l[0], sp, "pos x (0..1)")?,
+                y: self.to_num(&l[1], sp, "pos y (0..1)")?,
+            },
+            Some((other, sp)) => {
+                return Err(LangError::new(
+                    sp,
+                    format!(
+                        "pos must be \"center\", \"top\", \"bottom\" or (x, y) fractions of the frame, got a {}",
+                        other.kind()
+                    ),
+                ));
+            }
+        };
+        let size = match a.kw("size") {
+            Some((v, sp)) => {
+                self.to_num(&v, sp, "size (fraction of the frame height, e.g. 0.07)")?
+            }
+            None => 0.07,
+        };
+        let color = match a.kw("color") {
+            Some((v, sp)) => {
+                parse_color(self.to_str(&v, sp, "color")?).map_err(|m| LangError::new(sp, m))?
+            }
+            None => [255, 255, 255, 255],
+        };
+        let bg = match a.kw("bg") {
+            Some((Val::Bool(false), _)) | None => None,
+            Some((v, sp)) => {
+                Some(parse_color(self.to_str(&v, sp, "bg")?).map_err(|m| LangError::new(sp, m))?)
+            }
+        };
+        let id = match bind {
+            Some(name) => {
+                if self.p.clips.contains_key(name)
+                    || self.p.assets.contains_key(name)
+                    || self.p.annotations.contains_key(name)
+                {
+                    return Err(LangError::new(
+                        a.span,
+                        format!("'{name}' is already used; choose another name"),
+                    ));
+                }
+                self.p.values.remove(name);
+                name.to_string()
+            }
+            None => loop {
+                self.p.counters.title += 1;
+                let id = format!("title_{}", self.p.counters.title);
+                if !self.taken(&id) {
+                    break id;
+                }
+            },
+        };
+        self.p.titles.insert(
+            id.clone(),
+            Title {
+                id: id.clone(),
+                text,
+                dur,
+                pos,
+                size,
+                color,
+                bg,
+                fade_in,
+                fade_out,
+            },
+        );
+        let track = &mut self.p.text_track_mut().items;
+        match track
+            .iter_mut()
+            .find(|i| matches!(i, Item::Title { title, .. } if *title == id))
+        {
+            Some(Item::Title { at: pos, .. }) => *pos = at,
+            _ => track.push(Item::Title {
+                title: id.clone(),
+                at,
+            }),
+        }
+        track.sort_by(|x, y| match (x, y) {
+            (Item::Title { title: t1, at: a1 }, Item::Title { title: t2, at: a2 }) => {
+                a1.cmp(a2).then_with(|| t1.cmp(t2))
+            }
+            _ => std::cmp::Ordering::Equal,
+        });
+        Ok(Val::Title(id))
     }
 
     /// `music(source, at=0s, volume=-18db, fade_in=, fade_out=)`: place a clip (an asset means
@@ -1540,6 +1729,37 @@ impl Ev<'_> {
             },
         );
         Ok(Val::Ann(id))
+    }
+}
+
+/// `#rrggbb`, `#rrggbbaa`, or a few names (white, black, yellow, red, green, blue, gray).
+pub fn parse_color(s: &str) -> Result<[u8; 4], String> {
+    let named = match s.trim().to_ascii_lowercase().as_str() {
+        "white" => Some([255, 255, 255, 255]),
+        "black" => Some([0, 0, 0, 255]),
+        "yellow" => Some([255, 214, 10, 255]),
+        "red" => Some([230, 40, 40, 255]),
+        "green" => Some([40, 200, 80, 255]),
+        "blue" => Some([40, 110, 230, 255]),
+        "gray" | "grey" => Some([128, 128, 128, 255]),
+        _ => None,
+    };
+    if let Some(c) = named {
+        return Ok(c);
+    }
+    let hex = s.trim().strip_prefix('#').unwrap_or("");
+    let byte = |i: usize| u8::from_str_radix(hex.get(i..i + 2).unwrap_or("x"), 16);
+    match hex.len() {
+        6 | 8 if hex.is_ascii() => {
+            let mut c = [0, 0, 0, 255];
+            for (k, slot) in c.iter_mut().enumerate().take(hex.len() / 2) {
+                *slot = byte(k * 2).map_err(|_| format!("invalid color '{s}'"))?;
+            }
+            Ok(c)
+        }
+        _ => Err(format!(
+            "invalid color '{s}' (use \"#rrggbb\", \"#rrggbbaa\" or white/black/yellow/red/green/blue/gray)"
+        )),
     }
 }
 

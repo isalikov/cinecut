@@ -231,6 +231,7 @@ fn edits_insert_remove_append() {
             Item::Gap { duration } => format!("gap {duration}"),
             Item::Placed { clip, at } => format!("{clip}@{at}"),
             Item::Transition { duration, .. } => format!("dissolve {duration}"),
+            Item::Title { title, at } => format!("title {title}@{at}"),
         })
         .collect();
     assert_eq!(ids, vec!["intro", "gap 1s", "gap 2s"]);
@@ -523,6 +524,7 @@ fn v1(p: &Project) -> Vec<String> {
             Item::Gap { duration } => format!("gap {duration}"),
             Item::Placed { clip, .. } => format!("placed {clip}"),
             Item::Transition { duration, .. } => format!("dissolve {duration}"),
+            Item::Title { title, at } => format!("title {title}@{at}"),
         })
         .collect()
 }
@@ -676,4 +678,97 @@ fn phrase_selects_spoken_words() {
             .unwrap_err()
             .contains("needs an asset or clip")
     );
+}
+
+#[test]
+fn titles_on_t1() {
+    use cinecut_core::project::{TEXT_TRACK, TitlePos};
+    let src = "project(fps=30)\nhello = title(\"Hello\", at=1s, dur=2s, pos=\"bottom\", size=0.08, color=\"#ffd60a\", bg=\"#00000080\", fade=0.25s)\ntitle(\"Corner\", pos=(0.1, 0.9))";
+    let out = run(src).unwrap();
+    assert!(out.notes.is_empty(), "{:?}", out.notes);
+    let p = out.project;
+    let t = &p.titles["hello"];
+    assert_eq!(
+        (t.pos, t.size, t.color, t.bg),
+        (
+            TitlePos::Bottom,
+            0.08,
+            [255, 214, 10, 255],
+            Some([0, 0, 0, 128])
+        )
+    );
+    assert_eq!(
+        (t.dur, t.fade_in, t.fade_out),
+        (
+            Time::from_secs(2),
+            Time::from_millis(250),
+            Time::from_millis(250)
+        )
+    );
+    let corner = &p.titles["title_1"];
+    assert_eq!(
+        (corner.pos, corner.dur, corner.size),
+        (TitlePos::At { x: 0.1, y: 0.9 }, Time::from_secs(3), 0.07)
+    );
+    let track = p
+        .timeline
+        .tracks
+        .iter()
+        .find(|t| t.id == TEXT_TRACK)
+        .unwrap();
+    assert_eq!(track.items.len(), 2);
+    assert_eq!(
+        p.title_layout()
+            .iter()
+            .map(|x| (x.title.as_str(), x.start))
+            .collect::<Vec<_>>(),
+        vec![("title_1", 0), ("hello", 30)]
+    );
+    // Re-running a named title updates it in place; remove/del take it off T1.
+    let mut host = FakeHost::new();
+    let q = eval_source(&p, "hello = title(\"Hi\", at=2s)", &mut host)
+        .unwrap()
+        .project;
+    assert_eq!(q.titles["hello"].text, "Hi");
+    assert_eq!(
+        q.title_layout()
+            .iter()
+            .find(|x| x.title == "hello")
+            .unwrap()
+            .start,
+        60
+    );
+    assert_eq!(
+        cinecut_core::diff::diff(&p, &q),
+        vec!["~hello", "~timeline"]
+    );
+    let q = eval_source(
+        &p,
+        "remove_title(hello)\nremove_title(\"title_1\")",
+        &mut host,
+    )
+    .unwrap()
+    .project;
+    assert!(
+        q.timeline.tracks.iter().all(|t| t.id != TEXT_TRACK),
+        "empty T1 is dropped"
+    );
+    assert!(q.titles.contains_key("hello"), "the title stays");
+    let q = eval_source(&p, "del(\"hello\")", &mut host)
+        .unwrap()
+        .project;
+    assert!(!q.titles.contains_key("hello") && q.title_layout().len() == 1);
+    // Errors.
+    let mut err = |src: &str| eval_source(&p, src, &mut host).unwrap_err();
+    assert!(err("x = title(\"a\", pos=\"left\")").contains("pos must be"));
+    assert!(err("x = title(\"a\", color=\"#12\")").contains("invalid color"));
+    assert!(err("x = title(\"a\", at=-1s)").contains("must not be negative"));
+    assert!(err("x = title(3)").contains("title text must be a string"));
+    assert!(err("remove_title(\"nope\")").contains("is not on T1"));
+    assert!(err("title = 1").contains("built-in name"));
+    assert_eq!(
+        eval::parse_color("#11223344").unwrap(),
+        [0x11, 0x22, 0x33, 0x44]
+    );
+    assert_eq!(eval::parse_color("White").unwrap(), [255, 255, 255, 255]);
 }

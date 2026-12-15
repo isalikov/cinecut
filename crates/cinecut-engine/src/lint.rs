@@ -16,6 +16,9 @@ fn overlap(a: (Time, Time), b: (Time, Time)) -> Option<(Time, Time)> {
     (e > s).then_some((s, e))
 }
 
+/// Titles smaller than this fraction of the frame height trigger `TEXT_TOO_SMALL`.
+pub const TEXT_MIN_SIZE: f64 = 0.035;
+
 /// A cut must lie at least this far inside a word to be reported (word times are estimates).
 pub const WORD_CUT_MARGIN: Time = Time(35_280_000);
 
@@ -166,6 +169,73 @@ pub fn lint(p: &Project, cache: &Cache, transcript_key: Option<&str>) -> Vec<Dia
                         .at(to_tl(src.0), to_tl(src.1)),
                 );
             }
+        }
+    }
+    // Titles: size, the 90 % title-safe area (at the project resolution), glyphs.
+    let frame = (p.settings.width, p.settings.height);
+    for x in p.title_layout() {
+        let t = &p.titles[&x.title];
+        let (s, e) = (
+            fps.frames_to_time(x.start),
+            fps.frames_to_time(x.start + x.frames),
+        );
+        if t.size < TEXT_MIN_SIZE {
+            out.push(
+                Diagnostic::new(
+                    Severity::Warn,
+                    "TEXT_TOO_SMALL",
+                    t.id.clone(),
+                    format!(
+                        "font height {:.1}% of the frame ({:.0} px at {}p) is below {:.1}%; hard to read on small screens",
+                        t.size * 100.0,
+                        t.size * frame.1 as f64,
+                        frame.1,
+                        TEXT_MIN_SIZE * 100.0
+                    ),
+                )
+                .at(s, e),
+            );
+        }
+        let (_, bx, by, bw, bh) =
+            cinecut_perception::text::title_layout(&t.text, t.pos, t.size, t.color, t.bg, frame);
+        let (fw, fh) = (frame.0 as f64, frame.1 as f64);
+        if (bx as f64) < fw * 0.05
+            || (by as f64) < fh * 0.05
+            || (bx + bw as i64) as f64 > fw * 0.95
+            || (by + bh as i64) as f64 > fh * 0.95
+        {
+            out.push(
+                Diagnostic::new(
+                    Severity::Warn,
+                    "TEXT_OUTSIDE_SAFE_AREA",
+                    t.id.clone(),
+                    format!(
+                        "text box at ({bx}, {by}) size {bw}x{bh} leaves the 90% title-safe area of {}x{}; move it inward or shorten it",
+                        frame.0, frame.1
+                    ),
+                )
+                .at(s, e),
+            );
+        }
+        let missing = cinecut_perception::text::missing_glyphs(&t.text);
+        if !missing.is_empty() {
+            out.push(
+                Diagnostic::new(
+                    Severity::Warn,
+                    "TEXT_MISSING_GLYPHS",
+                    t.id.clone(),
+                    format!(
+                        "the bundled font ({}) has no glyph for {}; it renders as an empty box",
+                        cinecut_perception::text::FONT_NAME,
+                        missing
+                            .iter()
+                            .map(|c| format!("'{c}'"))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    ),
+                )
+                .at(s, e),
+            );
         }
     }
     if let Some(t) = p.settings.loudness {

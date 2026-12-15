@@ -12,6 +12,7 @@ use crate::backend::{Backend, find_tool};
 use crate::error::MediaError;
 use crate::probe;
 use crate::process::{self, CancelToken, Limits};
+use crate::tmp::TempDir;
 use cinecut_core::project::fnv1a64;
 use cinecut_core::time::Time;
 use cinecut_core::transcript::{TRANSCRIPT_VERSION, Transcript, Word, map_back};
@@ -123,29 +124,6 @@ impl WhisperCpp {
             model,
             key,
         })
-    }
-}
-
-/// A temporary directory removed on drop.
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new() -> Result<TempDir, MediaError> {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let dir =
-            std::env::temp_dir().join(format!("cinecut-whisper-{}-{stamp}", std::process::id()));
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| MediaError::Io(format!("cannot create '{}': {e}", dir.display())))?;
-        Ok(TempDir(dir))
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -289,8 +267,8 @@ impl Transcriber for WhisperCpp {
             .iter()
             .map(|(a, b)| b.saturating_sub(*a).as_secs_f64())
             .sum();
-        let dir = TempDir::new()?;
-        let wav = dir.0.join("speech.wav");
+        let dir = TempDir::new("whisper")?;
+        let wav = dir.path().join("speech.wav");
         let (_, fin) = process::run(
             &self.ffmpeg,
             &extract_args(path, regions, &wav),
@@ -301,7 +279,7 @@ impl Transcriber for WhisperCpp {
             cancel,
         )?;
         process::check(&fin, "speech audio extraction")?;
-        let prefix = dir.0.join("words");
+        let prefix = dir.path().join("words");
         let mut args: Vec<OsString> = vec!["-m".into(), self.model_path.clone().into()];
         args.push("-f".into());
         args.push(wav.clone().into());

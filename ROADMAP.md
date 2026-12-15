@@ -34,7 +34,8 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ⬜ More video/audio tracks, overlays, ducking
 - ✅ Dissolves between V1 clips (picture `xfade` + sound `acrossfade`, frame- and sample-exact, range renders never cut one)
 - ✅ Text rasterizer for titles/subtitles: bundled Inter Bold (OFL), kerning, outline, box, wrapping, RGBA PNG (rendered by Cinecut, not `drawtext`)
-- ⬜ Titles and subtitles on the timeline, other transitions, speed changes, crop/scale/position
+- ✅ Titles on track T1 (`title()`: position, size relative to the frame, box or outline, frame-exact fades, safe-area/size/glyph lint)
+- ⬜ Subtitles, other transitions, speed changes, crop/scale/position
 - ⬜ Ripple/roll/slip edits, markers, nested sequences
 - ⬜ Revision-aware incremental render planning
 

@@ -9,6 +9,7 @@ pub fn diff(old: &Project, new: &Project) -> Vec<String> {
     keyed(&old.assets, &new.assets, "", &mut out);
     keyed(&old.clips, &new.clips, "", &mut out);
     keyed(&old.annotations, &new.annotations, "", &mut out);
+    keyed(&old.titles, &new.titles, "", &mut out);
     keyed(&old.values, &new.values, "$", &mut out);
     if old.settings != new.settings {
         out.push("~settings".into());

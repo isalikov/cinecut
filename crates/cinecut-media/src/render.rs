@@ -112,19 +112,56 @@ fn encoder_args(encoder: &str, profile: Profile) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()
 }
 
+/// A rendered title image (straight-alpha PNG) and the top-left pixel where it goes, for the
+/// plan's title with the same index.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TitleImage {
+    pub path: PathBuf,
+    pub x: i64,
+    pub y: i64,
+}
+
+/// Render the plan's titles at the output size into `dir`.
+pub fn title_images(
+    plan: &RenderPlan,
+    size: (u32, u32),
+    dir: &Path,
+) -> Result<Vec<TitleImage>, MediaError> {
+    let mut out = Vec::new();
+    for (j, t) in plan.titles.iter().enumerate() {
+        let (style, x, y, _, _) =
+            cinecut_perception::text::title_layout(&t.text, t.pos, t.size, t.color, t.bg, size);
+        let img = cinecut_perception::text::render(&t.text, &style).map_err(MediaError::Io)?;
+        let path = dir.join(format!("title{j}.png"));
+        std::fs::write(&path, cinecut_perception::encode::png_rgba(&img))
+            .map_err(|e| MediaError::Io(format!("cannot write '{}': {e}", path.display())))?;
+        out.push(TitleImage { path, x, y });
+    }
+    Ok(out)
+}
+
 /// Inputs and filter graph of a plan. With `video == false` only the sound is built (for
-/// measuring the mix); `master` applies the plan's master stage when it has one. The graph
-/// ends in `[vout]` (with video) and `[aout]`.
+/// measuring the mix); `master` applies the plan's master stage when it has one; `titles`
+/// holds one image per plan title (video only). The graph ends in `[vout]` (with video) and
+/// `[aout]`.
 fn build(
     plan: &RenderPlan,
     video: bool,
     master: bool,
     (w, h): (u32, u32),
+    titles: &[TitleImage],
 ) -> Result<(Vec<OsString>, Vec<String>), MediaError> {
+    if video && titles.len() != plan.titles.len() {
+        return Err(MediaError::Unsupported(format!(
+            "{} title images for {} titles",
+            titles.len(),
+            plan.titles.len()
+        )));
+    }
     if plan.segments.is_empty() {
         return Err(MediaError::Unsupported("nothing to render".into()));
     }
-    let inputs = plan.segments.len() + plan.audio_layers.len();
+    let inputs = plan.segments.len() + plan.audio_layers.len() + titles.len();
     if inputs > MAX_RENDER_SEGMENTS {
         return Err(MediaError::Unsupported(format!(
             "{inputs} segments and audio layers exceed {MAX_RENDER_SEGMENTS} per render; render the timeline in ranges"
@@ -230,7 +267,17 @@ fn build(
     } else {
         "abed"
     };
-    let vout = if video { "[vout]" } else { "" };
+    // With titles, the joined picture is `[vbase]` and the overlays produce `[vout]`.
+    let vlabel = if video && !plan.titles.is_empty() {
+        "vbase"
+    } else {
+        "vout"
+    };
+    let vout = if video {
+        format!("[{vlabel}]")
+    } else {
+        String::new()
+    };
     let dissolves = plan.segments.iter().any(|s| s.dissolve_in > 0);
     let roll = plan.pre_roll > 0 || plan.post_roll > 0;
     if !dissolves && !roll {
@@ -246,7 +293,7 @@ fn build(
             let aend = plan.pre_roll_samples + plan.total_samples;
             if video {
                 graph.push(format!(
-                    "[{v}]trim=start_frame={}:end_frame={end},setpts=PTS-STARTPTS[vout]",
+                    "[{v}]trim=start_frame={}:end_frame={end},setpts=PTS-STARTPTS[{vlabel}]",
                     plan.pre_roll
                 ));
             }
@@ -256,7 +303,7 @@ fn build(
             ));
         } else {
             if video {
-                graph.push(format!("[{v}]null[vout]"));
+                graph.push(format!("[{v}]null[{vlabel}]"));
             }
             graph.push(format!("[{a}]anull[{concat_audio}]"));
         }
@@ -324,6 +371,57 @@ fn build(
             plan.total_samples
         ));
     }
+    if video && !plan.titles.is_empty() {
+        let mut base = "vbase".to_string();
+        for (j, (t, img)) in plan.titles.iter().zip(titles).enumerate() {
+            // The image loops for the title's full length; fades are on that length, then the
+            // head (a range starting inside the title) is cut and the rest shifted to its
+            // output frame.
+            args.extend(["-framerate"].iter().map(OsString::from));
+            args.push(fps.clone().into());
+            args.extend(["-loop", "1", "-t"].iter().map(OsString::from));
+            args.push(
+                plan.fps
+                    .frames_to_time(t.total_frames)
+                    .saturating_add(Time::from_millis(500))
+                    .decimal_secs()
+                    .into(),
+            );
+            args.push("-i".into());
+            args.push(Backend::input(&img.path));
+            let k = input;
+            input += 1;
+            let mut c = format!("[{k}:v:0]trim=end_frame={},format=rgba", t.total_frames);
+            if t.fade_in_frames > 0 {
+                c.push_str(&format!(",fade=t=in:s=0:n={}:alpha=1", t.fade_in_frames));
+            }
+            if t.fade_out_frames > 0 {
+                c.push_str(&format!(
+                    ",fade=t=out:s={}:n={}:alpha=1",
+                    t.total_frames - t.fade_out_frames,
+                    t.fade_out_frames
+                ));
+            }
+            if t.head > 0 {
+                c.push_str(&format!(",trim=start_frame={}", t.head));
+            }
+            c.push_str(&format!(
+                ",setpts=PTS-STARTPTS+{}/TB[t{j}]",
+                plan.fps.frames_to_time(t.offset).decimal_secs()
+            ));
+            graph.push(c);
+            let next = if j + 1 == plan.titles.len() {
+                "vout".to_string()
+            } else {
+                format!("vt{j}")
+            };
+            graph.push(format!(
+                "[{base}][t{j}]overlay=x={}:y={}:eof_action=pass:format=auto[{next}]",
+                img.x, img.y
+            ));
+            base = next;
+        }
+    }
     if let Some(m) = master {
         // One gain, then a sample-peak limiter with its lookahead delay compensated
         // (`latency=1`) and auto-level off; apad/atrim pin the exact length.
@@ -343,10 +441,11 @@ pub fn compile(
     profile: Profile,
     encoder: &str,
     out: &Path,
+    titles: &[TitleImage],
 ) -> Result<Vec<OsString>, MediaError> {
     let fps = plan.fps.ratio();
     let sr = plan.sample_rate;
-    let (inputs, graph) = build(plan, true, true, output_size(plan, profile))?;
+    let (inputs, graph) = build(plan, true, true, output_size(plan, profile), titles)?;
     let mut args: Vec<OsString> = ["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
         .iter()
         .map(OsString::from)
@@ -389,7 +488,7 @@ pub fn compile(
 /// Arguments that write the plan's sound mix, before the master stage, as interleaved stereo
 /// f32 PCM to stdout. Video is not decoded.
 pub fn compile_mix(plan: &RenderPlan) -> Result<Vec<OsString>, MediaError> {
-    let (inputs, graph) = build(plan, false, false, (plan.width, plan.height))?;
+    let (inputs, graph) = build(plan, false, false, (plan.width, plan.height), &[])?;
     let mut args: Vec<OsString> = ["-nostdin", "-hide_banner", "-loglevel", "error"]
         .iter()
         .map(OsString::from)
@@ -555,7 +654,9 @@ pub fn render(
         )));
     }
     let tmp = temp_sibling(out);
-    let args = compile(plan, profile, &encoder, &tmp)?;
+    let title_dir = crate::tmp::TempDir::new("titles")?;
+    let titles = title_images(plan, output_size(plan, profile), title_dir.path())?;
+    let args = compile(plan, profile, &encoder, &tmp, &titles)?;
     let t0 = Instant::now();
     let result = process::run(
         &backend.ffmpeg,
@@ -739,6 +840,7 @@ mod tests {
                 },
             ],
             audio_layers: Vec::new(),
+            titles: Vec::new(),
             master: None,
             content_id: "x".into(),
         }
@@ -746,7 +848,14 @@ mod tests {
 
     #[test]
     fn compiles_exact_counts_and_safe_inputs() {
-        let args = compile(&plan(), Profile::Final, "libx264", Path::new("/out/x.mp4")).unwrap();
+        let args = compile(
+            &plan(),
+            Profile::Final,
+            "libx264",
+            Path::new("/out/x.mp4"),
+            &[],
+        )
+        .unwrap();
         let joined: Vec<String> = args
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
@@ -801,7 +910,7 @@ mod tests {
                 gain_db: 0.0,
             },
         ];
-        let args = compile(&p, Profile::Final, "libx264", Path::new("/out/x.mp4")).unwrap();
+        let args = compile(&p, Profile::Final, "libx264", Path::new("/out/x.mp4"), &[]).unwrap();
         let joined: Vec<String> = args
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
@@ -843,7 +952,7 @@ mod tests {
         p.total_frames = 135;
         p.total_samples = 216_000;
         let g = |p: &RenderPlan| {
-            let args = compile(p, Profile::Final, "libx264", Path::new("/o.mp4")).unwrap();
+            let args = compile(p, Profile::Final, "libx264", Path::new("/o.mp4"), &[]).unwrap();
             let joined: Vec<String> = args
                 .iter()
                 .map(|a| a.to_string_lossy().into_owned())
@@ -899,7 +1008,8 @@ mod tests {
             gain_db: 7.5,
             limit_db: -1.0,
         });
-        let g = graph_of(&compile(&p, Profile::Final, "libx264", Path::new("/o.mp4")).unwrap());
+        let g =
+            graph_of(&compile(&p, Profile::Final, "libx264", Path::new("/o.mp4"), &[]).unwrap());
         assert!(g.contains("concat=n=2:v=1:a=1[vout][apre]"), "{g}");
         assert!(
             g.ends_with("[apre]volume=7.500dB,alimiter=limit=0.891251:level=0:latency=1,apad=whole_len=144000,atrim=end_sample=144000[aout]"),
@@ -937,10 +1047,73 @@ mod tests {
     }
 
     #[test]
+    fn titles_overlay_the_joined_picture() {
+        use cinecut_core::plan::PlannedTitle;
+        use cinecut_core::project::TitlePos;
+        let mut p = plan();
+        let t = |offset, head, frames| PlannedTitle {
+            id: "t".into(),
+            text: "Hi".into(),
+            pos: TitlePos::Bottom,
+            size: 0.07,
+            color: [255; 4],
+            bg: None,
+            total_frames: 30,
+            head,
+            frames,
+            offset,
+            fade_in_frames: 6,
+            fade_out_frames: 0,
+        };
+        p.titles = vec![t(15, 0, 30), t(0, 5, 25)];
+        let imgs = vec![
+            TitleImage {
+                path: PathBuf::from("/tmp/a.png"),
+                x: 10,
+                y: 20,
+            },
+            TitleImage {
+                path: PathBuf::from("/tmp/b.png"),
+                x: 30,
+                y: 40,
+            },
+        ];
+        let args = compile(&p, Profile::Final, "libx264", Path::new("/o.mp4"), &imgs).unwrap();
+        let joined: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            joined
+                .windows(2)
+                .any(|w| w[0] == "-i" && w[1] == "file:/tmp/b.png")
+        );
+        let g = graph_of(&args);
+        assert!(g.contains("concat=n=2:v=1:a=1[vbase][aout]"), "{g}");
+        assert!(g.contains("[1:v:0]trim=end_frame=30,format=rgba,fade=t=in:s=0:n=6:alpha=1,setpts=PTS-STARTPTS+0.500000000/TB[t0]"), "{g}");
+        assert!(
+            g.contains("trim=start_frame=5,setpts=PTS-STARTPTS+0.000000000/TB[t1]"),
+            "head cut: {g}"
+        );
+        assert!(
+            g.contains("[vbase][t0]overlay=x=10:y=20:eof_action=pass:format=auto[vt0];"),
+            "{g}"
+        );
+        assert!(
+            g.contains("[vt0][t1]overlay=x=30:y=40:eof_action=pass:format=auto[vout]"),
+            "{g}"
+        );
+        assert!(
+            compile(&p, Profile::Final, "libx264", Path::new("/o.mp4"), &[]).is_err(),
+            "one image per title"
+        );
+    }
+
+    #[test]
     fn preview_is_small() {
         let p = plan();
         assert_eq!(output_size(&p, Profile::Preview), (640, 360));
-        let args = compile(&p, Profile::Preview, "libx264", Path::new("p.mp4")).unwrap();
+        let args = compile(&p, Profile::Preview, "libx264", Path::new("p.mp4"), &[]).unwrap();
         assert!(args.iter().any(|a| a == "ultrafast"));
     }
 }

@@ -74,6 +74,8 @@ impl fmt::Display for Diagnostic {
 /// Hard limits that keep evaluation and rendering bounded.
 pub const MAX_TIMELINE_ITEMS: usize = 2_000;
 pub const MAX_ASSETS: usize = 500;
+/// Accepted title font heights, as fractions of the frame height.
+pub const TITLE_SIZE: (f64, f64) = (0.01, 0.5);
 /// Accepted loudness targets in LUFS (EBU R128 broadcast is -23, streaming platforms -14..-16).
 pub const LOUDNESS_RANGE: (f64, f64) = (-50.0, -5.0);
 
@@ -159,13 +161,22 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
             ));
         }
         for item in &track.items {
-            let misplaced = match (track.kind, item) {
-                (TrackKind::Video, Item::Placed { .. }) => Some("a positioned item"),
-                (TrackKind::Audio, Item::Clip { .. }) => Some("a magnetic clip"),
-                (TrackKind::Audio, Item::Gap { .. }) => Some("a gap"),
-                (TrackKind::Audio, Item::Transition { .. }) => Some("a transition"),
-                _ => None,
+            let what = match item {
+                Item::Clip { .. } => "a magnetic clip",
+                Item::Gap { .. } => "a gap",
+                Item::Transition { .. } => "a transition",
+                Item::Placed { .. } => "a positioned audio item",
+                Item::Title { .. } => "a title",
             };
+            let fits = matches!(
+                (track.kind, item),
+                (
+                    TrackKind::Video,
+                    Item::Clip { .. } | Item::Gap { .. } | Item::Transition { .. }
+                ) | (TrackKind::Audio, Item::Placed { .. })
+                    | (TrackKind::Text, Item::Title { .. })
+            );
+            let misplaced = (!fits).then_some(what);
             if let Some(what) = misplaced {
                 out.push(Diagnostic::new(
                     Severity::Error,
@@ -173,6 +184,16 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
                     track.id.clone(),
                     format!("track {} cannot hold {what}", track.id),
                 ));
+            }
+            if let Item::Title { title, .. } = item {
+                if !p.titles.contains_key(title) {
+                    out.push(Diagnostic::new(
+                        Severity::Error,
+                        "UNKNOWN_TITLE",
+                        title.clone(),
+                        format!("track {} references a title that does not exist", track.id),
+                    ));
+                }
             }
             match item {
                 Item::Clip { clip } | Item::Placed { clip, .. } if !p.clips.contains_key(clip) => {
@@ -183,11 +204,13 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
                         format!("track {} references a clip that does not exist", track.id),
                     ));
                 }
-                Item::Placed { clip, at } if at.is_negative() => {
+                Item::Placed { clip: id, at } | Item::Title { title: id, at }
+                    if at.is_negative() =>
+                {
                     out.push(Diagnostic::new(
                         Severity::Error,
                         "BAD_PLACEMENT",
-                        clip.clone(),
+                        id.clone(),
                         format!("position {at} on {} is before the timeline start", track.id),
                     ));
                 }
@@ -212,7 +235,10 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
         .iter()
         .filter_map(|i| match i {
             Item::Clip { clip } => Some(clip.as_str()),
-            Item::Gap { .. } | Item::Placed { .. } | Item::Transition { .. } => None,
+            Item::Gap { .. }
+            | Item::Placed { .. }
+            | Item::Transition { .. }
+            | Item::Title { .. } => None,
         })
         .collect();
 
@@ -361,6 +387,75 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
                 c.id.clone(),
                 format!("gain {} dB must be within -100..40", c.gain_db),
             ));
+        }
+    }
+
+    // Titles: text, length, size, position, fades; shown past the end of the timeline.
+    for t in p.titles.values() {
+        let mut bad = |msg: String| {
+            out.push(Diagnostic::new(
+                Severity::Error,
+                "BAD_TITLE",
+                t.id.clone(),
+                msg,
+            ))
+        };
+        if t.text.trim().is_empty() {
+            bad("title text is empty".into());
+        }
+        if fps.time_to_frames_round(t.dur) < 1 {
+            bad(format!("duration {} is shorter than one frame", t.dur));
+        }
+        if !t.size.is_finite() || !(TITLE_SIZE.0..=TITLE_SIZE.1).contains(&t.size) {
+            bad(format!(
+                "size {} must be within {}..{} of the frame height",
+                t.size, TITLE_SIZE.0, TITLE_SIZE.1
+            ));
+        }
+        if let crate::project::TitlePos::At { x, y } = t.pos {
+            if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+                bad(format!(
+                    "position ({x}, {y}) must be fractions of the frame (0..1)"
+                ));
+            }
+        }
+        if t.fade_in.is_negative()
+            || t.fade_out.is_negative()
+            || t.fade_in.saturating_add(t.fade_out) > t.dur
+        {
+            bad(format!(
+                "fades {}+{} exceed the duration {}",
+                t.fade_in, t.fade_out, t.dur
+            ));
+        }
+    }
+    let total_frames = p.total_frames();
+    for x in p.title_layout() {
+        if x.start + x.frames > total_frames {
+            let (start, end) = (
+                fps.frames_to_time(x.start),
+                fps.frames_to_time(x.start + x.frames),
+            );
+            let total = fps.frames_to_time(total_frames);
+            out.push(
+                Diagnostic::new(
+                    Severity::Info,
+                    "TITLE_PAST_END",
+                    x.title.clone(),
+                    if x.start >= total_frames {
+                        format!(
+                            "starts after the timeline end {}; it is not shown",
+                            total.clock_short()
+                        )
+                    } else {
+                        format!(
+                            "runs past the timeline end {}; the rest is not shown",
+                            total.clock_short()
+                        )
+                    },
+                )
+                .at(start.max(total), end),
+            );
         }
     }
 
@@ -940,6 +1035,71 @@ mod tests {
         p.main_track_mut().items = vec![clip("x")];
         p.audio_track_mut().items = vec![dissolve(500)];
         assert_eq!(objects(&p, "BAD_ITEM"), vec!["A2"]);
+    }
+
+    #[test]
+    fn title_rules() {
+        use crate::project::{Title, TitlePos};
+        let mut p = project();
+        p.clips.insert(
+            "c".into(),
+            Clip::new("c", "a", Time::ZERO, Time::from_secs(2)),
+        );
+        p.main_track_mut()
+            .items
+            .push(Item::Clip { clip: "c".into() });
+        let title = |id: &str, text: &str, size: f64, pos: TitlePos| Title {
+            id: id.into(),
+            text: text.into(),
+            dur: Time::from_secs(1),
+            pos,
+            size,
+            color: [255; 4],
+            bg: None,
+            fade_in: Time::ZERO,
+            fade_out: Time::ZERO,
+        };
+        p.titles
+            .insert("ok".into(), title("ok", "Hi", 0.07, TitlePos::Top));
+        p.text_track_mut().items.push(Item::Title {
+            title: "ok".into(),
+            at: Time::from_millis(1500),
+        });
+        let d = validate(&p);
+        assert_eq!(codes(&d), vec!["TITLE_PAST_END"], "{d:?}");
+        let objects = |p: &Project, code: &str| -> Vec<String> {
+            validate(p)
+                .into_iter()
+                .filter(|d| d.code == code)
+                .map(|d| d.object)
+                .collect()
+        };
+        let mut faded = title("faded", "x", 0.07, TitlePos::Center);
+        faded.fade_in = Time::from_millis(800);
+        faded.fade_out = Time::from_millis(800);
+        p.titles
+            .insert("empty".into(), title("empty", "  ", 0.07, TitlePos::Center));
+        p.titles
+            .insert("huge".into(), title("huge", "x", 0.9, TitlePos::Center));
+        p.titles.insert(
+            "off".into(),
+            title("off", "x", 0.07, TitlePos::At { x: 1.5, y: 0.5 }),
+        );
+        p.titles.insert("faded".into(), faded);
+        assert_eq!(
+            objects(&p, "BAD_TITLE"),
+            vec!["empty", "faded", "huge", "off"]
+        );
+        p.text_track_mut().items.push(Item::Title {
+            title: "ghost".into(),
+            at: Time::from_secs(-1),
+        });
+        p.text_track_mut().items.push(Item::Gap {
+            duration: Time::from_secs(1),
+        });
+        assert_eq!(objects(&p, "UNKNOWN_TITLE"), vec!["ghost"]);
+        assert_eq!(objects(&p, "BAD_PLACEMENT"), vec!["ghost"]);
+        assert_eq!(objects(&p, "BAD_ITEM"), vec!["T1"]);
     }
 
     #[test]

@@ -32,6 +32,9 @@ pub struct Project {
     pub timeline: Timeline,
     #[serde(default)]
     pub annotations: BTreeMap<String, Annotation>,
+    /// Text titles shown by the `T1` track (omitted from the file when there are none).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub titles: BTreeMap<String, Title>,
     /// Named scalar values bound by Cine-Pipe statements (`t0 = 12.4s`).
     #[serde(default)]
     pub values: BTreeMap<String, Scalar>,
@@ -94,6 +97,12 @@ pub struct Counters {
     pub clip: u64,
     pub asset: u64,
     pub annotation: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub title: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// Immutable source media referenced by the project. Source files are never modified.
@@ -232,10 +241,14 @@ pub enum TrackKind {
     Video,
     /// Positioned audio-only items (music, ambience).
     Audio,
+    /// Positioned text titles drawn over the picture.
+    Text,
 }
 
 /// Id of the music/ambience track (V1's linked source audio is A1).
 pub const AUDIO_TRACK: &str = "A2";
+/// Id of the title track.
+pub const TEXT_TRACK: &str = "T1";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Timeline {
@@ -280,6 +293,55 @@ pub enum Item {
         kind: TransitionKind,
         duration: Time,
     },
+    /// A title shown from timeline time `at` (text tracks only).
+    Title {
+        title: String,
+        at: Time,
+    },
+}
+
+/// Where a title's text box sits in the frame.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TitlePos {
+    Center,
+    /// Top edge at 8 % of the frame height (inside the 90 % title-safe area).
+    Top,
+    /// Bottom edge at 92 % of the frame height.
+    Bottom,
+    /// Center of the text box at these fractions of the frame width and height.
+    At {
+        x: f64,
+        y: f64,
+    },
+}
+
+/// A text title. Sizes are fractions of the frame height, so previews and exports match.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Title {
+    pub id: String,
+    pub text: String,
+    pub dur: Time,
+    pub pos: TitlePos,
+    /// Font height (ascender to descender) as a fraction of the frame height.
+    pub size: f64,
+    /// RGBA.
+    pub color: [u8; 4],
+    /// Box behind the text (RGBA); without one the text gets a dark outline.
+    pub bg: Option<[u8; 4]>,
+    #[serde(default)]
+    pub fade_in: Time,
+    #[serde(default)]
+    pub fade_out: Time,
+}
+
+/// A title item resolved to timeline frames.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedTitle {
+    pub index: usize,
+    pub title: String,
+    pub start: i64,
+    pub frames: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -392,6 +454,7 @@ impl Project {
             clips: BTreeMap::new(),
             timeline: Timeline::default(),
             annotations: BTreeMap::new(),
+            titles: BTreeMap::new(),
             values: BTreeMap::new(),
             counters: Counters::default(),
             saved_rev: 0,
@@ -437,7 +500,52 @@ impl Project {
     pub fn prune_empty_tracks(&mut self) {
         self.timeline
             .tracks
-            .retain(|t| t.kind != TrackKind::Audio || !t.items.is_empty());
+            .retain(|t| t.kind == TrackKind::Video || !t.items.is_empty());
+    }
+
+    /// The title track, created on first use.
+    pub fn text_track_mut(&mut self) -> &mut Track {
+        let i = match self.timeline.tracks.iter().position(|t| t.id == TEXT_TRACK) {
+            Some(i) => i,
+            None => {
+                self.timeline.tracks.push(Track {
+                    id: TEXT_TRACK.into(),
+                    kind: TrackKind::Text,
+                    items: Vec::new(),
+                });
+                self.timeline.tracks.len() - 1
+            }
+        };
+        &mut self.timeline.tracks[i]
+    }
+
+    /// Titles resolved to frames (start rounded to the nearest frame, length likewise), in
+    /// track order (later items draw on top).
+    pub fn title_layout(&self) -> Vec<PlacedTitle> {
+        let fps = self.settings.fps;
+        let mut out = Vec::new();
+        for track in self
+            .timeline
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Text)
+        {
+            for (index, item) in track.items.iter().enumerate() {
+                let Item::Title { title, at } = item else {
+                    continue;
+                };
+                let Some(t) = self.titles.get(title) else {
+                    continue;
+                };
+                out.push(PlacedTitle {
+                    index,
+                    title: t.id.clone(),
+                    start: fps.time_to_frames_round(*at),
+                    frames: fps.time_to_frames_round(t.dur).max(0),
+                });
+            }
+        }
+        out
     }
 
     /// Resolve the positioned items of every audio track (in track order, then position).
@@ -511,8 +619,8 @@ impl Project {
                     });
                     cursor = cursor.saturating_add(frames);
                 }
-                // Positioned items belong to audio tracks; validation reports them on V1.
-                Item::Placed { .. } => {}
+                // Positioned items belong to audio/text tracks; validation reports them on V1.
+                Item::Placed { .. } | Item::Title { .. } => {}
                 Item::Transition { kind, duration } => {
                     let prev = match (index.checked_sub(1).map(|i| &items[i]), out.last()) {
                         (Some(Item::Clip { .. }), Some(p)) if p.index + 1 == index => match &p.kind

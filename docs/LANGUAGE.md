@@ -50,7 +50,9 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 | `dissolve(d)` | a cross-dissolve of length `d`, used as an item between two clips; see [Dissolves](#dissolves) |
 | `music(source, at=0s, volume=-18db, fade_in=, fade_out=)` | place a clip on the A2 music track at timeline time `at` (`source`: an asset = its whole audio, or a clip); see [Audio track](#audio-track-a2) |
 | `remove_music(clip)` / `remove_music()` | take a clip off A2 (the clip stays in the project) / clear A2 |
-| `del("name")` | delete a clip (and its uses on every track), value, annotation, or an unused asset |
+| `title("text", at=0s, dur=3s, pos=, size=0.07, color=, bg=, fade=)` | a text title on track T1; see [Titles](#titles) |
+| `remove_title(t)` / `remove_title()` | take a title off T1 (it stays in the project) / clear T1 |
+| `del("name")` | delete a clip (and its uses on every track), title, value, annotation, or an unused asset |
 | `annotate(asset, from, to, "text", tags=[], confidence=, method="agent", model=, evidence=[t...])` | persistent observation; `annotate(clip, "text")` uses the clip's source range |
 | `lint_policy(min_clip=, ignore=["CODE"...])` | configure lint |
 | `dur(x)`, `dur()`, `shots(asset)` | queries (reported as notes) |
@@ -111,6 +113,23 @@ remove_music(bed)                                                      # off A2;
 - Rules (validated): items on A2 must not overlap (`AUDIO_OVERLAP`); the source needs an audio stream (`NO_AUDIO_STREAM`); `at` must not be negative; audio past the timeline end is cut (`AUDIO_PAST_END`, info).
 - Bound to a name, re-running `bed = music(...)` updates the clip and its position. Options go inside `music()`; piping `music(...)` into another operation is an error. The empty A2 track disappears, so adding and removing music returns the project to the identical state.
 - Observations show the track as `A2: bed[00:02.000+45s -18.0dB, fade_in 1s, fade_out 3s]`.
+
+## Titles
+
+```python
+hello = title("Hello, world", at=2s, dur=3s, pos="bottom", size=0.07, bg="#000000aa", fade=0.3s)
+corner = title("LIVE", at=0s, dur=10s, pos=(0.88, 0.1), size=0.05, color="#ffd60a")
+hello = title("Hello again", at=2.5s)        # re-run: updates hello in place
+remove_title(corner)
+```
+
+- Rendered by Cinecut (bundled Inter 4.1 Bold, not FFmpeg `drawtext`) into transparent images at the render's resolution and overlaid after V1 is joined, so they sit over cuts, dissolves and fades. Later titles draw on top.
+- `at`/`dur` are timeline times rounded to frames; titles are positioned, not magnetic.
+- `pos`: `"center"` (default), `"top"` (top edge at 8 % of the height), `"bottom"` (bottom edge at 92 %), or `(x, y)` — the box centre as fractions of the frame.
+- `size`: font height as a fraction of the frame height (default 0.07), so previews and exports match. Text wraps to 90 % of the width; `"\n"` breaks lines.
+- `color`/`bg`: `"#rrggbb"`, `"#rrggbbaa"` or `white`/`black`/`yellow`/`red`/`green`/`blue`/`gray`. Without `bg` the text gets a dark outline.
+- `fade` (both), `fade_in`, `fade_out`: alpha fades, frame-exact; a range render that starts inside a fade continues it.
+- Lint: `TEXT_OUTSIDE_SAFE_AREA` (the box leaves the central 90 %), `TEXT_TOO_SMALL` (font height < 3.5 % of the frame), `TEXT_MISSING_GLYPHS` (the font lacks a character, such as an emoji), `TITLE_PAST_END` (info); `BAD_TITLE` errors for empty text, a duration under one frame, a size outside 0.01–0.5, a position outside the frame, or fades longer than the title.
 
 ## Speech
 
