@@ -483,6 +483,29 @@ The first session on real footage hit these; order agreed with the user.
   and original within measured tolerances; preview and analysis faster on 4K HEVC (measured);
   final renders unchanged.
 
+### P10 — Editing depth (2026-12-15)
+
+Open ROADMAP items, ordered by their use in editing real footage. P8.1 still waits for licensed
+footage.
+
+- [x] **P10.1 Ducking.** `music(..., duck=-12db, duck_fade=0.25s)`: `core::duck` (`Duck`,
+  `merge`, `duck_keys`: own level plus an envelope with linear ramps, close regions merged),
+  `Clip.duck`, `BAD_DUCK`; engine `duck.rs` (`heard`: transcript words, else sound outside
+  measured silences, mapped through V1 placements and speed; `apply_ducking` on every plan and
+  part), observation flag, OTIO metadata. Tests: `tests/duck.rs` (levels under V1, in a pause,
+  half way up a ramp, in a range; words only with a transcript), core unit test. Decision D32.
+- [ ] **P10.2 Beats.** Beat and downbeat detection for music (onset strength, tempo), shown in
+  `inspect q=asset`/`watch mode=audio` and usable as times (`beat(bed, n)` or markers), so cuts
+  land on the beat. Accept: click tracks at known tempos give their beats within 20 ms; real
+  music measured and reported.
+- [ ] **P10.3 More transitions.** Dip to black/white and wipes/slides (`xfade` transitions) next
+  to `dissolve`, same overlap model and range rules. Accept: frame codes and blends measured.
+- [ ] **P10.4 Easing.** Eased keyframes (`ease`, `ease_in`, `ease_out`, hold) for volume and
+  overlay keys. Accept: values at known times on rendered output.
+- [ ] **P10.5 Segment render cache.** Reuse rendered parts of previews whose plans did not
+  change. Accept: a second preview after a local edit re-renders only the changed parts,
+  measured.
+
 ---
 
 ## 3. Definition of done (every item)

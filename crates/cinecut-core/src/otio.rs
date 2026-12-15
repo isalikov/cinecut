@@ -74,6 +74,9 @@ fn clip_meta(c: &Clip) -> Value {
     if let Some(l) = &c.look {
         m["look"] = json!(l);
     }
+    if let Some(d) = &c.duck {
+        m["duck"] = json!(d);
+    }
     m
 }
 

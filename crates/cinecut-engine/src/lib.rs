@@ -6,6 +6,7 @@
 //! and structured JSON. Interfaces only translate arguments and replies.
 
 pub mod cache;
+mod duck;
 pub mod fs;
 pub mod history;
 pub mod host;
@@ -286,11 +287,13 @@ impl Engine {
         self.render_inputs = inputs.max(1);
     }
 
-    /// The plans of a render: the whole range and its parts (one part when it fits one run).
+    /// The plans of a render: the whole range and its parts (one part when it fits one run),
+    /// with ducking beds given their volume keys.
     fn plans(
         &self,
         p: &Project,
         range: Option<(i64, i64)>,
+        cancel: &CancelToken,
     ) -> Result<(plan::RenderPlan, Vec<plan::RenderPlan>), String> {
         let joined = |d: Vec<Diagnostic>| {
             d.iter()
@@ -309,6 +312,10 @@ impl Engine {
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(joined)?
         };
+        let (mut whole, mut parts) = (whole, parts);
+        let mut all: Vec<&mut plan::RenderPlan> = vec![&mut whole];
+        all.extend(parts.iter_mut());
+        self.apply_ducking(p, &mut all, cancel)?;
         Ok((whole, parts))
     }
 
@@ -1008,7 +1015,7 @@ impl Engine {
                 .collect();
             return Err(format!("timeline has errors:\n{}", lines.join("\n")));
         }
-        let (mut plan, mut parts) = self.plans(&snapshot, range)?;
+        let (mut plan, mut parts) = self.plans(&snapshot, range, cancel)?;
         let backend = self.need_backend()?;
         // Loudness target: one gain from the measured mix of the whole timeline (so range
         // renders get the same gain), then a -1 dBFS sample-peak limiter.
@@ -1107,7 +1114,7 @@ impl Engine {
         if let Some(l) = self.cache.loudness("mix", &key) {
             return Ok(l);
         }
-        let (_, parts) = self.plans(p, None)?;
+        let (_, parts) = self.plans(p, None, cancel)?;
         let a = render::measure_mix(self.need_backend()?, &parts, cancel)
             .map_err(|e| format!("measuring the mix failed: {e}"))?;
         let l = cache::Loudness {
@@ -1890,6 +1897,9 @@ fn audio_flags(c: &cinecut_core::Clip) -> Vec<String> {
     }
     if c.fade_out.0 > 0 {
         f.push(format!("fade_out {}", c.fade_out.short()));
+    }
+    if let Some(d) = &c.duck {
+        f.push(format!("duck {:+.1}dB/{}", d.db, d.fade.short()));
     }
     f
 }

@@ -157,6 +157,14 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
         if let Some(d) = bad_look(c.look.as_deref(), &c.id) {
             out.push(d);
         }
+        if let Some(msg) = c.duck.as_ref().and_then(|d| d.invalid()) {
+            out.push(Diagnostic::new(
+                Severity::Error,
+                "BAD_DUCK",
+                c.id.clone(),
+                msg,
+            ));
+        }
     }
     if p.assets.len() > MAX_ASSETS {
         out.push(Diagnostic::new(

@@ -24,7 +24,8 @@
 - Grading: an integration test renders a colour through each grade control, a `.cube` LUT (a red/blue swap, full and half mix), a graded overlay and a grade of the whole frame, and compares the pixels with Cinecut's own arithmetic applied to the ungraded render (within 4 levels); a changed or missing LUT is an error.
 - Audio tracks: beds on A2 and A3 overlap with a crossfade; the rendered mix has each tone at −18.1 dB alone and both at −6 dB half way through the crossfade, a range starting there continues both fades, and OTIO/FCPXML keep the tracks apart.
 - Proxies: source frames from a proxy carry the same frame codes as from the original, analysis through a proxy finds the fixture's cuts at 2, 3 and 5 s, previews read proxies and say so while exports do not, and heavy sources get the hint until they have one.
-- 210 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
+- Ducking: a −12 dB bed with `duck=-12db` measures −42.1 dB under V1, −30.1 dB in a pause and −36.1 dB half way up a ramp, also in a range render; with a transcript it ducks under the words only.
+- 212 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
 
 ## Benchmarks (measured)
 
@@ -40,7 +41,7 @@ Apple M3 Pro, macOS 27.0, FFmpeg 9.0.2, release build, synthetic demo media (`sc
 | eval a 4-clip timeline (process start to saved project) | 146 ms |
 | preview render of a 13 s timeline at 640x360, verified | 0.79 s (16.4x realtime) |
 | final render, 13 s at 1280x720 libx264 crf 18, verified | 2.74 s (4.7x realtime) |
-| MCP tool schemas (`tools/list`, o200k) | 1,369 tokens |
+| MCP tool schemas (`tools/list`, o200k) | 1,368 tokens |
 | 20 s 4K 10-bit HEVC (debug build, loaded machine): proxy build; 12-frame sheet, analysis, 20 s preview without → with the proxy | 3.3 s; 2.42 → 0.44 s, 3.19 → 0.57 s, 3.59 → 0.69 s |
 
 The render rows were measured before renders ran picture and sound in separate FFmpeg runs (P9.1); an A/B of the final render on a heavily loaded machine showed no measurable difference (medians 4.3 s before, 3.8 s after, very noisy). They will be re-measured on an idle machine.

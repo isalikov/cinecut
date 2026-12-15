@@ -20,7 +20,7 @@ Tool failures, including invalid arguments, are results with `isError: true` (so
 
 Order and concurrency. Calls that change the project (`eval`, `tx`) run one at a time, in the order they arrive, and every call sees the changes of the calls sent before it. While a call that leaves the project unchanged runs — an `export`, a `watch` (a timeline watch renders a preview), an `inspect` with analysis or transcription — read-only calls that arrive after it (`inspect`, `watch` of an asset or clip) are answered at once from the same state, in parallel; other calls wait. So an agent can look at footage while a long export renders. `notifications/cancelled` with a request id stops that request: a running render or analysis is killed (temporary files removed, the destination left untouched), a waiting call is dropped, and the cancelled request gets no response.
 
-## Tools (1,369 o200k tokens in total)
+## Tools (1,368 o200k tokens in total)
 
 ### eval `{code, strict?=true, preview?=false}`
 Runs Cine-Pipe atomically. Reply:

@@ -234,6 +234,9 @@ pub struct Clip {
     /// Grade and LUT of this clip's picture (omitted when neutral; boxed: most clips have none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<Box<crate::look::Look>>,
+    /// On an audio track: turned down while V1 is heard (omitted when unset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duck: Option<Box<crate::duck::Duck>>,
 }
 
 /// A keyframe: value `v` at clip-local timeline time `at` (from the clip's first frame).
@@ -498,6 +501,7 @@ impl Clip {
             speed: Speed::ONE,
             keys: Box::default(),
             look: None,
+            duck: None,
         }
     }
 

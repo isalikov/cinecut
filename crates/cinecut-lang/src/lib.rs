@@ -65,7 +65,7 @@ c = a | phrase("lazy dog", n=2)   spoken words (needs inspect q=transcript)
 timeline(c1, gap(1s), c2, dissolve(0.5s), c3)   set V1 (asset = whole file); append(c3) insert(c, after=|before=|at=N) remove(c|N) split(c, at=1s) roll(a, b, 5f) slip(c, 5f)
 s = sequence(a, b)   nested, used like a clip on V1
 pip = place(c | transform(scale=0.4, pos=(0.75,0.25), crop=(l,t,r,b)), at=1s, track="V2")   on V2..V9; scale/pos/opacity take keys too
-bed = music(song, at=2s, fade_out=2s)   music on A2..A9
+bed = music(song, at=2s, duck=-12db)   music on A2..A9
 t = title("Hi", at=2s, dur=3s, fade=0.3s)   text on T1
 subtitles("x.srt") or subtitles(from=a)   burned-in cues; export kind=subtitles
 annotate(a, from, to, "text", tags=[...])   annotate(c, "text")
@@ -151,6 +151,7 @@ Query with inspect(q="annotations", tag="best") or text="room"; notes other proj
 
 const TOPIC_AUDIO: &str = r#"Audio tracks: V1 clips carry their source audio (A1); A2..A9 hold music and ambience, mixed together.
 bed = music(source, at=0s, volume=-18db, fade_in=1s, fade_out=2s, track="A2")
+- duck=-12db (duck_fade=0.25s): the bed is turned down while V1 is heard — under the words of transcribed clips, otherwise wherever V1 sound is above -45 dBFS — with linear ramps; pauses under two ramps keep it down. Computed at render time (analysis runs if missing). duck=false turns it off. BAD_DUCK: -60..0 dB, ramp 0..5s.
 - track: A2 (default) .. A9. Beds on different tracks may overlap (crossfade two beds: fade_out on one, fade_in on the other track); music(..., track="A3") moves a bed.
 - source: an asset (its whole audio stream) or a clip (song | trim(30s, 60s)). A clip keeps its own volume()/fades unless volume=/fade_in=/fade_out= are given; otherwise the bed sits at -18 dB.
 - at: timeline time of the bed's first sample. A2 items are positioned, not magnetic: V1 edits never move them.

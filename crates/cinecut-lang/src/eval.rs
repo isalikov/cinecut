@@ -6,6 +6,7 @@
 
 use crate::ast::{Arg, BinOp, Call, Expr, ExprKind, Program, Span, StmtKind};
 use crate::error::{LangError, suggest};
+use cinecut_core::duck::{DUCK_FADE, Duck};
 use cinecut_core::look::{Grade, Look, Lut};
 use cinecut_core::project::{
     AUDIO_TRACK, Annotation, Asset, Clip, Item, Key, MAX_AUDIO_TRACK, MAX_VIDEO_TRACK, PosKey,
@@ -2490,7 +2491,16 @@ impl Ev<'_> {
     fn music(&mut self, a: Args, bind: Option<&str>) -> Result<Val, LangError> {
         a.check(
             2,
-            &["source", "at", "volume", "fade_in", "fade_out", "track"],
+            &[
+                "source",
+                "at",
+                "volume",
+                "fade_in",
+                "fade_out",
+                "track",
+                "duck",
+                "duck_fade",
+            ],
         )?;
         let (src, ssp) = a.req(0, "source")?;
         let track_id = match a.kw("track") {
@@ -2544,6 +2554,33 @@ impl Ev<'_> {
                     clip.fade_in = d;
                 } else {
                     clip.fade_out = d;
+                }
+            }
+        }
+        // Ducking under V1: duck=-12db (false or 0db turns it off), duck_fade= the ramps.
+        if let Some((v, sp)) = a.kw("duck") {
+            clip.duck = match &v {
+                Val::Bool(false) => None,
+                _ => {
+                    let db = self.to_num(&v, sp, "duck (dB, e.g. -12db, or false)")?;
+                    (db != 0.0).then(|| {
+                        Box::new(Duck {
+                            db,
+                            fade: clip.duck.as_ref().map(|d| d.fade).unwrap_or(DUCK_FADE),
+                        })
+                    })
+                }
+            };
+        }
+        if let Some((v, sp)) = a.kw("duck_fade") {
+            let fade = self.to_time(&v, sp, "duck_fade")?;
+            match clip.duck.as_mut() {
+                Some(d) => d.fade = fade,
+                None => {
+                    return Err(LangError::new(
+                        sp,
+                        "duck_fade= needs duck= (e.g. duck=-12db, duck_fade=0.3s)",
+                    ));
                 }
             }
         }

@@ -47,7 +47,10 @@ fn usage_and_spec_exit_codes() {
         Some(2)
     );
     let out = cinecut(&dir, &["--version"], None);
-    assert!(String::from_utf8_lossy(&out.stdout).starts_with("cinecut 0.1"));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        format!("cinecut {}", env!("CARGO_PKG_VERSION"))
+    );
 }
 
 #[test]

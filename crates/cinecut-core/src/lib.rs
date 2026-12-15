@@ -7,6 +7,7 @@
 //! media backend: everything here is deterministic and unit-testable.
 
 pub mod diff;
+pub mod duck;
 pub mod edl;
 pub mod fcpxml;
 pub mod history;
