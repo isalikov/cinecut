@@ -8,6 +8,7 @@
 
 pub mod diff;
 pub mod history;
+pub mod otio;
 pub mod plan;
 pub mod project;
 pub mod subtitle;

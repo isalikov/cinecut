@@ -736,12 +736,18 @@ impl Engine {
                 Err(e) => Reply::err(format!("ERR {e}")),
             };
         }
+        if kind == "otio" {
+            return match self.export_otio(req) {
+                Ok(t) => Reply::ok(t),
+                Err(e) => Reply::err(format!("ERR {e}")),
+            };
+        }
         let profile = match kind {
             "final" => Profile::Final,
             "preview" => Profile::Preview,
             other => {
                 return Reply::err(format!(
-                    "ERR unknown export kind '{other}' (final, preview, project)"
+                    "ERR unknown export kind '{other}' (final, preview, project, subtitles, otio)"
                 ));
             }
         };
@@ -785,6 +791,24 @@ impl Engine {
 
     /// Write the subtitle cues as SubRip or WebVTT (by the extension of `out`), shifted to the
     /// range start when `from`/`to` are given.
+    /// Write the timeline as OpenTimelineIO (`.otio` JSON).
+    fn export_otio(&self, req: &ExportReq) -> Result<String, String> {
+        let out = req
+            .out
+            .as_deref()
+            .ok_or("export kind=otio needs out=\"name.otio\"")?;
+        let path = self.fs.output(&self.base_dir, out, &["otio"], &[])?;
+        let doc = cinecut_core::otio::to_otio(self.project());
+        let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+        fs::write_atomic(&path, text.as_bytes())?;
+        let tracks = doc["tracks"]["children"].as_array().map_or(0, |t| t.len());
+        Ok(format!(
+            "OK wrote OpenTimelineIO to {} ({tracks} tracks, {} markers; fades, gain, transforms and keyframes in metadata.cinecut, titles in the timeline metadata)",
+            path.display(),
+            self.project().markers.len()
+        ))
+    }
+
     fn export_subtitles(&self, req: &ExportReq) -> Result<String, String> {
         let st = self.project().subtitles.as_ref().ok_or(
             "the project has no subtitles; add them with subtitles(\"file.srt\") or subtitles(from=asset)",

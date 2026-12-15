@@ -24,7 +24,7 @@ USAGE:
                 [--id ID] [--tag TAG] [--text TEXT] [--from T] [--to T] [--analyze]
   cinecut lint <project.cinecut>
   cinecut preview <project.cinecut> --out preview.mp4 [--from T] [--to T]
-  cinecut export <project.cinecut> --out final.mp4 [--from T] [--to T]
+  cinecut export <project.cinecut> --out final.mp4|edit.otio|subs.srt|subs.vtt [--from T] [--to T]
   cinecut mcp [--project P.cinecut] [--save-images DIR] [--log FILE]   stdio MCP server
 
 GLOBAL OPTIONS:
@@ -570,14 +570,19 @@ fn run(cmd: &str, args: &Args) -> Result<(), Fail> {
                 .get("--out")
                 .ok_or_else(|| Fail::Usage(format!("{cmd} needs --out FILE")))?;
             let mut e = engine(args, Some(path))?;
-            let kind = if out.ends_with(".cinecut") || out.ends_with(".json") {
+            let lower = out.to_ascii_lowercase();
+            let kind = if lower.ends_with(".cinecut") || lower.ends_with(".json") {
                 "project"
+            } else if lower.ends_with(".otio") {
+                "otio"
+            } else if lower.ends_with(".srt") || lower.ends_with(".vtt") {
+                "subtitles"
             } else if cmd == "preview" {
                 "preview"
             } else {
                 "final"
             };
-            if kind != "project" {
+            if matches!(kind, "final" | "preview") {
                 require_backend(&e)?;
             }
             // CLI paths are relative to the working directory (the engine resolves relative

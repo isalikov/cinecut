@@ -29,7 +29,7 @@ when an item lands.
   (`FUNCTIONS`/`PIPE_OPS`, `Ev::call`/`Ev::pipe`), the GBNF if syntax changes
   (`grammar/cine_pipe.gbnf`), `docs/LANGUAGE.md`, and either `SPEC` or a topic in
   `cinecut-lang/src/lib.rs`. Keep `SPEC` under ~1.7 KB (test `spec_is_compact`); put detail in topics.
-- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1, 1,115 after P1, 1,198 after P2 1,243 after P3.2, 1,252 after P3, 1,293 after P4.1, 1,289 after P4.2, 1,296 after P4 and P5.1, 1,307 after P5.2, 1,303 after P5.3, 1,310 after P5 (`SPEC` 1,688 bytes) (`SPEC` is at 1,688 of its 1,700 bytes; consolidate before adding more lines)
+- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1, 1,115 after P1, 1,198 after P2 1,243 after P3.2, 1,252 after P3, 1,293 after P4.1, 1,289 after P4.2, 1,296 after P4 and P5.1, 1,307 after P5.2, 1,303 after P5.3, 1,310 after P5, 1,324 after P7.1 (`SPEC` 1,688 bytes) (`SPEC` is at 1,688 of its 1,700 bytes; consolidate before adding more lines)
   (measure with `benchmarks/schema_tokens.py`); do not grow it by more than ~150 tokens per
   milestone. Prefer new `watch` modes / `inspect` queries / language functions over new tools.
 - **Verification is mandatory**: renders are probed against the plan (`media/render.rs::verify`).
@@ -345,8 +345,15 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
 
 ### P7 — Interop, platform, distribution
 
-- [ ] **P7.1** OpenTimelineIO export (`export kind=otio`, `.otio` JSON): clips with source
-  ranges in rational time, gaps, transitions, markers; document losses (fades → metadata).
+- [x] **P7.1 OpenTimelineIO export.** Done: `cinecut_core::otio::to_otio` (`Timeline.1` JSON:
+  V1 clips/gaps at the project rate, dissolves as centred `SMPTE_Dissolve` transitions with
+  `floor(d/2)`/`d − floor(d/2)` offsets, V2..V9 and A2 tracks with gaps, markers as `Marker.2`,
+  speed as `LinearTimeWarp`, losses in `metadata.cinecut`), `export kind=otio` (`.otio` only),
+  CLI by extension (`.otio`, also `.srt`/`.vtt`). Checked by loading with `opentimelineio`
+  (same duration). Tests: core `v1_maps_clips_gaps_and_centred_dissolves`, engine
+  `otio_export_matches_the_timeline`. Decision D25. Schema 1,310 → 1,324 tokens. Original:
+  clips with source ranges in rational time, gaps, transitions, markers; document losses
+  (fades → metadata).
 - [ ] **P7.2** EDL (CMX3600) and FCPXML export; document limitations per format.
 - [ ] **P7.3** Color: tag outputs BT.709; detect HDR (PQ/HLG) and tone-map via `zscale` when
   available, else ERROR `HDR_UNSUPPORTED`; honour SAR for anamorphic sources.

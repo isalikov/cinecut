@@ -259,3 +259,66 @@ fn dense_sheets_decode_in_one_pass_with_the_same_frames() {
         .collect();
     assert_eq!(codes, vec![15, 16, 16, 16, 17, 17, 17, 18, 18, 18]);
 }
+
+#[test]
+fn otio_export_matches_the_timeline() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = common::workdir("otio");
+    let mut e = engine(&dir);
+    eval(
+        &mut e,
+        r#"
+project(fps=30, size=(320,180))
+red = load("red.mp4")
+blue = load("blue.mp4")
+a = red | trim(0, 2s) | fade_in(0.5s)
+b = blue | trim(1s, 3s) | speed(2)
+timeline(a, dissolve(0.5s), b, gap(1s))
+pip = place(blue | trim(0, 1s) | transform(scale=0.4), at=0.5s)
+marker(1s, "beat")
+"#,
+    );
+    let r = e.export(
+        &cinecut_engine::ExportReq {
+            kind: Some("otio".into()),
+            out: Some("cut.otio".into()),
+            from: None,
+            to: None,
+        },
+        &CancelToken::new(),
+    );
+    assert!(r.ok && r.text.contains("2 tracks, 1 markers"), "{}", r.text);
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("cut.otio")).unwrap()).unwrap();
+    let v1 = doc["tracks"]["children"][0]["children"].as_array().unwrap();
+    let frames: f64 = v1
+        .iter()
+        .filter(|k| k["OTIO_SCHEMA"] != "Transition.1")
+        .map(|k| k["source_range"]["duration"]["value"].as_f64().unwrap())
+        .sum();
+    assert_eq!(frames, e.project().total_frames() as f64);
+    assert_eq!(v1[1]["OTIO_SCHEMA"], "Transition.1");
+    assert_eq!(v1[0]["metadata"]["cinecut"]["fade_in_s"], 0.5);
+    assert_eq!(v1[2]["effects"][0]["OTIO_SCHEMA"], "LinearTimeWarp.1");
+    let url = v1[0]["media_references"]["DEFAULT_MEDIA"]["target_url"]
+        .as_str()
+        .unwrap();
+    assert!(
+        url.starts_with("file://") && url.ends_with("/red.mp4"),
+        "{url}"
+    );
+    assert_eq!(doc["tracks"]["markers"][0]["name"], "beat");
+    // Only .otio is written for kind=otio.
+    let r = e.export(
+        &cinecut_engine::ExportReq {
+            kind: Some("otio".into()),
+            out: Some("cut.json".into()),
+            from: None,
+            to: None,
+        },
+        &CancelToken::new(),
+    );
+    assert!(!r.ok && r.text.contains("otio"), "{}", r.text);
+}

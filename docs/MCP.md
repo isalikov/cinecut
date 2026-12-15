@@ -15,7 +15,7 @@ Protocol: `initialize` with versions 2024-11-05, 2025-03-26, 2025-06-18, 2025-11
 
 Requests run one at a time. `notifications/cancelled` with the request id stops a running render or analysis (the FFmpeg process is killed, temporary files are removed, and the destination file is left untouched).
 
-## Tools (1,310 o200k tokens in total)
+## Tools (1,324 o200k tokens in total)
 
 ### eval `{code, strict?=true, preview?=false}`
 Runs Cine-Pipe atomically. Reply:
@@ -43,7 +43,18 @@ Returns standard image content blocks (`{"type":"image","data":<base64>,"mimeTyp
 `checkpoint` / `rollback` (name) · `undo` · `redo` · `save` / `open` (path) · `new` · `status`. Rollback restores project state only; files already exported are not touched.
 
 ### export `{kind?=final, out?, from?, to?}`
-`final` (requires `out`, project resolution, quality encode), `preview` (640 px, fast; default path in the cache), `project` (writes the `.cinecut` file), `subtitles` (writes the cues as SubRip or WebVTT by the extension of `out`; `from`/`to` shift them to the range start). Every render is verified; the reply includes frames, duration, audio rate, size and time. With `project(loudness=...)` it also reports the measured loudness, sample peak and applied gain (`loudness -14.0 LUFS, peak -7.6 dBFS (gain +7.5 dB, limit -1 dBFS)`; `structuredContent` has `loudness`, `peak_db`, `gain_db`).
+`final` (requires `out`, project resolution, quality encode), `preview` (640 px, fast; default path in the cache), `project` (writes the `.cinecut` file), `subtitles` (writes the cues as SubRip or WebVTT by the extension of `out`; `from`/`to` shift them to the range start), `otio` (writes the timeline as OpenTimelineIO JSON, `out` ending in `.otio`; see [Interchange](#interchange)). Every render is verified; the reply includes frames, duration, audio rate, size and time. With `project(loudness=...)` it also reports the measured loudness, sample peak and applied gain (`loudness -14.0 LUFS, peak -7.6 dBFS (gain +7.5 dB, limit -1 dBFS)`; `structuredContent` has `loudness`, `peak_db`, `gain_db`).
+
+## Interchange
+
+`export kind=otio` writes an OpenTimelineIO `Timeline.1` (the `.otio` JSON format), checked to load with the `opentimelineio` Python package (same duration as the Cinecut timeline):
+
+- V1 (nested sequences expanded) is a video track of clips and gaps at the project frame rate; each clip references its file (`ExternalReference`, `file://` URL) with its source range.
+- A dissolve becomes an `SMPTE_Dissolve` transition centred on a cut placed `floor(d/2)` frames into Cinecut's overlap (`in_offset = floor(d/2)`, `out_offset = d − floor(d/2)`), so the blended frames are the same.
+- Overlay tracks V2..V9 and A2 become video/audio tracks with gaps between their positioned items; timeline markers become `Marker.2` on the top-level stack.
+- Speed becomes a `LinearTimeWarp` effect (the clip's source range duration is its timeline length). Losses: fades, gain, mute, transforms and keyframes are only in each clip's `metadata.cinecut`; titles in the timeline's `metadata.cinecut`; subtitles only as a cue count; loudness targets are not exported.
+
+The CLI picks the kind by extension: `cinecut export edit.cinecut --out cut.otio` (also `.srt`/`.vtt`).
 
 ## Example session
 

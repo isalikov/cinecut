@@ -54,7 +54,8 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ✅ Linear keyframes for volume and overlay scale/position/opacity
 - ⬜ Easing curves, beat/music timing
 - ✅ SRT/WebVTT subtitle export
-- ⬜ OpenTimelineIO export, EDL
+- ✅ OpenTimelineIO export (`export kind=otio`)
+- ⬜ EDL, FCPXML
 - ⬜ Agent benchmark against raw FFmpeg on licensed real footage
 
 ## Milestone 5 — Performance and distribution ⬜

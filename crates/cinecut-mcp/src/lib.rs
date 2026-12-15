@@ -70,9 +70,9 @@ pub fn tools() -> Value {
         },
         {
             "name": "export",
-            "description": "Render and verify (frames, duration, streams) an MP4: kind=final (out required) | preview (640px, fast) | project (.cinecut file) | subtitles (out .srt/.vtt). from/to render a range. Nothing is written if verification fails.",
+            "description": "Render and verify (frames, duration, streams) an MP4: kind=final (out required) | preview (640px, fast) | project (.cinecut file) | subtitles (out .srt/.vtt) | otio (OpenTimelineIO .otio). from/to render a range. Nothing is written if verification fails.",
             "inputSchema": { "type": "object", "properties": {
-                "kind": { "type": "string", "enum": ["final", "preview", "project", "subtitles"] },
+                "kind": { "type": "string", "enum": ["final", "preview", "project", "subtitles", "otio"] },
                 "out": { "type": "string" }, "from": time, "to": time
             } }
         }
