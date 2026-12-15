@@ -1,0 +1,114 @@
+//! Trim edits against real FFmpeg: rolling a cut, slipping a clip and trimming its ends show
+//! exactly the expected source frames on each side of the cut (read through the frame code),
+//! and the timeline keeps or ripples its length as each edit says.
+
+#![allow(
+    clippy::unwrap_used,
+    reason = "integration-test helpers fail loudly by design"
+)]
+
+mod common;
+
+use cinecut_core::Rate;
+use cinecut_engine::fs::FsPolicy;
+use cinecut_engine::{Config, Engine, EvalOpts, ExportReq};
+use cinecut_media::CancelToken;
+use cinecut_media::decode::extract_frame;
+use std::path::Path;
+
+fn engine(dir: &Path) -> Engine {
+    Engine::new(Config {
+        fs: FsPolicy::new(&[dir.to_path_buf()]).unwrap(),
+        cache_dir: dir.join(".cache"),
+        project: Some(dir.join("trims.cinecut")),
+        base_dir: dir.to_path_buf(),
+    })
+    .unwrap()
+}
+
+fn eval(e: &mut Engine, code: &str) -> String {
+    let r = e.eval(code, &EvalOpts::default(), &CancelToken::new());
+    assert!(r.ok, "{}", r.text);
+    r.text
+}
+
+fn export(e: &mut Engine, out: &str) {
+    let r = e.export(
+        &ExportReq {
+            kind: Some("final".into()),
+            out: Some(out.into()),
+            from: None,
+            to: None,
+        },
+        &CancelToken::new(),
+    );
+    assert!(r.ok, "{}", r.text);
+}
+
+fn codes(e: &Engine, file: &Path, frames: &[(i64, &'static str, u32)]) {
+    for &(k, color, code) in frames {
+        let t = Rate::fps(30).frames_to_time(k);
+        let img =
+            extract_frame(e.backend().unwrap(), file, t, 320, 180, &CancelToken::new()).unwrap();
+        assert_eq!(
+            (common::read_color(&img), common::read_framecode(&img)),
+            (color, code),
+            "{} frame {k}",
+            file.display()
+        );
+    }
+}
+
+#[test]
+fn roll_slip_and_trims_move_the_cut_exactly() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = common::workdir("trims");
+    let mut e = engine(&dir);
+    eval(
+        &mut e,
+        r#"
+project(fps=30, size=(320,180))
+red = load("red.mp4")
+blue = load("blue.mp4")
+a = red | trim(0, 2s)
+b = blue | trim(1s, 3s)
+timeline(a, b)
+"#,
+    );
+    // Roll the cut 10 frames later: a shows red 0..69, b starts at blue 40; length stays 120.
+    let text = eval(&mut e, "roll(a, b, +10f)");
+    assert!(
+        text.contains("V1: a[00:00.000+70f] b[00:02.333+50f]"),
+        "{text}"
+    );
+    export(&mut e, "roll.mp4");
+    codes(
+        &e,
+        &dir.join("roll.mp4"),
+        &[(69, "red", 69), (70, "blue", 40), (119, "blue", 89)],
+    );
+
+    // Slip b 5 frames earlier (blue 35..84 in the same place), trim a's head by 1 s (V1
+    // ripples: a is red 30..69 from frame 0) and b's tail by 10 frames.
+    let text = eval(
+        &mut e,
+        "slip(b, -5f)\na = a | trim_in(+1s)\nb = b | trim_out(-10f)",
+    );
+    assert!(
+        text.contains("V1: a[00:00.000+40f] b[00:01.333+40f]"),
+        "{text}"
+    );
+    export(&mut e, "trims.mp4");
+    codes(
+        &e,
+        &dir.join("trims.mp4"),
+        &[
+            (0, "red", 30),
+            (39, "red", 69),
+            (40, "blue", 35),
+            (79, "blue", 74),
+        ],
+    );
+}

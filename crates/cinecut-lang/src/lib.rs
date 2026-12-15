@@ -55,15 +55,15 @@ pub fn parse_time(text: &str, fps: cinecut_core::Rate) -> Result<cinecut_core::T
 }
 
 /// Compact language reference (shown in the MCP `eval` tool description and `cinecut spec`).
-pub const SPEC: &str = r#"Cine-Pipe: one statement per line, # comments, a leading | continues the line above.
-Time: 2.5s 500ms 48f (frames) 1.5min 01:15.5; bare numbers are seconds; ranges are [from,to).
+pub const SPEC: &str = r#"One statement per line, # comments, a leading | continues the line above.
+Time: 2.5s 500ms 48f (frames) 1.5min 01:15.5; bare numbers are seconds; ranges [from,to).
 a = load("a.mp4")   import (never modifies sources)
 c = a | trim(from, to)   source time; trim(from, dur=3s); on a clip: clip-relative
-c = a | shot(3)   3rd detected shot (needs watch mode="shots")
+c = a | shot(3)   3rd shot (needs watch mode="shots")
 c = a | phrase("lazy dog", n=2)   spoken words (needs inspect q=transcript)
-| mute | volume(-6db) | volume(keys=[(0s,-20db),(2s,0db)]) | fade_in(0.5s) | fade_out(1s) | fade(0.3s) | speed(2)
-timeline(c1, gap(1s), c2, dissolve(0.5s), c3)   set V1 (asset = whole file); append(c3) insert(c, after=|before=|at=N) remove(c|N) split(c, at=1s)
-pip = place(c | transform(scale=0.4, pos=(0.75,0.25), opacity=0.8, crop=(l,t,r,b)), at=1s, track="V2")   over V1 on V2..V9; scale/pos/opacity also take keys
+| mute | volume(-6db) | volume(keys=[(0s,-20db),(2s,0db)]) | fade_in(0.5s) | fade_out(1s) | speed(2) | trim_in(+0.5s) | trim_out(-1s)
+timeline(c1, gap(1s), c2, dissolve(0.5s), c3)   set V1 (asset = whole file); append(c3) insert(c, after=|before=|at=N) remove(c|N) split(c, at=1s) roll(a, b, 5f) slip(c, 5f)
+pip = place(c | transform(scale=0.4, pos=(0.75,0.25), crop=(l,t,r,b)), at=1s, track="V2")   over V1 on V2..V9; scale/pos/opacity also take keys
 bed = music(song, at=2s, fade_out=2s)   music on A2; remove_music(bed)
 t = title("Hi", at=2s, dur=3s, fade=0.3s)   text on T1; remove_title(t)
 subtitles("subs.srt") or subtitles(from=a)   cues, burned in; export kind=subtitles out=x.srt
@@ -205,6 +205,12 @@ cut = place(broll | trim(0, 3s) | mute, at=10s)    no transform: fitted into the
 const TOPIC_EDITING: &str = r#"Editing operations
 split(c, at=1.5s)   cut the named clip c at 1.5 s from its start (timeline time, rounded to a frame) into c_a and c_b; they replace c everywhere it is used (V1, overlay tracks, A2) and c is deleted. Both keep the source, speed, gain, mute and transform; c_a keeps the fade-in, c_b the fade-out; keyframes are split so both halves play the same curves. The render does not change (a sped clip's time-stretched sound meets with a slight phase jump at the cut). Errors: at not inside the clip (1 frame .. length - 1 frame), c_a/c_b already taken, an unnamed or modified clip.
 Then edit the halves by name: c_b = c_b | trim(0.5s), remove(c_a), insert(gap(1s), after=c_a), timeline(c_b, c_a).
+Edits relative to the cut (amounts are timeline time, so at 2x speed 1s is 2 s of source; +/- signs as written):
+c = c | trim_in(+0.5s)   start 0.5 s later (negative: earlier); V1 is magnetic, so everything after it moves (ripple). Keyframes stay with the material.
+c = c | trim_out(-12f)   end 12 frames earlier (positive: later), rippling likewise.
+roll(a, b, +5f)          move the cut between adjacent V1 clips a and b (a dissolve between them may stay): a ends 5 frames later, b starts 5 frames later; the timeline length stays.
+slip(c, +10f)            play c's source 10 frames later (in and out move together); its length and position stay.
+Errors when an edit leaves less than a frame; OUT_OF_RANGE/BAD_RANGE when it runs past the source.
 remove(c|N) takes a clip off V1 and the overlay tracks (the clip stays; del("c") deletes it); insert(item, at=N|before=c|after=c); append(...); timeline(...) replaces V1."#;
 
 #[cfg(test)]

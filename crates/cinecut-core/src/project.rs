@@ -277,6 +277,29 @@ impl Keys {
 }
 
 impl Keys {
+    /// The keys after moving the clip's start by `d` of timeline time (a head trim), so they
+    /// stay with the material: later starts drop the keys before it (keeping the value
+    /// there), earlier starts move every key later.
+    pub fn shifted(&self, d: Time) -> Keys {
+        if d.0 > 0 {
+            return self.split(d).1;
+        }
+        let back = Time(-d.0);
+        let mut k = self.clone();
+        for key in k
+            .volume
+            .iter_mut()
+            .chain(&mut k.scale)
+            .chain(&mut k.opacity)
+        {
+            key.at = key.at.saturating_add(back);
+        }
+        for key in &mut k.pos {
+            key.at = key.at.saturating_add(back);
+        }
+        k
+    }
+
     /// Split at clip-local time `cut`: the keys before it (plus the value at `cut`, so the
     /// first part's curve is unchanged) and the keys after it shifted to start at 0 (with the
     /// value at `cut` as their first key).
@@ -1762,6 +1785,31 @@ mod tests {
             }]
         );
         assert!(d.split(0, fps, ("x", "y")).is_none() && d.split(120, fps, ("x", "y")).is_none());
+    }
+
+    #[test]
+    fn head_trims_keep_keys_on_the_material() {
+        let k = Keys {
+            volume: vec![
+                Key {
+                    at: Time::ZERO,
+                    v: -20.0,
+                },
+                Key {
+                    at: Time::from_secs(2),
+                    v: 0.0,
+                },
+            ],
+            ..Keys::default()
+        };
+        let later = k.shifted(Time::from_secs(1));
+        assert_eq!(
+            later.volume.iter().map(|k| (k.at, k.v)).collect::<Vec<_>>(),
+            vec![(Time::ZERO, -10.0), (Time::from_secs(1), 0.0)]
+        );
+        let earlier = k.shifted(Time::from_millis(-500));
+        assert_eq!(earlier.volume[0].at, Time::from_millis(500));
+        assert!(Keys::default().shifted(Time::from_secs(1)).is_empty());
     }
 
     #[test]

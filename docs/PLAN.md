@@ -29,7 +29,7 @@ when an item lands.
   (`FUNCTIONS`/`PIPE_OPS`, `Ev::call`/`Ev::pipe`), the GBNF if syntax changes
   (`grammar/cine_pipe.gbnf`), `docs/LANGUAGE.md`, and either `SPEC` or a topic in
   `cinecut-lang/src/lib.rs`. Keep `SPEC` under ~1.7 KB (test `spec_is_compact`); put detail in topics.
-- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1, 1,115 after P1, 1,198 after P2 1,243 after P3.2, 1,252 after P3, 1,293 after P4.1, 1,289 after P4.2, 1,296 after P4 and after P5.1 (`SPEC` is at 1,678 of its 1,700 bytes; consolidate before adding more lines)
+- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1, 1,115 after P1, 1,198 after P2 1,243 after P3.2, 1,252 after P3, 1,293 after P4.1, 1,289 after P4.2, 1,296 after P4 and P5.1, 1,307 after P5.2 (`SPEC` is at 1,688 of its 1,700 bytes; consolidate before adding more lines)
   (measure with `benchmarks/schema_tokens.py`); do not grow it by more than ~150 tokens per
   milestone. Prefer new `watch` modes / `inspect` queries / language functions over new tools.
 - **Verification is mandatory**: renders are probed against the plan (`media/render.rs::verify`).
@@ -272,7 +272,12 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
   time-stretched sound meets with a phase jump within 1 dB at the cut), core/lang tests. Topic
   `editing`, decision D22. Original: `split(clip, at=)` (creates two clips with stable ids
   `name_a`/`name_b`).
-- [ ] **P5.2** Trim edits relative to the cut: `| trim_in(+0.5s)`, `| trim_out(-1s)`; ripple is the
+- [x] **P5.2 Trim edits relative to the cut.** Done: unary `+` (parser, GBNF), `| trim_in(d)` /
+  `| trim_out(d)` (timeline time scaled by speed; `trim_in` keeps keyframes on the material via
+  `Keys::shifted`), `roll(a, b, d)` (adjacent on V1, a dissolve between allowed; length stays),
+  `slip(c, d)`; errors when less than a frame is left. Ripple comes from the magnetic V1.
+  Tests: `tests/trims.rs` (frame codes on both sides of the cut after each edit), lang/core
+  tests. Topic `editing`. Original: `| trim_in(+0.5s)`, `| trim_out(-1s)`; ripple is the
   default on V1 (magnetic), roll/slip as explicit ops `roll(a, b, +5f)`, `slip(c, +10f)`.
 - [ ] **P5.3** Markers `marker(at, "label")` on the timeline, listed in `inspect q=timeline`,
   exported to OTIO.

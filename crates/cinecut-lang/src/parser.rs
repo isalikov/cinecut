@@ -220,6 +220,14 @@ impl Parser {
     }
 
     fn unary(&mut self) -> Result<Expr, LangError> {
+        // A leading `+` only marks a signed amount (`trim_in(+0.5s)`).
+        if *self.peek() == Tok::Plus {
+            self.bump();
+            self.enter()?;
+            let inner = self.unary();
+            self.depth -= 1;
+            return inner;
+        }
         if *self.peek() == Tok::Minus {
             let span = self.bump().1;
             self.enter()?;
@@ -349,6 +357,13 @@ mod tests {
 
     #[test]
     fn precedence_and_tuples() {
+        let plus = parse("x = +0.5s\ny = 2s + +1s").unwrap();
+        match &plus.stmts[0].kind {
+            StmtKind::Assign { expr, .. } => {
+                assert!(matches!(expr.kind, ExprKind::Num { .. }), "{expr:?}")
+            }
+            other => panic!("{other:?}"),
+        }
         let p = parse("x = 1s + 2 * 3s - 1s\nsize = (1920, 1080)\nm = op | mute").unwrap();
         match &p.stmts[0].kind {
             StmtKind::Assign { expr, .. } => {

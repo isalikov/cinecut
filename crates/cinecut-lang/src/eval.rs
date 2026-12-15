@@ -53,6 +53,8 @@ pub const FUNCTIONS: &[&str] = &[
     "remove_music",
     "place",
     "split",
+    "roll",
+    "slip",
     "dissolve",
     "title",
     "remove_title",
@@ -70,6 +72,8 @@ pub const PIPE_OPS: &[&str] = &[
     "fade",
     "transform",
     "speed",
+    "trim_in",
+    "trim_out",
 ];
 const UNITS: &str = "s, ms, f (timeline frames), min, db, %";
 const MAX_STEPS: usize = 200_000;
@@ -847,6 +851,7 @@ impl Ev<'_> {
             "music" => self.music(a, bind),
             "place" => self.place(a, bind),
             "split" => self.split(a),
+            "roll" | "slip" => self.roll_slip(&call.name, a),
             "subtitles" => self.subtitles(a),
             "remove_subtitles" => {
                 a.check(0, &[])?;
@@ -1154,6 +1159,27 @@ impl Ev<'_> {
                         c.clip.keys.volume = keys;
                         c.clip.gain_db = 0.0;
                     }
+                }
+                Ok(Val::Clip(c))
+            }
+            "trim_in" | "trim_out" => {
+                rest.check(1, &["by"])?;
+                let (v, sp) = rest.req(0, "by")?;
+                let d = self.to_time(&v, sp, "trim amount (timeline time, e.g. +0.5s or -12f)")?;
+                let mut c = cv.ok_or_else(|| LangError::new(span, "trim needs a clip"))?;
+                c.id = None;
+                let ds = c.clip.speed.src(d);
+                if op.name == "trim_in" {
+                    c.clip.src_in = c.clip.src_in.saturating_add(ds);
+                    c.clip.keys = Box::new(c.clip.keys.shifted(d));
+                } else {
+                    c.clip.src_out = c.clip.src_out.saturating_add(ds);
+                }
+                if c.clip.frames(self.fps()) < 1 {
+                    return Err(LangError::new(
+                        sp,
+                        format!("{}({d}) leaves less than a frame of the clip", op.name),
+                    ));
                 }
                 Ok(Val::Clip(c))
             }
@@ -1909,6 +1935,86 @@ impl Ev<'_> {
                 "pos must be (x, y): the picture's centre as fractions of the frame",
             )),
         }
+    }
+
+    /// `roll(a, b, d)`: move the cut between adjacent V1 clips `a` and `b` by `d` of timeline
+    /// time (`a` ends later, `b` starts later; the timeline length stays). `slip(c, d)`: play
+    /// `c`'s source `d` later (in and out move together; length and position stay).
+    fn roll_slip(&mut self, name: &str, a: Args) -> Result<Val, LangError> {
+        let roll = name == "roll";
+        if roll {
+            a.check(3, &["a", "b", "by"])?;
+        } else {
+            a.check(2, &["clip", "by"])?;
+        }
+        let named = |ev: &Self, (v, sp): (Val, Span)| -> Result<String, LangError> {
+            match &v {
+                Val::Clip(ClipVal { id: Some(id), clip }) if ev.p.clips.get(id) == Some(clip) => {
+                    Ok(id.clone())
+                }
+                other => Err(LangError::new(
+                    sp,
+                    format!("{name}() takes named clips, got a {}", other.kind()),
+                )),
+            }
+        };
+        let first = named(self, a.req(0, if roll { "a" } else { "clip" })?)?;
+        let second = if roll {
+            Some(named(self, a.req(1, "b")?)?)
+        } else {
+            None
+        };
+        let (dv, dsp) = a.req(if roll { 2 } else { 1 }, "by")?;
+        let d = self.to_time(&dv, dsp, "amount (timeline time, e.g. +5f or -0.2s)")?;
+        let fps = self.fps();
+        let too_short = |id: &str| {
+            LangError::new(
+                dsp,
+                format!("{name}({d}) leaves less than a frame of '{id}'"),
+            )
+        };
+        match second {
+            Some(b) => {
+                let items = &self.p.main_track().items;
+                let adjacent = items.iter().enumerate().any(|(i, it)| {
+                    matches!(it, Item::Clip { clip } if *clip == first)
+                        && match items.get(i + 1) {
+                            Some(Item::Clip { clip }) => *clip == b,
+                            Some(Item::Transition { .. }) => {
+                                matches!(items.get(i + 2), Some(Item::Clip { clip }) if *clip == b)
+                            }
+                            _ => false,
+                        }
+                });
+                if !adjacent {
+                    return Err(LangError::new(
+                        a.span,
+                        format!("roll() needs '{first}' directly followed by '{b}' on V1"),
+                    ));
+                }
+                let mut ca = self.p.clips[&first].clone();
+                let mut cb = self.p.clips[&b].clone();
+                ca.src_out = ca.src_out.saturating_add(ca.speed.src(d));
+                cb.src_in = cb.src_in.saturating_add(cb.speed.src(d));
+                cb.keys = Box::new(cb.keys.shifted(d));
+                if ca.frames(fps) < 1 {
+                    return Err(too_short(&first));
+                }
+                if cb.frames(fps) < 1 {
+                    return Err(too_short(&b));
+                }
+                self.p.clips.insert(first, ca);
+                self.p.clips.insert(b, cb);
+            }
+            None => {
+                let mut c = self.p.clips[&first].clone();
+                let ds = c.speed.src(d);
+                c.src_in = c.src_in.saturating_add(ds);
+                c.src_out = c.src_out.saturating_add(ds);
+                self.p.clips.insert(first, c);
+            }
+        }
+        Ok(Val::Unit)
     }
 
     /// `split(c, at=1.5s)`: cut a named clip `at` (clip-local timeline time, rounded to a frame)

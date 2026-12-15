@@ -47,6 +47,8 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 | `append(items...)` | add to the end |
 | `insert(item, at=N \| before=clip \| after=clip)` | insert (1-based `at`) |
 | `remove(clip \| N)` | remove every use of a clip on V1 and the overlay tracks, or the V1 item at position N (the clip stays in the project); a removed clip takes the dissolves touching it along |
+| `roll(a, b, d)` | move the cut between adjacent V1 clips by `d` (timeline length stays); see [Edits relative to the cut](#edits-relative-to-the-cut) |
+| `slip(clip, d)` | play a clip's source `d` later (in and out together; length and position stay) |
 | `split(clip, at=d)` | cut a named clip `d` after its start (timeline time, rounded to a frame) into `clip_a` and `clip_b`, which replace it on every track; see [Split](#split) |
 | `dissolve(d)` | a cross-dissolve of length `d`, used as an item between two clips; see [Dissolves](#dissolves) |
 | `music(source, at=0s, volume=-18db, fade_in=, fade_out=)` | place a clip on the A2 music track at timeline time `at` (`source`: an asset = its whole audio, or a clip); see [Audio track](#audio-track-a2) |
@@ -71,6 +73,7 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 | `mute` / `mute(false)` | clip/asset | silence the clip's audio |
 | `volume(db)` / `volume(keys=[(t, db), ...])` | clip/asset | gain in dB (−100..40), or linear gain keyframes; see [Keyframes](#keyframes) |
 | `fade_in(d)`, `fade_out(d)`, `fade(d)` | clip/asset | video fade from/to black + audio fade, frame- and sample-exact (on overlay tracks: an alpha fade) |
+| `trim_in(d)` / `trim_out(d)` | clip | move the in / out point by `d` of timeline time (`+` later, `-` earlier); on V1 the rest ripples |
 | `speed(factor)` | clip/asset | play `factor` times as fast (0.1..10; `2` = double speed, `0.5` = half); see [Speed](#speed) |
 | `transform(scale=, pos=(x,y), opacity=, crop=(l,t,r,b))` | clip/asset | size, position, opacity and crop of a clip on an overlay track (scale/pos/opacity also take keyframes); `transform()` removes it |
 
@@ -98,6 +101,20 @@ remove(interview_a)
 - `clip_a` and `clip_b` replace every use of the clip — on V1 (dissolves around it stay around the pair), on overlay tracks (`clip_b` placed where `clip_a` ends) and on A2 — and the original clip is deleted. Both keep the source, speed, gain, mute and transform; `clip_a` keeps the fade-in, `clip_b` the fade-out; keyframes are split so both halves play the same curves.
 - The render does not change: the halves show exactly the frames the clip showed (also for sped or rate-converted clips, whose second half starts between source frames). A sped clip's time-stretched sound meets with a slight phase jump at the cut (measured within 1 dB of a pure tone in the 40 ms across it).
 - Errors: `at` outside the clip, `clip_a`/`clip_b` already taken, an unnamed or modified clip (`split(c | trim(...), ...)`).
+
+## Edits relative to the cut
+
+```python
+a = a | trim_in(+0.5s)     # a starts 0.5 s later; V1 is magnetic, so everything after it moves up
+a = a | trim_out(-12f)     # a ends 12 frames earlier
+roll(a, b, +5f)            # the cut between a and b moves 5 frames later; the timeline length stays
+slip(c, -10f)              # c shows source 10 frames earlier, in the same place and length
+```
+
+- Amounts are timeline time (frames are timeline frames; at 2x speed `1s` moves 2 s of source); a leading `+` is allowed.
+- `trim_in` keeps keyframes with the material (a later start drops the keys before it, keeping the value there); `trim_out` does not touch them.
+- `roll(a, b, d)` needs `b` directly after `a` on V1 (a dissolve between them stays); `slip` keeps keyframes where they are.
+- An edit that leaves less than a frame is an error; running past the source is `OUT_OF_RANGE` (strict eval rolls it back).
 
 ## Speed
 
@@ -256,7 +273,7 @@ stmt     := IDENT '=' expr | expr
 expr     := sum ('|' IDENT args?)*
 sum      := term (('+'|'-') term)*
 term     := unary (('*'|'/') unary)*
-unary    := '-' unary | atom
+unary    := ('-' | '+') unary | atom
 atom     := NUMBER UNIT? | CLOCK | STRING | 'true' | 'false' | IDENT args? | list | '(' expr (',' expr)* ','? ')'
 list     := '[' (expr (',' expr)* ','?)? ']'
 args     := '(' (arg (',' arg)* ','?)? ')'

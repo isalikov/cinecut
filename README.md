@@ -61,7 +61,7 @@ Exit codes: 0 ok, 1 error, 2 usage, 3 invalid edit or lint errors, 4 FFmpeg miss
 { "mcpServers": { "cinecut": { "command": "/path/to/cinecut", "args": ["mcp", "--root", "/path/to/project", "--project", "/path/to/project/edit.cinecut"] } } }
 ```
 
-Five tools, 1,296 `o200k` tokens of schema in total (measured with `benchmarks/schema_tokens.py`; the `eval` description includes the whole language reference):
+Five tools, 1,307 `o200k` tokens of schema in total (measured with `benchmarks/schema_tokens.py`; the `eval` description includes the whole language reference):
 
 | tool | purpose |
 |---|---|
@@ -93,6 +93,7 @@ Why this shape and what was learned from Sculta: [docs/ARCHITECTURE.md](docs/ARC
 - Titles: an integration test reads the pixel inside a title's box frame by frame — absent the frame before, alpha 0 on the first fade frame, 0.5 half way, fully drawn to its last frame, absent after — at the position the shared layout computes, and a range render that starts inside the fade continues it.
 - Overlays: integration tests read the frame code of a full-frame cutaway on V2 (blue source frames 30–44 on timeline frames 15–29, red before and after), measure its tone in the mix (and its absence when muted), read the pixel of a half-size, half-transparent picture in picture frame by frame through its alpha fade (also in a range that starts inside the fade), check that V3 draws over V2 and that crop removes the cropped half, and check lint for a picture leaving the frame and for overlapping items.
 - Speed: integration tests read the frame code of a 2x clip (every second source frame) and a 0.5x clip (every frame twice), measure that the sound keeps its pitch and level, and check that ranges starting inside a sped clip, or inside a 25 fps clip in a 30 fps timeline, show exactly the full render's frames; music and overlays at speed are checked the same way.
+- Trim edits: an integration test reads the frame codes on both sides of the cut after `roll`, `slip`, `trim_in` and `trim_out`.
 - Split: an integration test renders a sped clip with fades and a volume ramp and an overlay with keyed scale before and after `split()` and finds the same frame codes, pixels and levels.
 - Keyframes: an integration test measures a −20→0 dB volume ramp along its way (−33.1/−28.1/−23.1/−18.1 dB on a −18.1 dB tone) and the box position, size and blend of a picture in picture with keyed scale, position and opacity on its key frames and half way, also in a range that starts inside the keys.
 - Subtitles: burned-in cues are checked pixel by pixel on their first and last frames, the SRT/VTT export is compared byte for byte (also for a range), and transcript cues are checked to follow a re-trim.
@@ -102,7 +103,7 @@ Why this shape and what was learned from Sculta: [docs/ARCHITECTURE.md](docs/ARC
 - Every render is probed after encoding (frame count, duration, size, rate, audio stream); a render that does not match the plan is deleted and reported, never moved into place.
 - Integrated loudness matches FFmpeg's `ebur128` filter on the demo output (−14.9 LUFS both).
 - Transcripts: a stub `whisper-cli` in CI checks what whisper.cpp receives (16 kHz mono, long silences removed) and that word times map back to source time; with a real model (`CINECUT_WHISPER_MODEL`) a test finds the words of synthetic speech and the first word where the speech starts, after 2 s of silence, and `phrase("lazy dog")` selects exactly those words. A mock backend tests `phrase()`, `CUT_IN_SPEECH`, transcript lines in `watch` (including timeline times on a rendered preview) and search.
-- 164 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
+- 167 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
 
 ## Benchmarks (measured)
 
@@ -117,7 +118,7 @@ Apple M3 Pro, macOS 27.0, FFmpeg 9.0.2, release build, synthetic demo media (`sc
 | eval a 4-clip timeline (process start to saved project) | 146 ms |
 | preview render of a 13 s timeline at 640x360, verified | 0.79 s (16.4x realtime) |
 | final render, 13 s at 1280x720 libx264 crf 18, verified | 2.74 s (4.7x realtime) |
-| MCP tool schemas (`tools/list`, o200k) | 1,296 tokens |
+| MCP tool schemas (`tools/list`, o200k) | 1,307 tokens |
 
 No agent-efficiency comparison against raw FFmpeg has been run yet; the protocol for it is in [benchmarks/README.md](benchmarks/README.md).
 

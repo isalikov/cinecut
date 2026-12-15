@@ -40,7 +40,8 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ✅ Clip speed (`speed()`: exact ratio, frame mapping like rate conversion, pitch-preserving `atempo`, frame-exact ranges)
 - ⬜ Other transitions
 - ✅ `split(clip, at=)` into stable halves on every track, render-identical
-- ⬜ Trim/roll/slip edits, markers, nested sequences
+- ✅ Edits relative to the cut: `trim_in`/`trim_out` (ripple on V1), `roll`, `slip`
+- ⬜ Markers, nested sequences
 - ⬜ Revision-aware incremental render planning
 
 ## Milestone 4 — Professional workflow ⬜

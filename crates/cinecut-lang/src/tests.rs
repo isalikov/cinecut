@@ -1143,3 +1143,53 @@ split(bed, at=1s)
     assert!(err("split(city, at=1s)").contains("takes a named clip"));
     assert!(err("c_a_a = 1\nsplit(c_a, at=0.5s)").contains("'c_a_a' already exists"));
 }
+
+#[test]
+fn trim_roll_and_slip_relative_to_the_cut() {
+    let out = run(r#"
+project(fps=30)
+city = load("city.mp4")
+a = city | trim(2s, 4s)
+b = city | trim(10s, 12s) | volume(keys=[(0s, -20db), (2s, 0db)])
+c = city | trim(15s, 16s) | speed(2)
+timeline(a, dissolve(0.5s), b, c)
+a = a | trim_in(+0.5s) | trim_out(-12f)
+c = c | trim_out(+0.5s)
+roll(a, b, -5f)
+slip(c, +3f)
+"#)
+    .unwrap();
+    let p = out.project;
+    let f = |s: &str| Time::parse_secs(s).unwrap();
+    // a: in +0.5 s, out -0.4 s, then rolled 5 frames earlier.
+    assert_eq!(
+        (p.clips["a"].src_in, p.clips["a"].src_out),
+        (f("2.5"), f("3.433333333"))
+    );
+    // b starts 5 frames earlier; its keys move with the material.
+    assert_eq!(p.clips["b"].src_in, f("9.833333333"));
+    assert_eq!(p.clips["b"].keys.volume[0].at, Time(117_600_000));
+    // c at 2x: +0.5 s of timeline is 1 s of source; slip moves both ends 3 frames (6 of source).
+    assert_eq!(
+        (p.clips["c"].src_in, p.clips["c"].src_out),
+        (f("15.2"), f("17.2"))
+    );
+    assert!(codes(&p).is_empty(), "{:?}", codes(&p));
+    let mut host = FakeHost::new();
+    let mut err = |src: &str| eval_source(&p, src, &mut host).unwrap_err();
+    assert!(err("a = a | trim_in(5s)").contains("leaves less than a frame"));
+    assert!(err("roll(b, a, 1f)").contains("'b' directly followed by 'a'"));
+    assert!(err("roll(a, b, 100s)").contains("leaves less than a frame of 'b'"));
+    assert!(err("slip(city, 1f)").contains("takes named clips"));
+    assert!(err("a = a | trim_in()").contains("missing argument 'by'"));
+    // Rolling the cut keeps the timeline length; trimming the head of a clip ripples V1.
+    let before = p.total_frames();
+    let rolled = eval_source(&p, "roll(b, c, +2f)", &mut host)
+        .unwrap()
+        .project;
+    assert_eq!(rolled.total_frames(), before);
+    let rippled = eval_source(&p, "b = b | trim_in(+10f)", &mut host)
+        .unwrap()
+        .project;
+    assert_eq!(rippled.total_frames(), before - 10);
+}
