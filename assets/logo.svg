@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title">
+  <title id="title">Cinecut — command line video editing</title>
+  <rect x="0" y="0" width="512" height="512" rx="104" fill="#17191F"/>
+  <path d="M132 160 L238 256 L132 352" fill="none" stroke="#F5F4EF" stroke-width="42" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M279 325 H329 L308 367 H279 Q269 367 269 357 V335 Q269 325 279 325Z" fill="#F5F4EF"/>
+  <path d="M345 325 H379 Q389 325 389 335 V357 Q389 367 379 367 H324Z" fill="#FF7548"/>
+</svg>

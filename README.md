@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/logo.png" alt="Cinecut logo" width="88" height="88">
+  <img src="assets/logo.svg" alt="Cinecut logo" width="88" height="88">
 </p>
 
 <h1 align="center">Cinecut</h1>
