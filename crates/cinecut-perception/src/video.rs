@@ -6,14 +6,18 @@
 //! - hard cuts (adaptive frame-difference + histogram-change detector),
 //! - black ranges (dark and flat frames),
 //! - frozen ranges (near-identical consecutive frames, excluding black),
-//! - per-shot motion (mean absolute frame difference) and exposure (mean luma).
-//!
-//! Gradual transitions (dissolves, fades) are not detected as cuts in v0.1.
+//! - per-shot motion (mean absolute frame difference) and exposure (mean luma),
+//! - gradual transitions: dissolves and fades over 6 frames to 3 s that move monotonically
+//!   and in a straight line away from the first frame (on a 16x9 thumbnail, the frames in
+//!   between lie between the ends, as a blend's do: d(a,m) + d(m,b) ≈ d(a,b); a camera move or
+//!   zoom does not). A fade has a black end; a dissolve has a dip in contrast half way (a blend
+//!   of two unrelated pictures has less contrast than either; an exposure ramp does not). A
+//!   gradual transition splits shots at its middle.
 
 use cinecut_core::time::Time;
 use serde::{Deserialize, Serialize};
 
-pub const ANALYSIS_VERSION: u32 = 1;
+pub const ANALYSIS_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FrameStat {
@@ -26,6 +30,38 @@ pub struct FrameStat {
     pub mad: f32,
     /// L1 distance between 16-bin luma histograms of this and the previous frame (0..2).
     pub hist: f32,
+    /// A 16x9 thumbnail of the frame (block means of the analysis frame).
+    pub thumb: [u8; THUMB],
+}
+
+/// Thumbnail size used to follow gradual changes (16x9).
+pub const THUMB: usize = 144;
+
+/// A gradual transition found in the source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GradualKind {
+    Dissolve,
+    FadeIn,
+    FadeOut,
+}
+
+impl GradualKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            GradualKind::Dissolve => "dissolve",
+            GradualKind::FadeIn => "fade in",
+            GradualKind::FadeOut => "fade out",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Gradual {
+    pub kind: GradualKind,
+    /// The first and the last frame of the change (`end` is the frame after it).
+    pub start: Time,
+    pub end: Time,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50,6 +86,9 @@ pub struct VideoAnalysis {
     pub shots: Vec<Shot>,
     pub black: Vec<(Time, Time)>,
     pub frozen: Vec<(Time, Time)>,
+    /// Dissolves and fades (absent in analyses cached before version 2).
+    #[serde(default)]
+    pub gradual: Vec<Gradual>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -61,6 +100,11 @@ pub struct VideoParams {
     pub min_black: Time,
     pub freeze_mad: f32,
     pub min_freeze: Time,
+    /// Gradual transitions: at least this many frames, at most this long, at least this
+    /// much mean absolute change (0..255) between their ends.
+    pub gradual_frames: usize,
+    pub max_gradual: Time,
+    pub gradual_change: f32,
 }
 
 impl Default for VideoParams {
@@ -72,6 +116,9 @@ impl Default for VideoParams {
             min_black: Time::from_millis(100),
             freeze_mad: 0.4,
             min_freeze: Time::from_millis(1000),
+            gradual_frames: 6,
+            max_gradual: Time::from_secs(3),
+            gradual_change: 8.0,
         }
     }
 }
@@ -134,6 +181,7 @@ impl VideoAnalyzer {
             std: var.sqrt() as f32,
             mad,
             hist: hd,
+            thumb: thumbnail(px, self.w, self.h),
         });
         self.prev = Some(px.to_vec());
         self.prev_hist = hist;
@@ -220,6 +268,116 @@ pub fn detect_cuts(stats: &[FrameStat], params: &VideoParams) -> Vec<usize> {
     cuts
 }
 
+/// Block means of a `w` x `h` frame on a 16x9 grid.
+fn thumbnail(px: &[u8], w: usize, h: usize) -> [u8; THUMB] {
+    let mut sum = [0u32; THUMB];
+    let mut cnt = [0u32; THUMB];
+    for (i, &p) in px.iter().enumerate() {
+        let (x, y) = (i % w.max(1), i / w.max(1));
+        let k = (y * 9 / h.max(1)).min(8) * 16 + (x * 16 / w.max(1)).min(15);
+        sum[k] += p as u32;
+        cnt[k] += 1;
+    }
+    let mut out = [0u8; THUMB];
+    for k in 0..THUMB {
+        out[k] = (sum[k] / cnt[k].max(1)) as u8;
+    }
+    out
+}
+
+/// Mean absolute difference of two thumbnails (0..255).
+fn tdist(a: &FrameStat, b: &FrameStat) -> f32 {
+    let d: u32 = a
+        .thumb
+        .iter()
+        .zip(&b.thumb)
+        .map(|(x, y)| x.abs_diff(*y) as u32)
+        .sum();
+    d as f32 / THUMB as f32
+}
+
+/// The frames between `i` and `j` lie on the straight path between them (as a blend's do),
+/// checked at a quarter, half and three quarters.
+fn collinear(stats: &[FrameStat], i: usize, j: usize) -> bool {
+    let total = tdist(&stats[i], &stats[j]);
+    [1, 2, 3].iter().all(|q| {
+        let k = i + (j - i) * q / 4;
+        let (a, b) = (tdist(&stats[i], &stats[k]), tdist(&stats[k], &stats[j]));
+        a + b <= total * 1.15 + 1.0 && (a - total * *q as f32 / 4.0).abs() <= total * 0.2 + 1.0
+    })
+}
+
+/// Dissolves and fades: windows of `gradual_frames` frames to `max_gradual` without a hard
+/// cut, in which every frame changes (MAD >= 0.5), the thumbnail moves monotonically away
+/// from the first frame by at least `gradual_change` in total and the frames lie on the
+/// straight path between the ends (`collinear`). A window ending (starting) on black is a fade
+/// out (in); otherwise it is a dissolve only when the contrast half way dips below 90 % of the
+/// mean of its ends and the mean luma half way lies near the mean of its ends.
+pub fn detect_gradual(stats: &[FrameStat], cuts: &[usize], params: &VideoParams) -> Vec<Gradual> {
+    let is_black = |s: &FrameStat| s.luma <= params.black_luma && s.std <= params.black_std;
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + params.gradual_frames < stats.len() {
+        // Extend while the frames keep moving away from the first one.
+        let (mut j, mut drift) = (i, 0.0f32);
+        while j + 1 < stats.len() {
+            let s = &stats[j + 1];
+            if s.mad < 0.5 || s.pts.saturating_sub(stats[i].pts) > params.max_gradual {
+                break;
+            }
+            let d = tdist(&stats[i], s);
+            if d + 0.5 < drift {
+                break;
+            }
+            drift = drift.max(d);
+            j += 1;
+        }
+        // The longest straight stretch from i (a hard cut inside is never straight).
+        while j - i >= params.gradual_frames && !collinear(stats, i, j) {
+            j -= 1;
+        }
+        // Drop slow frames at either end (camera motion around a blend moves less per frame
+        // than the blend itself).
+        if j - i >= params.gradual_frames {
+            let mut steps: Vec<f32> = (i..j).map(|k| tdist(&stats[k], &stats[k + 1])).collect();
+            let med = median(&mut steps);
+            while j > i && tdist(&stats[i], &stats[i + 1]) < 0.5 * med {
+                i += 1;
+            }
+            while j > i && tdist(&stats[j - 1], &stats[j]) < 0.5 * med {
+                j -= 1;
+            }
+        }
+        let _ = cuts;
+        if j - i >= params.gradual_frames && tdist(&stats[i], &stats[j]) >= params.gradual_change {
+            let (a, b, m) = (&stats[i], &stats[j], &stats[(i + j) / 2]);
+            let kind = match (is_black(a), is_black(b)) {
+                (false, true) => Some(GradualKind::FadeOut),
+                (true, false) => Some(GradualKind::FadeIn),
+                (false, false) => {
+                    let dip = m.std < 0.9 * (a.std + b.std) / 2.0;
+                    let blend = (m.luma - (a.luma + b.luma) / 2.0).abs()
+                        <= 0.25 * (a.luma - b.luma).abs() + 3.0;
+                    (dip && blend).then_some(GradualKind::Dissolve)
+                }
+                (true, true) => None,
+            };
+            if let Some(kind) = kind {
+                let end = stats.get(j + 1).map(|s| s.pts).unwrap_or(b.pts);
+                out.push(Gradual {
+                    kind,
+                    start: a.pts,
+                    end,
+                });
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
 fn runs(
     stats: &[FrameStat],
     end: Time,
@@ -251,9 +409,30 @@ fn runs(
 
 pub fn analyze(stats: &[FrameStat], duration: Time, params: &VideoParams) -> VideoAnalysis {
     let end = duration.max(stats.last().map(|s| s.pts).unwrap_or(Time::ZERO));
-    let cuts = detect_cuts(stats, params);
+    let mut cuts = detect_cuts(stats, params);
+    let gradual = detect_gradual(stats, &cuts, params);
+    // A hard cut found inside a gradual transition is part of it.
+    cuts.retain(|&c| {
+        !gradual
+            .iter()
+            .any(|g| stats[c].pts >= g.start && stats[c].pts < g.end)
+    });
+    // A gradual transition splits shots at its middle frame.
     let mut bounds = vec![0usize];
     bounds.extend(cuts.iter().copied());
+    for g in &gradual {
+        let lo = stats.iter().position(|s| s.pts >= g.start).unwrap_or(0);
+        let hi = stats
+            .iter()
+            .position(|s| s.pts >= g.end)
+            .unwrap_or(stats.len());
+        let mid = (lo + hi) / 2;
+        if mid > 0 && mid < stats.len() {
+            bounds.push(mid);
+        }
+    }
+    bounds.sort_unstable();
+    bounds.dedup();
     let mut shots = Vec::new();
     for (k, &b) in bounds.iter().enumerate() {
         if stats.is_empty() {
@@ -306,12 +485,14 @@ pub fn analyze(stats: &[FrameStat], duration: Time, params: &VideoParams) -> Vid
         shots,
         black,
         frozen,
+        gradual,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cinecut_core::Rate;
 
     const W: usize = 64;
     const H: usize = 36;
@@ -333,6 +514,73 @@ mod tests {
             v.push(level.saturating_add(g / 2).saturating_add(n));
         }
         v
+    }
+
+    /// A frame of smooth random-ish texture (low-frequency, so the 16x9 thumbnail sees it).
+    fn texture(seed: u32, shift: usize, gain: f32) -> Vec<u8> {
+        (0..W * H)
+            .map(|i| {
+                let (x, y) = ((i % W + shift) as u32, (i / W) as u32);
+                let v = ((x / 4)
+                    .wrapping_mul(2654435761)
+                    .wrapping_add(seed.wrapping_mul(97))
+                    ^ (y / 4).wrapping_mul(40503))
+                    % 200;
+                ((v as f32 + 28.0) * gain).min(255.0) as u8
+            })
+            .collect()
+    }
+
+    fn run(frames: &[Vec<u8>]) -> VideoAnalysis {
+        let mut a = VideoAnalyzer::new(W, H);
+        for (k, f) in frames.iter().enumerate() {
+            a.push(Rate::fps(30).frames_to_time(k as i64), f);
+        }
+        let d = Rate::fps(30).frames_to_time(frames.len() as i64);
+        a.finish(d, &VideoParams::default())
+    }
+
+    fn blend(a: &[u8], b: &[u8], t: f32) -> Vec<u8> {
+        a.iter()
+            .zip(b)
+            .map(|(x, y)| (*x as f32 * (1.0 - t) + *y as f32 * t).round() as u8)
+            .collect()
+    }
+
+    #[test]
+    fn finds_dissolves_and_fades_but_not_motion() {
+        let fps = Rate::fps(30);
+        let (a, b) = (texture(1, 0, 1.0), texture(2, 0, 1.0));
+        // 30 frames of A (slight noise so frames change), a 15-frame dissolve, 30 of B.
+        let mut frames: Vec<Vec<u8>> = (0..30).map(|k| texture(1, (k % 2) as usize, 1.0)).collect();
+        frames.extend((1..=15).map(|k| blend(&a, &b, k as f32 / 15.0)));
+        frames.extend((0..30).map(|k| texture(2, (k % 2) as usize, 1.0)));
+        let v = run(&frames);
+        assert_eq!(v.gradual.len(), 1, "{:?}", v.gradual);
+        let g = v.gradual[0];
+        assert_eq!(g.kind, GradualKind::Dissolve);
+        let (s, e) = (
+            fps.time_to_frames_round(g.start),
+            fps.time_to_frames_round(g.end),
+        );
+        assert!((28..=31).contains(&s) && (44..=46).contains(&e), "{s}..{e}");
+        assert_eq!(v.shots.len(), 2, "split at the middle");
+        // A fade to black over 12 frames.
+        let mut frames: Vec<Vec<u8>> = (0..30).map(|k| texture(3, (k % 2) as usize, 1.0)).collect();
+        frames.extend((1..=12).map(|k| texture(3, 0, 1.0 - k as f32 / 12.0)));
+        frames.extend((0..20).map(|_| vec![0u8; W * H]));
+        let v = run(&frames);
+        assert_eq!(
+            v.gradual.iter().map(|g| g.kind).collect::<Vec<_>>(),
+            vec![GradualKind::FadeOut]
+        );
+        // A pan (texture moving 1 px per frame) and an exposure ramp are not transitions.
+        let pan: Vec<Vec<u8>> = (0..60).map(|k| texture(4, k, 1.0)).collect();
+        assert!(run(&pan).gradual.is_empty(), "{:?}", run(&pan).gradual);
+        let ramp: Vec<Vec<u8>> = (0..40)
+            .map(|k| texture(5, 0, 1.0 - k as f32 / 80.0))
+            .collect();
+        assert!(run(&ramp).gradual.is_empty(), "{:?}", run(&ramp).gradual);
     }
 
     #[test]

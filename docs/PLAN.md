@@ -308,7 +308,15 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
   Tests: engine `dense_sheets_decode_in_one_pass_with_the_same_frames`, unit `select_expr`.
   Original: one FFmpeg process per sheet (`select` filter on a sorted frame list, or segment
   seeks) when n > 8; benchmark before/after in `benchmarks/run.py`.
-- [ ] **P6.2** Dissolve/fade detection (gradual change over ≥ 6 frames with monotonic histogram drift).
+- [x] **P6.2 Dissolve/fade detection.** Done: `FrameStat.thumb` (16x9), `detect_gradual`
+  (6 frames to 3 s, MAD ≥ 0.5 per frame, monotonic thumbnail drift ≥ 8, collinear at a
+  quarter/half/three quarters, slow ends trimmed; fade by a black end, dissolve by a contrast
+  dip and blend luma), `VideoAnalysis.gradual` (analysis version 2), shots split at the middle,
+  hard cuts inside dropped, `inspect q=asset` line. Histogram drift (the original design) was
+  measured non-monotonic on test patterns, hence the thumbnail. Tests: unit
+  `finds_dissolves_and_fades_but_not_motion` (dissolve, fade, pan, exposure ramp), engine
+  `tests/gradual.rs` (FFmpeg `xfade`/`fade` at their frames; the hard-cut fixture gives none).
+  Original: gradual change over ≥ 6 frames with monotonic histogram drift.
 - [ ] **P6.3** Sharpness metric (Laplacian variance at 320 px on representative frames) → lint `BLURRY_SHOT`.
 - [ ] **P6.4** Cross-project annotation library keyed by fingerprint (`<cache>/v1/media/<fp>/notes.json`),
   merged into `inspect q=annotations` with `source=library`.

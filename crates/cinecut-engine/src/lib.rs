@@ -1291,6 +1291,22 @@ impl Engine {
                 if !v.black.is_empty() {
                     t.push_str(&format!("\nblack: {}", ranges(&v.black)));
                 }
+                if !v.gradual.is_empty() {
+                    let g: Vec<String> = v
+                        .gradual
+                        .iter()
+                        .take(12)
+                        .map(|g| {
+                            format!(
+                                "{} {}-{}",
+                                g.kind.name(),
+                                g.start.clock_short(),
+                                g.end.clock_short()
+                            )
+                        })
+                        .collect();
+                    t.push_str(&format!("\ngradual: {}", g.join(", ")));
+                }
                 if !v.frozen.is_empty() {
                     t.push_str(&format!("\nfrozen: {}", ranges(&v.frozen)));
                 }

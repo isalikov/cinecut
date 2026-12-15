@@ -277,6 +277,7 @@ mod tests {
             }],
             black: vec![],
             frozen: vec![],
+            gradual: vec![],
         };
         c.put_video("abc-1", &v).unwrap();
         assert_eq!(c.video("abc-1"), Some(v));

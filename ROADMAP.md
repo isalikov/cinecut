@@ -26,7 +26,8 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ✅ Agent-authored annotations; tag/text queries
 - ✅ Optional transcription backend (whisper.cpp CLI), word timestamps, `inspect q=transcript`, cached per source and model
 - ✅ Transcript search (`inspect q=search`, also annotations), `phrase()` selection, transcript lines in `watch mode=audio` (also on the timeline), `CUT_IN_SPEECH` lint
-- ⬜ Dissolve/fade detection, blur metric
+- ✅ Dissolve and fade detection in source footage (shots split at their middle)
+- ⬜ Blur metric
 - ⬜ Cross-project annotation library keyed by fingerprint; SQLite index when needed
 
 ## Milestone 3 — Nonlinear editing 🟡

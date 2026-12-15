@@ -8,7 +8,7 @@
 
 The agent is the director and editor. Cinecut provides perception, memory, editing primitives, diagnostics and rendering. It does not generate video and does not invent semantic labels.
 
-> Status: **v0.1 (Milestone 1 complete, parts of Milestones 2 and 3).** A magnetic video track with linked audio, overlay video tracks (V2–V9: cutaways, picture in picture with scale/position/opacity/crop), clip speed (exact ratios, pitch-preserving), linear keyframes for volume and picture-in-picture scale/position/opacity, split/trim/roll/slip edits, timeline markers, nested sequences, a music track (A2), text titles (T1) and subtitles (burned in or exported as SRT/VTT), trims, gaps, dissolves, fades, volume, loudness targets, optional word-level transcripts (whisper.cpp) with phrase search and `phrase()` selection, annotations, shot/black/freeze/silence/loudness analysis, contact sheets, timeline previews, MCP + CLI. See [ROADMAP.md](ROADMAP.md) and [docs/STATUS.md](docs/STATUS.md).
+> Status: **v0.1 (Milestone 1 complete, parts of Milestones 2 and 3).** A magnetic video track with linked audio, overlay video tracks (V2–V9: cutaways, picture in picture with scale/position/opacity/crop), clip speed (exact ratios, pitch-preserving), linear keyframes for volume and picture-in-picture scale/position/opacity, split/trim/roll/slip edits, timeline markers, nested sequences, a music track (A2), text titles (T1) and subtitles (burned in or exported as SRT/VTT), trims, gaps, dissolves, fades, volume, loudness targets, optional word-level transcripts (whisper.cpp) with phrase search and `phrase()` selection, annotations, shot (cuts, dissolves, fades)/black/freeze/silence/loudness analysis, contact sheets, timeline previews, MCP + CLI. See [ROADMAP.md](ROADMAP.md) and [docs/STATUS.md](docs/STATUS.md).
 
 ## The loop
 
@@ -103,7 +103,7 @@ Why this shape and what was learned from Sculta: [docs/ARCHITECTURE.md](docs/ARC
 - Every render is probed after encoding (frame count, duration, size, rate, audio stream); a render that does not match the plan is deleted and reported, never moved into place.
 - Integrated loudness matches FFmpeg's `ebur128` filter on the demo output (−14.9 LUFS both).
 - Transcripts: a stub `whisper-cli` in CI checks what whisper.cpp receives (16 kHz mono, long silences removed) and that word times map back to source time; with a real model (`CINECUT_WHISPER_MODEL`) a test finds the words of synthetic speech and the first word where the speech starts, after 2 s of silence, and `phrase("lazy dog")` selects exactly those words. A mock backend tests `phrase()`, `CUT_IN_SPEECH`, transcript lines in `watch` (including timeline times on a rendered preview) and search.
-- 174 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
+- 176 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
 
 ## Benchmarks (measured)
 
