@@ -159,6 +159,9 @@ pub struct Engine {
 const PROJECT_EXTS: &[&str] = &["cinecut", "json"];
 /// Sample-peak ceiling of loudness-normalized renders.
 pub const PEAK_LIMIT_DB: f64 = -1.0;
+/// Size of the preview part cache (`<cache>/parts`) above which the least recently used parts
+/// are removed.
+pub const PART_CACHE_BYTES: u64 = 2 << 30;
 
 impl Engine {
     pub fn new(cfg: Config) -> Result<Engine, String> {
@@ -293,6 +296,7 @@ impl Engine {
         &self,
         p: &Project,
         range: Option<(i64, i64)>,
+        cached: bool,
         cancel: &CancelToken,
     ) -> Result<(plan::RenderPlan, Vec<plan::RenderPlan>), String> {
         let joined = |d: Vec<Diagnostic>| {
@@ -302,7 +306,14 @@ impl Engine {
                 .join("\n")
         };
         let whole = plan::plan(p, range).map_err(joined)?;
-        let ranges = plan::parts(p, range, self.render_inputs).map_err(joined)?;
+        // Cached renders (previews) are cut into content-defined parts so that unchanged
+        // parts keep their plans across edits.
+        let ranges = if cached {
+            plan::cache_parts(p, range, self.render_inputs)
+        } else {
+            plan::parts(p, range, self.render_inputs)
+        }
+        .map_err(joined)?;
         let parts = if ranges.len() == 1 {
             vec![whole.clone()]
         } else {
@@ -1023,7 +1034,9 @@ impl Engine {
                 .collect();
             return Err(format!("timeline has errors:\n{}", lines.join("\n")));
         }
-        let (mut plan, mut parts) = self.plans(&snapshot, range, cancel)?;
+        let cache = (profile == Profile::Preview)
+            .then(|| render::PartCache::new(self.cache.root().join("parts"), PART_CACHE_BYTES));
+        let (mut plan, mut parts) = self.plans(&snapshot, range, cache.is_some(), cancel)?;
         let backend = self.need_backend()?;
         // Loudness target: one gain from the measured mix of the whole timeline (so range
         // renders get the same gain), then a -1 dBFS sample-peak limiter.
@@ -1048,8 +1061,9 @@ impl Engine {
                 self.use_proxies(&snapshot, p);
             }
         }
-        let mut report = render::render_parts(backend, &plan, &parts, profile, out, cancel)
-            .map_err(|e| e.to_string())?;
+        let mut report =
+            render::render_parts(backend, &plan, &parts, profile, out, cache.as_ref(), cancel)
+                .map_err(|e| e.to_string())?;
         report.proxies = proxies;
         if let Some(t) = target {
             let measure = |plan: &plan::RenderPlan| {
@@ -1079,8 +1093,16 @@ impl Engine {
                     for p in &mut parts {
                         p.master = plan.master;
                     }
-                    report = render::render_parts(backend, &plan, &parts, profile, out, cancel)
-                        .map_err(|e| e.to_string())?;
+                    report = render::render_parts(
+                        backend,
+                        &plan,
+                        &parts,
+                        profile,
+                        out,
+                        cache.as_ref(),
+                        cancel,
+                    )
+                    .map_err(|e| e.to_string())?;
                     measured = measure(&plan)?;
                 }
             }
@@ -1122,7 +1144,7 @@ impl Engine {
         if let Some(l) = self.cache.loudness("mix", &key) {
             return Ok(l);
         }
-        let (_, parts) = self.plans(p, None, cancel)?;
+        let (_, parts) = self.plans(p, None, false, cancel)?;
         let a = render::measure_mix(self.need_backend()?, &parts, cancel)
             .map_err(|e| format!("measuring the mix failed: {e}"))?;
         let l = cache::Loudness {
@@ -2232,10 +2254,15 @@ pub fn report_line(r: &RenderReport) -> String {
         ),
         _ => String::new(),
     };
-    let parts = if r.parts > 1 {
-        format!(" in {} parts, joined and", r.parts)
-    } else {
-        String::new()
+    let parts = match (r.parts, r.reused) {
+        (n, (0, 0)) if n > 1 => format!(" in {n} parts, joined and"),
+        (n, (pic, snd)) if pic + snd > 0 => format!(
+            " in {n} part{} ({pic} picture{} and {snd} sound{} from the part cache), joined and",
+            if n == 1 { "" } else { "s" },
+            if pic == 1 { "" } else { "s" },
+            if snd == 1 { "" } else { "s" }
+        ),
+        _ => String::new(),
     };
     let parts = if r.proxies > 0 {
         format!(" from proxies ({} inputs){parts}", r.proxies)

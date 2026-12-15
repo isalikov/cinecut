@@ -62,6 +62,8 @@ pub struct RenderReport {
     pub gain_db: Option<f64>,
     /// FFmpeg runs whose pictures and sound were joined into the file (1: rendered whole).
     pub parts: usize,
+    /// Part pictures and part sounds taken from the part cache instead of rendered.
+    pub reused: (usize, usize),
     /// Inputs read from proxies (previews only; set by the engine).
     pub proxies: usize,
 }
@@ -1246,6 +1248,120 @@ fn concat_line(file: &Path) -> String {
     format!("file '{}'\n", file.to_string_lossy().replace('\'', "'\\''"))
 }
 
+/// Rendered part pictures and sounds kept between renders (previews), keyed by their FFmpeg
+/// arguments: the same arguments, the same FFmpeg build and the same input files give the same
+/// output, so a part whose plan did not change is joined from the cache instead of rendered.
+#[derive(Debug, Clone)]
+pub struct PartCache {
+    pub dir: PathBuf,
+    /// Size above which the least recently used entries are removed.
+    pub cap_bytes: u64,
+}
+
+impl PartCache {
+    pub fn new(dir: PathBuf, cap_bytes: u64) -> PartCache {
+        PartCache { dir, cap_bytes }
+    }
+
+    /// The key of a run: its arguments with the output path left out, files written for this
+    /// render (title images, baked looks, under `temp`) replaced by their content, and input
+    /// files identified by size and modification time as well as path.
+    fn key(&self, backend: &Backend, args: &[OsString], out: &Path, temp: &[&Path]) -> String {
+        let mut swaps: Vec<(String, String)> = Vec::new();
+        for dir in temp {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                continue;
+            };
+            for e in entries.flatten() {
+                if let Ok(bytes) = std::fs::read(e.path()) {
+                    swaps.push((
+                        e.path().display().to_string(),
+                        format!("#{:016x}", cinecut_core::project::fnv1a64(&bytes)),
+                    ));
+                }
+            }
+        }
+        let out = out.display().to_string();
+        let mut data = format!("cinecut-part-1\n{}\n", backend.caps.version);
+        for a in args {
+            let mut a = a.to_string_lossy().into_owned();
+            if a == out {
+                a = "<out>".into();
+            }
+            for (from, to) in &swaps {
+                if a.contains(from.as_str()) {
+                    a = a.replace(from.as_str(), to);
+                }
+            }
+            if let Some(path) = a.strip_prefix("file:")
+                && let Ok(m) = std::fs::metadata(path)
+            {
+                let mtime = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_nanos());
+                a.push_str(&format!("|{}|{mtime}", m.len()));
+            }
+            data.push_str(&a);
+            data.push('\n');
+        }
+        let h = |salt: &str| cinecut_core::project::fnv1a64(format!("{salt}{data}").as_bytes());
+        format!("{:016x}{:016x}", h(""), h("second half "))
+    }
+
+    /// Whether `file` is in the cache; marks it as recently used.
+    fn take(&self, file: &Path) -> bool {
+        let Ok(f) = std::fs::File::options().append(true).open(file) else {
+            return false;
+        };
+        let _ = f.set_modified(std::time::SystemTime::now());
+        true
+    }
+
+    /// A temporary name in the cache for a run that will become `file`.
+    fn pending(&self, file: &Path) -> PathBuf {
+        let _ = std::fs::create_dir_all(&self.dir);
+        static RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut name = file.as_os_str().to_os_string();
+        name.push(format!(".pending-{}-{n}", std::process::id()));
+        PathBuf::from(name)
+    }
+
+    /// Remove the least recently used entries above the cap, and pending files older than an
+    /// hour (left by runs that were killed).
+    fn trim(&self) {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return;
+        };
+        let now = std::time::SystemTime::now();
+        let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
+        for e in entries.flatten() {
+            let Ok(m) = e.metadata() else { continue };
+            let t = m.modified().unwrap_or(now);
+            let path = e.path();
+            if path.to_string_lossy().contains(".pending-") {
+                if now.duration_since(t).is_ok_and(|d| d.as_secs() > 3600) {
+                    let _ = std::fs::remove_file(&path);
+                }
+                continue;
+            }
+            files.push((t, m.len(), path));
+        }
+        let mut total: u64 = files.iter().map(|f| f.1).sum();
+        files.sort();
+        for (_, len, path) in files {
+            if total <= self.cap_bytes {
+                break;
+            }
+            if std::fs::remove_file(&path).is_ok() {
+                total -= len;
+            }
+        }
+    }
+}
+
 /// Render `whole` in `parts` (plans of consecutive ranges that cover it, from
 /// `plan::parts`; one part for an ordinary render), join them and verify the result against
 /// `whole`, then move it into place. Picture and sound run separately: the picture of each part
@@ -1261,6 +1377,7 @@ pub fn render_parts(
     parts: &[RenderPlan],
     profile: Profile,
     out: &Path,
+    cache: Option<&PartCache>,
     cancel: &CancelToken,
 ) -> Result<RenderReport, MediaError> {
     let encoder = preflight(backend, parts)?;
@@ -1272,17 +1389,50 @@ pub fn render_parts(
     let size = output_size(whole, profile);
     let t0 = Instant::now();
     let (mut pictures, mut sounds) = (String::new(), String::new());
+    let mut reused = (0, 0);
     for (i, part) in parts.iter().enumerate() {
         let titles_dir = dir.path().join(format!("titles{i}"));
         std::fs::create_dir_all(&titles_dir).map_err(|e| MediaError::Io(e.to_string()))?;
         let titles = title_images(part, size, &titles_dir)?;
         let video = dir.path().join(format!("part{i}.mp4"));
         let audio = dir.path().join(format!("part{i}.wav"));
-        for args in [
-            compile_part_picture(part, profile, &encoder, &video, &titles, &looks)?,
-            compile_part_sound(part, &audio)?,
-        ] {
-            let (_, fin) = process::run(
+        let runs = [
+            (
+                compile_part_picture(part, profile, &encoder, &video, &titles, &looks)?,
+                video,
+            ),
+            (compile_part_sound(part, &audio)?, audio),
+        ];
+        for (n, (mut args, file)) in runs.into_iter().enumerate() {
+            // With a cache, the run writes into it under a key of its arguments, unless an
+            // identical run already did.
+            let target = match cache {
+                Some(c) => {
+                    let ext = if n == 0 { "mp4" } else { "wav" };
+                    let key = c.key(backend, &args, &file, &[&titles_dir, look_dir.path()]);
+                    let hit = c.dir.join(format!("{key}.{ext}"));
+                    if c.take(&hit) {
+                        if n == 0 {
+                            reused.0 += 1;
+                        } else {
+                            reused.1 += 1;
+                        }
+                        let line = concat_line(&hit);
+                        if n == 0 {
+                            pictures.push_str(&line);
+                        } else {
+                            sounds.push_str(&line);
+                        }
+                        continue;
+                    }
+                    Some((c.pending(&hit), hit))
+                }
+                None => None,
+            };
+            if let Some((tmp, _)) = &target {
+                *args.last_mut().expect("output argument") = tmp.as_os_str().to_os_string();
+            }
+            let ran = process::run(
                 &backend.ffmpeg,
                 &args,
                 Limits {
@@ -1290,14 +1440,36 @@ pub fn render_parts(
                     max_stdout: 1 << 20,
                 },
                 cancel,
-            )?;
-            process::check(
-                &fin,
-                &format!("render of part {} of {}", i + 1, parts.len()),
-            )?;
+            )
+            .and_then(|(_, fin)| {
+                process::check(
+                    &fin,
+                    &format!("render of part {} of {}", i + 1, parts.len()),
+                )
+            });
+            let written = match (ran, target) {
+                (Ok(()), Some((tmp, hit))) => {
+                    std::fs::rename(&tmp, &hit).map_err(|e| MediaError::Io(e.to_string()))?;
+                    hit
+                }
+                (Ok(()), None) => file,
+                (Err(e), target) => {
+                    if let Some((tmp, _)) = target {
+                        let _ = std::fs::remove_file(tmp);
+                    }
+                    return Err(e);
+                }
+            };
+            let line = concat_line(&written);
+            if n == 0 {
+                pictures.push_str(&line);
+            } else {
+                sounds.push_str(&line);
+            }
         }
-        pictures.push_str(&concat_line(&video));
-        sounds.push_str(&concat_line(&audio));
+    }
+    if let Some(c) = cache {
+        c.trim();
     }
     let (vlist, alist) = (
         dir.path().join("pictures.txt"),
@@ -1355,6 +1527,7 @@ pub fn render_parts(
             }
             r.path = out.display().to_string();
             r.parts = parts.len();
+            r.reused = reused;
             Ok(r)
         }
         Err(e) => {
@@ -1379,6 +1552,7 @@ pub fn render(
         std::slice::from_ref(plan),
         profile,
         out,
+        None,
         cancel,
     )
 }
@@ -1467,6 +1641,7 @@ pub fn verify(
         peak_db: None,
         gain_db: None,
         parts: 1,
+        reused: (0, 0),
         proxies: 0,
     };
     if report.ok() {

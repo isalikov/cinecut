@@ -263,6 +263,42 @@ impl RenderPlan {
     }
 }
 
+/// Parts of a render for the part cache: boundaries at hard cuts on V1 chosen by the content
+/// of the segment that starts there (about one cut in four), never more than `MAX_CACHE_PART`
+/// apart, each part then split further if it needs more than `max_inputs`. A boundary depends
+/// only on its own segment, so an edit changes the parts around it and leaves the plans of the
+/// others — and their cached renders — as they were.
+pub fn cache_parts(
+    project: &Project,
+    range: Option<(i64, i64)>,
+    max_inputs: usize,
+) -> Result<Vec<(i64, i64)>, Vec<Diagnostic>> {
+    let whole = plan(project, range)?;
+    let (from, to) = (whole.start_frame, whole.start_frame + whole.total_frames);
+    let max_frames = whole.fps.time_to_frames_floor(MAX_CACHE_PART).max(1);
+    let mut bounds = vec![from];
+    for s in &whole.segments {
+        let at = s.timeline_start;
+        if s.dissolve_in != 0 || at <= from || at >= to {
+            continue;
+        }
+        let id = format!("{:?}|{:?}|{}|{:?}", s.clip, s.source, s.frames, s.speed);
+        let last = *bounds.last().unwrap_or(&from);
+        if crate::project::fnv1a64(id.as_bytes()).is_multiple_of(4) || at - last >= max_frames {
+            bounds.push(at);
+        }
+    }
+    bounds.push(to);
+    let mut out = Vec::new();
+    for w in bounds.windows(2) {
+        out.extend(parts(project, Some((w[0], w[1])), max_inputs)?);
+    }
+    Ok(out)
+}
+
+/// The longest part `cache_parts` makes without a content boundary.
+pub const MAX_CACHE_PART: Time = Time(30 * crate::time::FLICKS);
+
 /// Split the frame range `[from, to)` (`None` = the whole timeline) into consecutive parts
 /// whose plans each open at most `max_inputs` inputs, so each can be rendered on its own and
 /// the results joined. One part when the whole range fits. Parts end on hard cuts between V1

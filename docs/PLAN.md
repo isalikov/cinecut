@@ -516,9 +516,15 @@ footage.
   `keys_take_an_ease_each_or_for_the_call`, engine `tests/easing.rs` (levels at 0.5/1/1.5 s of an
   eased ramp, hold, the same after a split; an `ease_in` overlay at a quarter of the way at half
   the time). Decision D35.
-- [ ] **P10.5 Segment render cache.** Reuse rendered parts of previews whose plans did not
-  change. Accept: a second preview after a local edit re-renders only the changed parts,
-  measured.
+- [x] **P10.5 Segment render cache.** Done: previews are cut into content-defined parts
+  (`plan::cache_parts`: a boundary at a V1 hard cut when the starting segment's hash is 0 mod 4,
+  at most 30 s apart) and `media::render::PartCache` keeps each part's picture and sound under
+  `<cache>/parts`, keyed by the FFmpeg arguments (temporary title/look files by content, inputs
+  by size and mtime, the FFmpeg version), LRU-trimmed at 2 GiB; the report says how many came
+  from the cache. Finals do not use it. Test: `tests/part_cache.rs` (unchanged preview: all parts
+  reused; after shortening one clip all but the parts around it reused, frames checked). Measured
+  on 72 s of 1080p in 48 clips: 3.96–4.48 s before, 4.7 s with an empty cache, 0.82 s unchanged,
+  1.49 s after a local edit (12 of 14 parts reused). Decision D36.
 
 ---
 

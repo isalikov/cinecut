@@ -28,7 +28,8 @@
 - Beats: click tracks at 90, 120 and 150 BPM give their tempo within 1.5 BPM and every beat within 20 ms (also through AAC, where `beat()` of a bed placed at 1 s puts its third beat at 2.0 s); a steady tone gets no beats.
 - Transitions: dips, wipes and slides render the expected colours at a quarter and the middle of the overlap (a dip is linear and its last outgoing frame is black or white), with the same frame counts as a dissolve.
 - Easing: an eased volume ramp measures −33.75/−20/−6.25 dB of gain at a quarter, half and three quarters (within 0.7 dB), `hold` keeps its level, and a split inside the ramp keeps the same levels; an overlay on `ease_in` keys is a quarter of the way across at half the time.
-- 221 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
+- Part cache: a second unchanged preview takes every part picture and sound from the cache; after shortening one clip only the parts around it are rendered again, and the joined preview has every frame where it belongs.
+- 222 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
 
 ## Benchmarks (measured)
 

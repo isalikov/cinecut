@@ -62,9 +62,10 @@ acceptance criteria is **[docs/PLAN.md](PLAN.md)** — start there.
 
 - P10.4: easing — keys take `"ease"`, `"ease_in"`, `"ease_out"`, `"hold"` (per key or `ease=` on the call) for volume, scale, position and opacity; splits keep eased curves exact; measured on rendered levels and overlay positions. Decision D35.
 - Fix: picture runs of a render are built without any sound branch; with the sound sent to a null output FFmpeg 9 occasionally hung under load (the intermittent `speed` test timeout). Measured: 3 of 36 hung before, 0 of 36 after; the speed test 24 of 24 in eight parallel copies.
+- P10.5: preview part cache — previews are rendered in content-defined parts whose pictures and sounds are cached by their FFmpeg arguments; an unchanged preview of 72 s 1080p took 0.82 s instead of ~4 s, one after a local edit 1.49 s (12 of 14 parts reused). Decision D36.
 
 ## Next
-- P10.5 (segment render cache); P8.1 (agent benchmark against raw FFmpeg) needs properly licensed real footage with reference annotations from the user; everything before it in docs/PLAN.md is done.
+- P8.1 (agent benchmark against raw FFmpeg) needs properly licensed real footage with reference annotations from the user; everything before it in docs/PLAN.md is done.
 - Releases: bump `version` in Cargo.toml, then tag `vX.Y.Z` with a descriptive annotation (it becomes the release text); the tag must match `cinecut --version`.
 - CI notes: macOS jobs are sometimes left without a runner and cancelled after exactly 15 min with zero steps (83efdc5, 1009193, dbb87ad, fdbeeb1, d9958cf) — infrastructure, not code, and worst with several macOS jobs at once; the release workflow therefore builds both macOS targets in one job, and CI skips pushes that only change the release workflow. Unauthenticated GitHub API: 60 requests per hour — poll sparingly. `SPEC` has 8 bytes left: consolidate before adding lines (move examples into topics).
 - For the real whisper test: `brew install whisper-cpp`, download `ggml-tiny.en.bin`, set `CINECUT_WHISPER_MODEL`.
