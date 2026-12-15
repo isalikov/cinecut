@@ -171,13 +171,25 @@ odd  = city | trim(0, 3s) | speed(1.25)        # exactly 5/4: 2.4 s
 ```python
 base = interview | trim(0, 30s) | volume(keys=[(0s, -30db), (2s, 0db), (28s, 0db), (30s, -30db)])
 pip  = place(cam | trim(5s, 12s) | transform(scale=[(0s, 0.2), (1s, 0.35)], pos=[(0s, (1.1, 0.8)), (1s, (0.8, 0.8))], opacity=[(0s, 0), (0.5s, 1)]), at=4s)
+logo = place(mark | transform(pos=[(0s, (0.25, 0.75), "ease_in"), (2s, (0.75, 0.75))], opacity=[(0s, 0, "hold"), (1s, 1)]), at=0s)
+bed  = music(song | volume(keys=[(0s, -40db), (2s, 0db)], ease="ease"))
 ```
 
-- A keyframe is a `(time, value)` pair; times are clip-local timeline times (from the clip's first frame on its track) and must increase from 0. Values move **linearly** between keys and hold before the first and after the last.
+- A keyframe is a `(time, value)` pair, or `(time, value, ease)`; times are clip-local timeline times (from the clip's first frame on its track) and must increase from 0. From each key to the next the value follows that key's ease (`ease=` on `volume`/`transform` sets it for keys that name none; default `linear`), and it holds before the first key and after the last.
+
+| Ease | From this key to the next, at progress `u` of the time |
+|---|---|
+| `linear` | `u` |
+| `ease` | slow start and end: `3u² − 2u³` |
+| `ease_in` | slow start: `u²` |
+| `ease_out` | slow end: `1 − (1 − u)²` |
+| `hold` | stays at this key's value, jumps at the next key |
+
+- Measured on rendered output: volume keys `(0s, −40db, "ease"), (2s, 0db)` give −33.75 dB of gain at 0.5 s (linear: −30), −20 at 1 s, −6.25 at 1.5 s; `hold` keeps its value to the next key; an overlay moving with `ease_in` has covered a quarter of the way at half the time. `split()` and `trim_in` inside an eased key keep both sides on the original curve (each side keeps the part of the ease it covers).
 - `volume(keys=...)`: values in dB (linear in dB), on V1, overlay and A2 clips; they replace the clip's constant gain (`volume(-6db)` drops the keys). Rendered by FFmpeg `volume` evaluated every 256 samples (5 ms at 48 kHz).
 - `transform(scale=, pos=, opacity=)`: a list of pairs keyframes that property (`pos` values are `(x, y)`); a plain value sets it and drops its keys; `crop` is not animated; `transform()` removes the transform and its keys. Size and position are recomputed and even-rounded every frame (`scale`/`overlay` with `eval=frame`); opacity keys use `geq` on the alpha plane.
 - Range renders that start inside keyframes continue them exactly. `fade_in`/`fade_out` still apply on top.
-- Rules (validated): `BAD_KEYS` for times that do not increase from 0, values out of range (volume −100..40 dB, scale 0.01..4, opacity 0..1, position −1..2), or picture keys on a V1 clip. `OVERLAY_OUTSIDE_FRAME` is checked at the start and at every key time (linear motion reaches its extremes there).
+- Rules (validated): `BAD_KEYS` for times that do not increase from 0, values out of range (volume −100..40 dB, scale 0.01..4, opacity 0..1, position −1..2), or picture keys on a V1 clip. `OVERLAY_OUTSIDE_FRAME` is checked at the start and at every key time (every ease moves one way between keys, so motion reaches its extremes there).
 - Observations and `inspect q=timeline` show `volume -30.0→-30.0dB (4 keys)` and `keys: scale, pos, opacity`.
 
 ## Dissolves and other transitions

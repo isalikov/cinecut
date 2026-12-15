@@ -239,11 +239,24 @@ pub struct Clip {
     pub duck: Option<Box<crate::duck::Duck>>,
 }
 
-/// A keyframe: value `v` at clip-local timeline time `at` (from the clip's first frame).
+/// A keyframe: value `v` at clip-local timeline time `at` (from the clip's first frame), and
+/// the curve the value follows from this key to the next.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Key {
     pub at: Time,
     pub v: f64,
+    #[serde(flatten)]
+    pub curve: Curve,
+}
+
+impl Key {
+    pub fn new(at: Time, v: f64) -> Key {
+        Key {
+            at,
+            v,
+            curve: Curve::default(),
+        }
+    }
 }
 
 /// A position keyframe: the picture's centre at (`x`, `y`) fractions of the frame.
@@ -252,10 +265,167 @@ pub struct PosKey {
     pub at: Time,
     pub x: f64,
     pub y: f64,
+    #[serde(flatten)]
+    pub curve: Curve,
 }
 
-/// Linear keyframes of a clip. Between keys a value moves linearly; before the first key it
-/// holds the first value, after the last key the last value. A list with keys overrides the
+impl PosKey {
+    /// The horizontal position as a key (with this key's curve).
+    pub fn x(&self) -> Key {
+        Key {
+            at: self.at,
+            v: self.x,
+            curve: self.curve,
+        }
+    }
+    pub fn y(&self) -> Key {
+        Key {
+            at: self.at,
+            v: self.y,
+            curve: self.curve,
+        }
+    }
+}
+
+/// How a value moves from one key to the next, as a function of the progress `u` in `[0, 1]`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ease {
+    /// `u`.
+    #[default]
+    Linear,
+    /// Slow start and end (smoothstep): `3u² − 2u³`.
+    Ease,
+    /// Slow start: `u²`.
+    EaseIn,
+    /// Slow end: `1 − (1 − u)²`.
+    EaseOut,
+    /// The value stays until the next key, then jumps.
+    Hold,
+}
+
+impl Ease {
+    pub const ALL: [Ease; 5] = [
+        Ease::Linear,
+        Ease::Ease,
+        Ease::EaseIn,
+        Ease::EaseOut,
+        Ease::Hold,
+    ];
+
+    pub fn is_linear(&self) -> bool {
+        *self == Ease::Linear
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Ease::Linear => "linear",
+            Ease::Ease => "ease",
+            Ease::EaseIn => "ease_in",
+            Ease::EaseOut => "ease_out",
+            Ease::Hold => "hold",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Ease> {
+        Ease::ALL.into_iter().find(|e| e.name() == name)
+    }
+
+    /// The curve at `x` in `[0, 1]` (hold: 0 before 1).
+    pub fn f(self, x: f64) -> f64 {
+        match self {
+            Ease::Linear => x,
+            Ease::Ease => x * x * (3.0 - 2.0 * x),
+            Ease::EaseIn => x * x,
+            Ease::EaseOut => x * (2.0 - x),
+            Ease::Hold => {
+                if x >= 1.0 {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+        }
+    }
+}
+
+/// A key's curve: an ease, or the part `[a, b]` of one (what a split leaves on each side, so
+/// both halves follow the original curve exactly).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Curve {
+    #[serde(default, skip_serializing_if = "Ease::is_linear")]
+    pub ease: Ease,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<(f64, f64)>,
+}
+
+impl Curve {
+    pub fn of(ease: Ease) -> Curve {
+        Curve { ease, span: None }
+    }
+
+    pub fn is_linear(&self) -> bool {
+        self.ease == Ease::Linear
+    }
+
+    /// Progress of the value (0 at this key, 1 at the next) at progress `u` of the time.
+    pub fn at(self, u: f64) -> f64 {
+        let u = u.clamp(0.0, 1.0);
+        match self.ease {
+            Ease::Linear => u,
+            Ease::Hold => {
+                if u >= 1.0 {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            e => {
+                let (a, b) = self.span.unwrap_or((0.0, 1.0));
+                let (fa, fb) = (e.f(a), e.f(b));
+                if (fb - fa).abs() < 1e-12 {
+                    u
+                } else {
+                    (e.f(a + (b - a) * u) - fa) / (fb - fa)
+                }
+            }
+        }
+    }
+
+    /// The curve between progress `u0` and `u1` of this one, rescaled to `[0, 1]`.
+    pub fn part(self, u0: f64, u1: f64) -> Curve {
+        match self.ease {
+            Ease::Linear | Ease::Hold => Curve::of(self.ease),
+            e => {
+                let (a, b) = self.span.unwrap_or((0.0, 1.0));
+                let span = (a + (b - a) * u0, a + (b - a) * u1);
+                Curve {
+                    ease: e,
+                    span: (span != (0.0, 1.0)).then_some(span),
+                }
+            }
+        }
+    }
+}
+
+/// The value of keys at time `t`: each key's curve to the next, held before the first and
+/// after the last; `None` without keys.
+pub fn key_value(keys: &[Key], t: Time) -> Option<f64> {
+    let (first, last) = (keys.first()?, keys.last()?);
+    if t <= first.at {
+        return Some(first.v);
+    }
+    if t >= last.at {
+        return Some(last.v);
+    }
+    let i = keys.iter().position(|k| k.at > t)?;
+    let (a, b) = (keys[i - 1], keys[i]);
+    let u = (t.0 - a.at.0) as f64 / ((b.at.0 - a.at.0) as f64).max(1.0);
+    Some(a.v + (b.v - a.v) * a.curve.at(u))
+}
+
+/// Keyframes of a clip. Between keys a value follows the earlier key's curve (linear unless
+/// eased); before the first key it holds the first value, after the last key the last value. A list with keys overrides the
 /// clip's constant value (volume: its gain; scale/pos/opacity: its transform's).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Keys {
@@ -327,27 +497,39 @@ impl Keys {
             if keys.is_empty() {
                 return (Vec::new(), Vec::new());
             }
-            let pts: Vec<_> = keys.iter().map(|k| (k.at, k.v)).collect();
-            let at_cut = interpolate(&pts, cut).unwrap_or(0.0);
+            let at_cut = key_value(keys, cut).unwrap_or(0.0);
+            // The segment the cut falls in: its curve is split at the cut's progress.
+            let j = keys.iter().position(|k| k.at > cut);
+            let inside = j.filter(|&j| j > 0).map(|j| {
+                let (k0, k1) = (keys[j - 1], keys[j]);
+                let s = (cut.0 - k0.at.0) as f64 / ((k1.at.0 - k0.at.0) as f64).max(1.0);
+                (j - 1, s)
+            });
             let mut a: Vec<Key> = keys.iter().filter(|k| k.at < cut).copied().collect();
+            if let (Some((i, s)), Some(last)) = (inside, a.last_mut())
+                && keys[i].at < cut
+            {
+                last.curve = keys[i].curve.part(0.0, s);
+            }
             if keys.iter().any(|k| k.at >= cut) {
-                a.push(Key { at: cut, v: at_cut });
+                a.push(Key::new(cut, at_cut));
             }
             let mut b = vec![Key {
                 at: Time::ZERO,
                 v: at_cut,
+                curve: inside.map_or(Curve::default(), |(i, s)| keys[i].curve.part(s, 1.0)),
             }];
             b.extend(keys.iter().filter(|k| k.at > cut).map(|k| Key {
                 at: k.at.saturating_sub(cut),
-                v: k.v,
+                ..*k
             }));
             (a, b)
         }
         let (va, vb) = part(&self.volume, cut);
         let (sa, sb) = part(&self.scale, cut);
         let (oa, ob) = part(&self.opacity, cut);
-        let xs: Vec<Key> = self.pos.iter().map(|k| Key { at: k.at, v: k.x }).collect();
-        let ys: Vec<Key> = self.pos.iter().map(|k| Key { at: k.at, v: k.y }).collect();
+        let xs: Vec<Key> = self.pos.iter().map(PosKey::x).collect();
+        let ys: Vec<Key> = self.pos.iter().map(PosKey::y).collect();
         let ((xa, xb), (ya, yb)) = (part(&xs, cut), part(&ys, cut));
         let pos = |x: Vec<Key>, y: Vec<Key>| -> Vec<PosKey> {
             x.iter()
@@ -356,6 +538,7 @@ impl Keys {
                     at: x.at,
                     x: x.v,
                     y: y.v,
+                    curve: x.curve,
                 })
                 .collect()
         };
@@ -536,16 +719,15 @@ impl Clip {
             return None;
         }
         let mut tr = self.transform.unwrap_or_default();
-        let pts = |k: &[Key]| k.iter().map(|k| (k.at, k.v)).collect::<Vec<_>>();
-        if let Some(v) = interpolate(&pts(&self.keys.scale), t) {
+        if let Some(v) = key_value(&self.keys.scale, t) {
             tr.scale = v;
         }
-        if let Some(v) = interpolate(&pts(&self.keys.opacity), t) {
+        if let Some(v) = key_value(&self.keys.opacity, t) {
             tr.opacity = v;
         }
-        let xs: Vec<_> = self.keys.pos.iter().map(|k| (k.at, k.x)).collect();
-        let ys: Vec<_> = self.keys.pos.iter().map(|k| (k.at, k.y)).collect();
-        if let (Some(x), Some(y)) = (interpolate(&xs, t), interpolate(&ys, t)) {
+        let xs: Vec<Key> = self.keys.pos.iter().map(PosKey::x).collect();
+        let ys: Vec<Key> = self.keys.pos.iter().map(PosKey::y).collect();
+        if let (Some(x), Some(y)) = (key_value(&xs, t), key_value(&ys, t)) {
             tr.x = x;
             tr.y = y;
         }
@@ -1904,26 +2086,19 @@ mod tests {
         assert_eq!(interpolate(&[], Time::ZERO), None);
         let mut c = Clip::new("pip", "a", Time::ZERO, Time::from_secs(2));
         assert_eq!(c.transform_at(Time::ZERO), None);
-        c.keys.scale = vec![
-            Key {
-                at: Time::ZERO,
-                v: 0.2,
-            },
-            Key {
-                at: Time::from_secs(1),
-                v: 0.6,
-            },
-        ];
+        c.keys.scale = vec![Key::new(Time::ZERO, 0.2), Key::new(Time::from_secs(1), 0.6)];
         c.keys.pos = vec![
             PosKey {
                 at: Time::ZERO,
                 x: 0.25,
                 y: 0.5,
+                curve: Default::default(),
             },
             PosKey {
                 at: Time::from_secs(1),
                 x: 0.75,
                 y: 0.5,
+                curve: Default::default(),
             },
         ];
         let mid = c.transform_at(Time::from_millis(500)).unwrap();
@@ -1956,14 +2131,8 @@ mod tests {
         c.fade_out = Time::from_millis(200);
         c.gain_db = -3.0;
         c.keys.volume = vec![
-            Key {
-                at: Time::ZERO,
-                v: -20.0,
-            },
-            Key {
-                at: Time::from_secs(2),
-                v: 0.0,
-            },
+            Key::new(Time::ZERO, -20.0),
+            Key::new(Time::from_secs(2), 0.0),
         ];
         // 4 s at 2x = 60 frames; cut after 15 frames (0.5 s of timeline = 1 s of source).
         let (a, b) = c.split(15, fps, ("c_a", "c_b")).unwrap();
@@ -2005,11 +2174,13 @@ mod tests {
                 at: Time::ZERO,
                 x: 0.2,
                 y: 0.4,
+                curve: Default::default(),
             },
             PosKey {
                 at: Time::from_secs(1),
                 x: 0.8,
                 y: 0.6,
+                curve: Default::default(),
             },
         ];
         let (a, b) = d.split(60, fps, ("d_a", "d_b")).unwrap();
@@ -2019,7 +2190,8 @@ mod tests {
             vec![PosKey {
                 at: Time::ZERO,
                 x: 0.8,
-                y: 0.6
+                y: 0.6,
+                curve: Default::default()
             }]
         );
         assert!(d.split(0, fps, ("x", "y")).is_none() && d.split(120, fps, ("x", "y")).is_none());
@@ -2029,14 +2201,8 @@ mod tests {
     fn head_trims_keep_keys_on_the_material() {
         let k = Keys {
             volume: vec![
-                Key {
-                    at: Time::ZERO,
-                    v: -20.0,
-                },
-                Key {
-                    at: Time::from_secs(2),
-                    v: 0.0,
-                },
+                Key::new(Time::ZERO, -20.0),
+                Key::new(Time::from_secs(2), 0.0),
             ],
             ..Keys::default()
         };
@@ -2070,5 +2236,74 @@ mod tests {
         assert_eq!(p.next_clip_id(), "clip_2");
         assert_eq!(p.next_asset_id(), "a1");
         assert_eq!(p.next_annotation_id(), "n1");
+    }
+
+    #[test]
+    fn eased_keys_follow_their_curves_and_split_exactly() {
+        let ms = Time::from_millis;
+        let k = |at, v, e| Key {
+            at: ms(at),
+            v,
+            curve: Curve::of(e),
+        };
+        let keys = vec![
+            k(0, -40.0, Ease::Ease),
+            k(2000, 0.0, Ease::Hold),
+            k(3000, -10.0, Ease::EaseIn),
+            k(5000, 10.0, Ease::EaseOut),
+            k(7000, 0.0, Ease::Linear),
+        ];
+        let at = |t| key_value(&keys, ms(t)).unwrap();
+        assert!(
+            (at(500) - (-40.0 + 40.0 * 0.15625)).abs() < 1e-9,
+            "smoothstep at 1/4"
+        );
+        assert!((at(1000) - -20.0).abs() < 1e-9);
+        assert_eq!(at(2999), 0.0, "hold until the next key");
+        assert_eq!(at(3000), -10.0);
+        assert!(
+            (at(3500) - (-10.0 + 20.0 * 0.0625)).abs() < 1e-9,
+            "ease_in at 1/4"
+        );
+        assert!(
+            (at(5500) - (10.0 - 10.0 * 0.4375)).abs() < 1e-9,
+            "ease_out at 1/4"
+        );
+        // Splitting anywhere keeps both halves on the original curve.
+        for cut in [700, 2000, 2500, 3300, 4100, 6000] {
+            let clip = Keys {
+                volume: keys.clone(),
+                ..Keys::default()
+            };
+            let (a, b) = clip.split(ms(cut));
+            for t in (0..7500).step_by(37) {
+                let (part, local) = if t < cut {
+                    (&a.volume, ms(t))
+                } else {
+                    (&b.volume, ms(t - cut))
+                };
+                let got = key_value(part, local).unwrap();
+                assert!(
+                    (got - at(t)).abs() < 1e-6,
+                    "cut {cut}, t {t}: {got} vs {}",
+                    at(t)
+                );
+            }
+        }
+        // Linear keys serialize as before; eased ones name their ease (and a split part its span).
+        let json = serde_json::to_string(&Key::new(ms(0), 1.0)).unwrap();
+        assert!(!json.contains("ease"), "{json}");
+        let (a, _) = Keys {
+            volume: keys.clone(),
+            ..Keys::default()
+        }
+        .split(ms(1000));
+        let json = serde_json::to_string(&a.volume[0]).unwrap();
+        assert!(
+            json.contains("\"ease\":\"ease\"") && json.contains("\"span\":[0.0,0.5]"),
+            "{json}"
+        );
+        let back: Key = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, a.volume[0]);
     }
 }

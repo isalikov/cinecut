@@ -1519,3 +1519,28 @@ timeline(a, dip(0.5s), b, wipe(10f, dir="up"), c, slide(10f), d, dip(6f, color="
         "dip(0.5s, color=\"white\")"
     );
 }
+
+#[test]
+fn keys_take_an_ease_each_or_for_the_call() {
+    let base = "project(fps=30, size=(1280,720))\ncity = load(\"city.mp4\")\n";
+    let p = run(&format!(
+        "{base}a = city | trim(0, 4s) | volume(keys=[(0s, -20db, \"ease\"), (1s, -6db, \"hold\"), (2s, 0db)])\nb = city | trim(0, 4s) | volume(keys=[(0s, -20db), (2s, 0db)], ease=\"ease_out\")\ntimeline(a, b)"
+    ))
+    .unwrap()
+    .project;
+    let eases = |id: &str| -> Vec<&str> {
+        p.clips[id]
+            .keys
+            .volume
+            .iter()
+            .map(|k| k.curve.ease.name())
+            .collect()
+    };
+    assert_eq!(eases("a"), vec!["ease", "hold", "linear"]);
+    assert_eq!(eases("b"), vec!["ease_out", "ease_out"]);
+    let e = run(&format!(
+        "{base}a = city | volume(keys=[(0s, -20db, \"bouncy\"), (2s, 0db)])"
+    ))
+    .unwrap_err();
+    assert!(e.contains("linear, ease, ease_in, ease_out or hold"), "{e}");
+}

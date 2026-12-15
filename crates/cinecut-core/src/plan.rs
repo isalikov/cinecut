@@ -1093,14 +1093,8 @@ mod tests {
         use crate::project::Key;
         let mut p = project();
         let keys = vec![
-            Key {
-                at: Time::ZERO,
-                v: -20.0,
-            },
-            Key {
-                at: Time::from_secs(1),
-                v: 0.0,
-            },
+            Key::new(Time::ZERO, -20.0),
+            Key::new(Time::from_secs(1), 0.0),
         ];
         let c1 = p.clips.get_mut("c1").unwrap();
         c1.keys.volume = keys.clone();
@@ -1116,10 +1110,7 @@ mod tests {
         // An overlay carries its picture keys; its sound layer the volume keys.
         let mut pip = Clip::new("pip", "a", Time::ZERO, Time::from_secs(1));
         pip.keys.volume = keys.clone();
-        pip.keys.opacity = vec![Key {
-            at: Time::ZERO,
-            v: 0.5,
-        }];
+        pip.keys.opacity = vec![Key::new(Time::ZERO, 0.5)];
         p.clips.insert("pip".into(), pip);
         p.overlay_track_mut("V2").items.push(Item::Placed {
             clip: "pip".into(),

@@ -2,7 +2,7 @@
 //! the engine (speech in transcripts, otherwise sound above the silence threshold); this module
 //! turns them into the bed's volume keyframes, so renders apply them like any keys.
 
-use crate::project::{Key, interpolate};
+use crate::project::{Curve, Ease, Key, interpolate, key_value};
 use crate::time::Time;
 use serde::{Deserialize, Serialize};
 
@@ -73,26 +73,65 @@ pub fn duck_keys(
         env.push((b, duck.db));
         env.push((b.saturating_add(f), 0.0));
     }
-    let own_points: Vec<(Time, f64)> = own.iter().map(|k| (k.at, k.v)).collect();
     let mut times: Vec<Time> = env
         .iter()
         .map(|p| p.0)
-        .chain(own_points.iter().map(|p| p.0))
+        .chain(own.iter().map(|k| k.at))
         .chain([Time::ZERO, len])
         .filter(|t| !t.is_negative() && *t <= len)
         .collect();
     times.sort();
     times.dedup();
-    Some(
-        times
-            .into_iter()
-            .map(|t| Key {
-                at: t,
-                v: interpolate(&own_points, t).unwrap_or(gain_db)
-                    + interpolate(&env, t).unwrap_or(0.0),
-            })
-            .collect(),
-    )
+    let own_at = |t: Time| key_value(own, t).unwrap_or(gain_db);
+    let env_at = |t: Time| interpolate(&env, t).unwrap_or(0.0);
+    // The bed's own curve between two neighbouring times (no own key lies strictly inside).
+    let own_curve = |t0: Time, t1: Time| -> Curve {
+        match own.iter().position(|k| k.at > t0) {
+            Some(j) if j > 0 => {
+                let (k0, k1) = (own[j - 1], own[j]);
+                let d = ((k1.at.0 - k0.at.0) as f64).max(1.0);
+                k0.curve
+                    .part((t0.0 - k0.at.0) as f64 / d, (t1.0 - k0.at.0) as f64 / d)
+            }
+            _ => Curve::default(),
+        }
+    };
+    let key = |t: Time, curve: Curve| Key {
+        at: t,
+        v: own_at(t) + env_at(t),
+        curve,
+    };
+    let mut keys = Vec::new();
+    for w in times.windows(2) {
+        let (t0, t1) = (w[0], w[1]);
+        let c = own_curve(t0, t1);
+        let env_flat = (env_at(t0) - env_at(t1)).abs() < 1e-9;
+        if env_flat || c.is_linear() {
+            // A constant plus a curve, or two lines: exact.
+            keys.push(key(t0, if env_flat { c } else { Curve::default() }));
+        } else if c.ease == Ease::Hold {
+            // The bed holds its level while the envelope ramps, then jumps at its next key.
+            keys.push(key(t0, Curve::default()));
+            let end = Time(t1.0 - 1);
+            keys.push(Key {
+                at: end,
+                v: own_at(t0) + env_at(end),
+                curve: Curve::of(Ease::Hold),
+            });
+        } else {
+            // An eased level under a ramp: sampled every 20 ms.
+            let step = Time::from_millis(20);
+            let mut t = t0;
+            while t < t1 {
+                keys.push(key(t, Curve::default()));
+                t = t.saturating_add(step);
+            }
+        }
+    }
+    if let Some(&last) = times.last() {
+        keys.push(key(last, Curve::default()));
+    }
+    Some(keys)
 }
 
 #[cfg(test)]
@@ -123,16 +162,7 @@ mod tests {
         assert_eq!(at(7.0), -18.0);
         assert_eq!((keys[0].at, keys.last().unwrap().at), (Time::ZERO, s(8.0)));
         // Own keys are kept and the envelope adds to them.
-        let own = [
-            Key {
-                at: Time::ZERO,
-                v: -20.0,
-            },
-            Key {
-                at: s(8.0),
-                v: -10.0,
-            },
-        ];
+        let own = [Key::new(Time::ZERO, -20.0), Key::new(s(8.0), -10.0)];
         let keys = duck_keys(0.0, &own, &regions, &duck, s(8.0)).unwrap();
         let v = interpolate(
             &keys.iter().map(|k| (k.at, k.v)).collect::<Vec<_>>(),

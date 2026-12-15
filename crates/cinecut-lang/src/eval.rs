@@ -9,9 +9,9 @@ use crate::error::{LangError, suggest};
 use cinecut_core::duck::{DUCK_FADE, Duck};
 use cinecut_core::look::{Grade, Look, Lut};
 use cinecut_core::project::{
-    AUDIO_TRACK, Annotation, Asset, Clip, Item, Key, MAX_AUDIO_TRACK, MAX_VIDEO_TRACK, PosKey,
-    Project, Scalar, TEXT_TRACK, Title, TitlePos, TrackKind, TransitionKind, audio_track_number,
-    overlay_track_number,
+    AUDIO_TRACK, Annotation, Asset, Clip, Curve, Ease, Item, Key, MAX_AUDIO_TRACK, MAX_VIDEO_TRACK,
+    PosKey, Project, Scalar, TEXT_TRACK, Title, TitlePos, TrackKind, TransitionKind,
+    audio_track_number, overlay_track_number,
 };
 use cinecut_core::subtitle::{self, SubtitleSource, Subtitles};
 use cinecut_core::time::{Rate, Speed, Time, div_round};
@@ -1419,7 +1419,8 @@ impl Ev<'_> {
                 })?))
             }
             "volume" => {
-                rest.check(1, &["db", "keys"])?;
+                rest.check(1, &["db", "keys", "ease"])?;
+                let ease = self.ease_arg(&rest)?;
                 let mut c = cv.ok_or_else(|| LangError::new(span, "volume needs a clip"))?;
                 c.id = None;
                 match (rest.get(0, "db"), rest.kw("keys")) {
@@ -1441,10 +1442,11 @@ impl Ev<'_> {
                     }
                     (None, Some((v, sp))) => {
                         let mut keys = Vec::new();
-                        for (at, val, vsp) in self.key_list(&v, sp, "volume keys")? {
+                        for (at, val, vsp, curve) in self.key_list(&v, sp, "volume keys", ease)? {
                             keys.push(Key {
                                 at,
                                 v: self.to_num(&val, vsp, "volume key (dB)")?,
+                                curve,
                             });
                         }
                         c.clip.keys.volume = keys;
@@ -1507,7 +1509,8 @@ impl Ev<'_> {
                 Ok(Val::Clip(c))
             }
             "transform" => {
-                rest.check(0, &["scale", "pos", "opacity", "crop"])?;
+                rest.check(0, &["scale", "pos", "opacity", "crop", "ease"])?;
+                let ease = self.ease_arg(&rest)?;
                 let mut c = cv.ok_or_else(|| LangError::new(span, "transform needs a clip"))?;
                 c.id = None;
                 if rest.kw.is_empty() {
@@ -1530,10 +1533,11 @@ impl Ev<'_> {
                     };
                     let keys = if is_key_list(&v) {
                         let mut keys = Vec::new();
-                        for (at, val, vsp) in self.key_list(&v, sp, name)? {
+                        for (at, val, vsp, curve) in self.key_list(&v, sp, name, ease)? {
                             keys.push(Key {
                                 at,
                                 v: self.to_num(&val, vsp, what)?,
+                                curve,
                             });
                         }
                         keys
@@ -1555,9 +1559,9 @@ impl Ev<'_> {
                 if let Some((v, sp)) = rest.kw("pos") {
                     if is_key_list(&v) {
                         let mut keys = Vec::new();
-                        for (at, val, vsp) in self.key_list(&v, sp, "pos")? {
+                        for (at, val, vsp, curve) in self.key_list(&v, sp, "pos", ease)? {
                             let (x, y) = self.pos_pair(&val, vsp)?;
-                            keys.push(PosKey { at, x, y });
+                            keys.push(PosKey { at, x, y, curve });
                         }
                         c.clip.keys.pos = keys;
                     } else {
@@ -2197,11 +2201,21 @@ impl Ev<'_> {
     }
 
     /// `[(time, value), ...]`: keyframes in increasing time order (validation checks the order).
-    fn key_list(&self, v: &Val, sp: Span, what: &str) -> Result<Vec<(Time, Val, Span)>, LangError> {
+    /// `[(time, value), (time, value, "ease"), ...]`: each key with its curve to the next
+    /// (`ease` when the key names none).
+    fn key_list(
+        &self,
+        v: &Val,
+        sp: Span,
+        what: &str,
+        ease: Ease,
+    ) -> Result<Vec<(Time, Val, Span, Curve)>, LangError> {
         let shape = || {
             LangError::new(
                 sp,
-                format!("{what} must be a list of (time, value) pairs, e.g. [(0s, 0.3), (2s, 1)]"),
+                format!(
+                    "{what} must be a list of (time, value) pairs, e.g. [(0s, 0.3), (2s, 1, \"ease\")]"
+                ),
             )
         };
         let Val::List(items) = v else {
@@ -2215,12 +2229,38 @@ impl Ev<'_> {
             let Val::List(pair) = it else {
                 return Err(shape());
             };
-            let [at, val] = pair.as_slice() else {
-                return Err(shape());
+            let (at, val, e) = match pair.as_slice() {
+                [at, val] => (at, val, ease),
+                [at, val, name @ Val::Str(_)] => (at, val, self.ease(name, sp)?),
+                _ => return Err(shape()),
             };
-            out.push((self.to_time(at, sp, "key time")?, val.clone(), sp));
+            out.push((
+                self.to_time(at, sp, "key time")?,
+                val.clone(),
+                sp,
+                Curve::of(e),
+            ));
         }
         Ok(out)
+    }
+
+    /// An ease name: linear, ease, ease_in, ease_out or hold.
+    fn ease(&self, v: &Val, sp: Span) -> Result<Ease, LangError> {
+        let name = self.to_str(v, sp, "ease")?;
+        Ease::parse(name).ok_or_else(|| {
+            LangError::new(
+                sp,
+                format!("unknown ease '{name}': linear, ease, ease_in, ease_out or hold"),
+            )
+        })
+    }
+
+    /// The `ease=` argument of a call (linear without one).
+    fn ease_arg(&self, a: &Args) -> Result<Ease, LangError> {
+        match a.kw("ease") {
+            Some((v, sp)) => self.ease(&v, sp),
+            None => Ok(Ease::Linear),
+        }
     }
 
     fn pos_pair(&self, v: &Val, sp: Span) -> Result<(f64, f64), LangError> {

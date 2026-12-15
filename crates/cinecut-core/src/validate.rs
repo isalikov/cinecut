@@ -552,6 +552,20 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
         if out_of(k.pos.iter().flat_map(|k| [k.x, k.y]).collect(), (-1.0, 2.0)) {
             bad_keys("pos keys must be fractions of the frame (-1..2)".into());
         }
+        let spans = k
+            .volume
+            .iter()
+            .chain(&k.scale)
+            .chain(&k.opacity)
+            .map(|k| k.curve)
+            .chain(k.pos.iter().map(|k| k.curve))
+            .filter_map(|c| c.span);
+        if spans
+            .into_iter()
+            .any(|(a, b)| !(a.is_finite() && b.is_finite() && 0.0 <= a && a < b && b <= 1.0))
+        {
+            bad_keys("a key's ease span must be within 0..1, increasing".into());
+        }
         if k.animates_picture() && c.transform.is_none() && on_timeline.contains(c.id.as_str()) {
             bad_keys("V1 clips fill the frame; scale/pos/opacity keys apply on V2..V9".into());
         }
@@ -1520,10 +1534,7 @@ mod tests {
     #[test]
     fn keyframe_rules() {
         use crate::project::{Key, PosKey, Transform};
-        let key = |ms, v| Key {
-            at: Time::from_millis(ms),
-            v,
-        };
+        let key = |ms, v| Key::new(Time::from_millis(ms), v);
         let mut p = project();
         let mut base = Clip::new("base", "a", Time::ZERO, Time::from_secs(4));
         base.keys.volume = vec![key(0, -20.0), key(2000, 0.0)];
@@ -1541,11 +1552,13 @@ mod tests {
                 at: Time::ZERO,
                 x: 0.5,
                 y: 0.5,
+                curve: Default::default(),
             },
             PosKey {
                 at: Time::from_secs(1),
                 x: 0.6,
                 y: 0.5,
+                curve: Default::default(),
             },
         ];
         p.clips.insert("pip".into(), pip);

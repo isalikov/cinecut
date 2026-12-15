@@ -509,8 +509,13 @@ footage.
   `Custom_Transition` with the kind, EDL/FCPXML as named dissolves. Tests:
   `dips_wipes_and_slides_draw_their_frames` (frame colours at a quarter and the middle of each
   kind, frame counts), lang `dips_wipes_and_slides_are_transitions`. Decision D34.
-- [ ] **P10.4 Easing.** Eased keyframes (`ease`, `ease_in`, `ease_out`, hold) for volume and
-  overlay keys. Accept: values at known times on rendered output.
+- [x] **P10.4 Easing.** Done: `Ease` (linear, ease, ease_in, ease_out, hold) and `Curve` (ease and
+  the `span` a split leaves) on every key; `key_value`, exact `Keys::split`; eased FFmpeg
+  expressions; per-key `(t, v, "ease")` and call-level `ease=`; `BAD_KEYS` for bad spans;
+  ducking over eased beds. Tests: core `eased_keys_follow_their_curves_and_split_exactly`, lang
+  `keys_take_an_ease_each_or_for_the_call`, engine `tests/easing.rs` (levels at 0.5/1/1.5 s of an
+  eased ramp, hold, the same after a split; an `ease_in` overlay at a quarter of the way at half
+  the time). Decision D35.
 - [ ] **P10.5 Segment render cache.** Reuse rendered parts of previews whose plans did not
   change. Accept: a second preview after a local edit re-renders only the changed parts,
   measured.

@@ -19,7 +19,7 @@ use crate::error::MediaError;
 use crate::probe;
 use crate::process::{self, CancelToken, Limits};
 use cinecut_core::plan::{RenderPlan, SegmentSource, SourcePicture};
-use cinecut_core::project::Key;
+use cinecut_core::project::{Curve, Ease, Key, PosKey};
 use cinecut_core::time::{Speed, Time};
 use cinecut_perception::audio::{AudioAnalysis, AudioAnalyzer, AudioParams};
 use serde::Serialize;
@@ -306,10 +306,10 @@ fn num(v: f64) -> String {
     format!("{v:.6}")
 }
 
-/// A piecewise-linear FFmpeg expression of `var` (seconds) through `(seconds, value)` points,
-/// held before the first and after the last point — the same curve as
-/// `cinecut_core::project::interpolate`.
-fn piecewise(points: &[(f64, f64)], var: &str) -> String {
+/// A piecewise FFmpeg expression of `var` (seconds) through `(seconds, value, curve)` points,
+/// each point's curve to the next, held before the first and after the last point — the same
+/// curve as `cinecut_core::project::key_value`.
+fn piecewise(points: &[(f64, f64, Curve)], var: &str) -> String {
     let (Some(first), Some(last)) = (points.first(), points.last()) else {
         return "0".into();
     };
@@ -318,21 +318,46 @@ fn piecewise(points: &[(f64, f64)], var: &str) -> String {
     }
     let mut e = num(last.1);
     for w in points.windows(2).rev() {
-        let ((t0, v0), (t1, v1)) = (w[0], w[1]);
-        e = format!(
-            "if(lt({var},{}),{}+({})*({var}-{})/{},{e})",
-            num(t1),
-            num(v0),
-            num(v1 - v0),
-            num(t0),
-            num((t1 - t0).max(1e-9))
-        );
+        let ((t0, v0, c), (t1, v1, _)) = (w[0], w[1]);
+        let u = format!("({var}-{})/{}", num(t0), num((t1 - t0).max(1e-9)));
+        let seg = match c.ease {
+            Ease::Linear => format!("{}+({})*{u}", num(v0), num(v1 - v0)),
+            Ease::Hold => num(v0),
+            ease => {
+                let (a, b) = c.span.unwrap_or((0.0, 1.0));
+                let x = if c.span.is_none() {
+                    format!("({u})")
+                } else {
+                    format!("({}+{}*{u})", num(a), num(b - a))
+                };
+                let f = match ease {
+                    Ease::Ease => format!("{x}*{x}*(3-2*{x})"),
+                    Ease::EaseIn => format!("{x}*{x}"),
+                    _ => format!("{x}*(2-{x})"),
+                };
+                let (fa, fb) = (ease.f(a), ease.f(b));
+                if c.span.is_none() {
+                    format!("{}+({})*{f}", num(v0), num(v1 - v0))
+                } else {
+                    format!(
+                        "{}+({})*({f}-{})/{}",
+                        num(v0),
+                        num(v1 - v0),
+                        num(fa),
+                        num((fb - fa).max(1e-12))
+                    )
+                }
+            }
+        };
+        e = format!("if(lt({var},{}),{seg},{e})", num(t1));
     }
     format!("if(lt({var},{}),{},{e})", num(first.0), num(first.1))
 }
 
-fn key_points(keys: &[Key]) -> Vec<(f64, f64)> {
-    keys.iter().map(|k| (k.at.as_secs_f64(), k.v)).collect()
+fn key_points(keys: &[Key]) -> Vec<(f64, f64, Curve)> {
+    keys.iter()
+        .map(|k| (k.at.as_secs_f64(), k.v, k.curve))
+        .collect()
 }
 
 /// `t` shifted by `offset` seconds, for expressions in item-local time.
@@ -745,19 +770,12 @@ fn build(
             let (xs, ys) = if o.keys.pos.is_empty() {
                 (num(o.transform.x), num(o.transform.y))
             } else {
-                let xs: Vec<_> = o
-                    .keys
-                    .pos
-                    .iter()
-                    .map(|k| (k.at.as_secs_f64(), k.x))
-                    .collect();
-                let ys: Vec<_> = o
-                    .keys
-                    .pos
-                    .iter()
-                    .map(|k| (k.at.as_secs_f64(), k.y))
-                    .collect();
-                (piecewise(&xs, &at), piecewise(&ys, &at))
+                let xs: Vec<Key> = o.keys.pos.iter().map(PosKey::x).collect();
+                let ys: Vec<Key> = o.keys.pos.iter().map(PosKey::y).collect();
+                (
+                    piecewise(&key_points(&xs), &at),
+                    piecewise(&key_points(&ys), &at),
+                )
             };
             format!("x='2*round((({xs})*W-w/2)/2)':y='2*round((({ys})*H-h/2)/2)':eval=frame")
         };
@@ -1946,10 +1964,7 @@ mod tests {
     #[test]
     fn keyframes_become_piecewise_linear_expressions() {
         use cinecut_core::project::{Key, Keys, PosKey};
-        let k = |at: i64, v: f64| Key {
-            at: Time::from_millis(at),
-            v,
-        };
+        let k = |at: i64, v: f64| Key::new(Time::from_millis(at), v);
         assert_eq!(piecewise(&key_points(&[k(500, 0.4)]), "t"), "0.400000");
         assert_eq!(
             piecewise(&key_points(&[k(0, -20.0), k(2000, 0.0)]), "t"),
@@ -1991,11 +2006,13 @@ mod tests {
                         at: Time::ZERO,
                         x: 0.25,
                         y: 0.5,
+                        curve: Default::default(),
                     },
                     PosKey {
                         at: Time::from_secs(1),
                         x: 0.75,
                         y: 0.5,
+                        curve: Default::default(),
                     },
                 ],
                 opacity: vec![k(0, 0.2), k(1000, 1.0)],
