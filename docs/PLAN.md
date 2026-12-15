@@ -332,8 +332,16 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
   id/tag/text, identical notes not repeated) as `source=library (file #id)`. Test:
   `tests/library.rs`. Original: cross-project annotation library keyed by fingerprint,
   merged into `inspect q=annotations` with `source=library`.
-- [ ] **P6.5** Hardware-accelerated decode for analysis where available (`-hwaccel videotoolbox|vaapi`)
-  behind capability detection, with a fallback.
+- [x] **P6.5 Hardware decode for analysis.** Done: `Capabilities.hwaccels` (`ffmpeg -hwaccels`),
+  `analysis_hwaccel(codec, pix_fmt)` = VideoToolbox for HEVC with > 8 bits per sample only,
+  `analyze_video(..., hwaccel)` retries in software when the hardware run fails (not on
+  cancel), `CINECUT_HWACCEL=off`, `doctor` line. Measured first (M3 Pro, FFmpeg 9.0.2): faster
+  only for 10-bit HEVC (1080p 1.9 vs 3.35 s, 4K 2.85 vs 3.7 s); 8-bit H.264/HEVC 1.5–6.5x
+  slower in hardware; frames identical. VAAPI detected but unused (not measured). Tests: unit
+  `hardware_decode_only_for_deep_hevc`, engine `hardware_decode_gives_the_same_analysis_or_falls_back`
+  (10-bit HEVC: hardware = software = fallback from an unknown decoder). Decision D24.
+  Original: hardware-accelerated decode for analysis where available
+  (`-hwaccel videotoolbox|vaapi`) behind capability detection, with a fallback.
 
 ### P7 — Interop, platform, distribution
 

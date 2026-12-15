@@ -59,7 +59,8 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 
 ## Milestone 5 — Performance and distribution ⬜
 - ✅ Dense contact sheets decoded in one sequential pass (3.7x faster on long-GOP 1080p)
-- ⬜ Profiling; hardware decode for analysis; native bindings evaluation
+- ✅ Hardware decode for analysis where measured faster (VideoToolbox for 10-bit HEVC), with a software fallback
+- ⬜ Profiling; native bindings evaluation
 - ⬜ Release binaries and install scripts (macOS, Linux, Windows)
 - ⬜ MCP 2026-07-28 (`server/discover`) support; persistent checkpoints
 - ⬜ Stable API and project schema

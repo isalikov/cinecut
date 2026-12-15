@@ -182,3 +182,66 @@ fn blurry_shots_are_measured_and_flagged() {
     );
     assert!(!r.text.contains("BLURRY_SHOT"), "{}", r.text);
 }
+
+#[test]
+fn hardware_decode_gives_the_same_analysis_or_falls_back() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = common::workdir("hwaccel");
+    let out = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+        ])
+        .arg("testsrc2=s=320x180:r=30:d=2")
+        .args([
+            "-c:v",
+            "libx265",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p10le",
+            "-x265-params",
+            "log-level=error",
+        ])
+        .arg(dir.join("deep.mp4"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let e = Engine::new(Config {
+        fs: FsPolicy::new(std::slice::from_ref(&dir)).unwrap(),
+        cache_dir: dir.join(".cache"),
+        project: None,
+        base_dir: dir.clone(),
+    })
+    .unwrap();
+    let b = e.backend().unwrap();
+    let c = CancelToken::new();
+    let file = dir.join("deep.mp4");
+    let rate = cinecut_core::Rate::fps(30);
+    let d = cinecut_core::Time::from_secs(2);
+    let run = |hw| {
+        cinecut_media::decode::analyze_video(b, &file, cinecut_core::Time::ZERO, d, rate, hw, &c)
+            .unwrap()
+    };
+    let sw = run(None);
+    assert_eq!(sw.frames, 60);
+    // An unusable hardware decoder falls back to software with the same result.
+    assert_eq!(run(Some("no-such-hwaccel")), sw);
+    // 10-bit HEVC is decoded in hardware where VideoToolbox exists (or falls back).
+    let hw = b.caps.analysis_hwaccel("hevc", Some("yuv420p10le"));
+    if hw.is_some() {
+        assert_eq!(run(hw), sw);
+    }
+}

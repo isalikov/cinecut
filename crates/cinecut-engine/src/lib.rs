@@ -1511,12 +1511,16 @@ impl Engine {
         if let Some(v) = &a.media.video {
             if self.cache.video(&a.fingerprint).is_none() {
                 let backend = self.need_backend()?;
+                let hw = backend
+                    .caps
+                    .analysis_hwaccel(&v.codec, v.pix_fmt.as_deref());
                 let r = cinecut_media::decode::analyze_video(
                     backend,
                     Path::new(&a.path),
                     a.media.start,
                     a.video_duration(),
                     v.rate,
+                    hw,
                     cancel,
                 )
                 .map_err(|e| e.to_string())?;
@@ -1598,6 +1602,14 @@ impl Engine {
                 } else {
                     "render: UNAVAILABLE\n"
                 });
+                t.push_str(&format!(
+                    "hardware decode: {}\n",
+                    if c.hwaccels.iter().any(|h| h == "videotoolbox") {
+                        "videotoolbox (analysis of 10-bit HEVC; CINECUT_HWACCEL=off disables)"
+                    } else {
+                        "not used"
+                    }
+                ));
             }
             None => t.push_str(&format!(
                 "media backend: UNAVAILABLE ({})\n",

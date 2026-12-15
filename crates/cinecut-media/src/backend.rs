@@ -90,9 +90,27 @@ pub struct Capabilities {
     pub video_encoder: Option<String>,
     pub aac: bool,
     pub missing_filters: Vec<String>,
+    /// Hardware decoders this build offers (`ffmpeg -hwaccels`).
+    pub hwaccels: Vec<String>,
 }
 
 impl Capabilities {
+    /// The hardware decoder to use for analysis decodes of a stream, if any: VideoToolbox for
+    /// HEVC with more than 8 bits per sample. Measured on Apple M3 Pro (FFmpeg 9.0.2, 64x36
+    /// analysis decode): 10-bit HEVC 1.3-1.8x faster in hardware, 8-bit H.264 and HEVC
+    /// 1.5-6.5x slower, so everything else stays in software. Other hardware decoders (VAAPI)
+    /// are not used: not measured. `CINECUT_HWACCEL=off` turns it off.
+    pub fn analysis_hwaccel(&self, codec: &str, pix_fmt: Option<&str>) -> Option<&'static str> {
+        if std::env::var("CINECUT_HWACCEL").is_ok_and(|v| v == "off" || v == "0") {
+            return None;
+        }
+        let deep = pix_fmt.is_some_and(|f| {
+            f.contains("p10") || f.contains("p12") || f.starts_with("p010") || f.starts_with("p012")
+        });
+        (codec == "hevc" && deep && self.hwaccels.iter().any(|h| h == "videotoolbox"))
+            .then_some("videotoolbox")
+    }
+
     pub fn can_render(&self) -> bool {
         self.video_encoder.is_some() && self.aac && self.missing_filters.is_empty()
     }
@@ -186,6 +204,15 @@ impl Backend {
             .filter(|f| !filter_names.contains(**f))
             .map(|s| s.to_string())
             .collect();
+        let hwaccels = text_of(&ffmpeg, &["-hide_banner", "-hwaccels"])
+            .map(|t| {
+                t.lines()
+                    .skip(1)
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
         let caps = Capabilities {
             ffmpeg: ffmpeg.display().to_string(),
             ffprobe: ffprobe.display().to_string(),
@@ -193,6 +220,7 @@ impl Backend {
             video_encoder,
             aac: enc_names.contains("aac"),
             missing_filters,
+            hwaccels,
         };
         Ok(Backend {
             ffmpeg,
@@ -222,7 +250,30 @@ mod tests {
             video_encoder: Some("libx264".into()),
             aac: true,
             missing_filters: Vec::new(),
+            hwaccels: Vec::new(),
         }
+    }
+
+    #[test]
+    fn hardware_decode_only_for_deep_hevc() {
+        let mut c = caps("9.0.2");
+        assert_eq!(
+            c.analysis_hwaccel("hevc", Some("yuv420p10le")),
+            None,
+            "not offered"
+        );
+        c.hwaccels = vec!["videotoolbox".into()];
+        assert_eq!(
+            c.analysis_hwaccel("hevc", Some("yuv420p10le")),
+            Some("videotoolbox")
+        );
+        assert_eq!(
+            c.analysis_hwaccel("hevc", Some("p010le")),
+            Some("videotoolbox")
+        );
+        assert_eq!(c.analysis_hwaccel("hevc", Some("yuv420p")), None);
+        assert_eq!(c.analysis_hwaccel("h264", Some("yuv420p10le")), None);
+        assert_eq!(c.analysis_hwaccel("hevc", None), None);
     }
 
     #[test]

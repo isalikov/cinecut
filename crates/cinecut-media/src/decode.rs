@@ -281,17 +281,44 @@ pub fn analyze_video(
     origin: Time,
     duration: Time,
     fallback_rate: Rate,
+    hwaccel: Option<&str>,
     cancel: &CancelToken,
 ) -> Result<VideoAnalysis, MediaError> {
-    let mut args = os(&[
-        "-nostdin",
-        "-hide_banner",
-        "-loglevel",
-        "info",
-        "-protocol_whitelist",
-        "file",
-        "-i",
-    ]);
+    if let Some(hw) = hwaccel {
+        // A hardware decoder that fails (no device, unsupported profile) falls back to
+        // software; a cancellation does not.
+        match analyze_video_once(
+            backend,
+            path,
+            origin,
+            duration,
+            fallback_rate,
+            Some(hw),
+            cancel,
+        ) {
+            Err(MediaError::Cancelled) => return Err(MediaError::Cancelled),
+            Ok(a) => return Ok(a),
+            Err(_) => {}
+        }
+    }
+    analyze_video_once(backend, path, origin, duration, fallback_rate, None, cancel)
+}
+
+fn analyze_video_once(
+    backend: &Backend,
+    path: &Path,
+    origin: Time,
+    duration: Time,
+    fallback_rate: Rate,
+    hwaccel: Option<&str>,
+    cancel: &CancelToken,
+) -> Result<VideoAnalysis, MediaError> {
+    let mut args = os(&["-nostdin", "-hide_banner", "-loglevel", "info"]);
+    if let Some(hw) = hwaccel {
+        args.push("-hwaccel".into());
+        args.push(hw.into());
+    }
+    args.extend(os(&["-protocol_whitelist", "file", "-i"]));
     args.push(Backend::input(path));
     args.extend(os(&[
         "-map",
