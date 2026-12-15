@@ -90,7 +90,7 @@ Why this shape and what was learned from Sculta: [docs/ARCHITECTURE.md](docs/ARC
 - Frame accuracy: integration tests render real timelines and read back the source frame number encoded in each output frame (golden frames), the source identity, and the per-segment audio frequency.
 - Every render is probed after encoding (frame count, duration, size, rate, audio stream); a render that does not match the plan is deleted and reported, never moved into place.
 - Integrated loudness matches FFmpeg's `ebur128` filter on the demo output (−14.9 LUFS both).
-- 83 tests (`cargo test --workspace`), clippy with `-D warnings`, rustfmt.
+- 86 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
 
 ## Benchmarks (measured)
 

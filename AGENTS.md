@@ -17,6 +17,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace                     # FFmpeg-backed tests skip with a message if ffmpeg is missing
 CINECUT_REQUIRE_FFMPEG=1 cargo test --workspace   # CI mode: missing FFmpeg is a failure
+scripts/ci_linux.sh                        # the same checks in Ubuntu 24.04 + FFmpeg 6.1 (Docker), like CI
 cargo build --release
 scripts/make_demo_media.sh && benchmarks/run.py   # synthetic media + measured benchmark
 ```
@@ -40,4 +41,4 @@ Non-negotiables:
 6. Keep the MCP schema compact (currently 1,042 o200k tokens); put detail in `inspect q=spec topic=...`.
 7. Document only what exists; mark planned features as planned (ROADMAP.md, docs/STATUS.md).
 
-Before ending a session, update [docs/STATUS.md](docs/STATUS.md) so the next session can resume.
+The remaining work, with designs and acceptance criteria, is in [docs/PLAN.md](docs/PLAN.md). Before ending a session, tick the item there and update [docs/STATUS.md](docs/STATUS.md) so the next session can resume.

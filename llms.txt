@@ -17,6 +17,7 @@
 - [docs/DECISIONS.md](docs/DECISIONS.md): design decisions and trade-offs
 
 ## Status
+- [docs/PLAN.md](docs/PLAN.md): remaining work items with designs and acceptance criteria (resume here)
 - [ROADMAP.md](ROADMAP.md): milestones and feature status
 - [docs/STATUS.md](docs/STATUS.md): what is done, what is next, how to resume
 - [docs/DEMO.md](docs/DEMO.md): recorded agent editing session over MCP

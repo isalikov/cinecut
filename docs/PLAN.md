@@ -1,15 +1,201 @@
-# Implementation plan (v0.1)
+# Cinecut — work plan (resume from here)
 
-The plan this release followed, in order. Each step ended with tests passing.
+This file is the single source of truth for what remains to be built. It is written so that an
+agent with **no prior context** can pick up the next unchecked item and finish it.
 
-1. **Kernel** (`cinecut-core`): flicks + rational rates with ties-to-even rounding; project model with stable ids; magnetic V1 layout with frame quantization; structural validation and analysis-free lint; `Session` with `Arc` snapshots; diffs; render plans with cumulative sample counts.
-2. **Language** (`cinecut-lang`): lexer with spans and pipe continuation; recursive-descent parser to an AST; evaluator over a working copy with a `Host` trait for imports and indexed analysis; error messages with carets and suggestions; compact `SPEC` + topics.
-3. **Perception algorithms** (`cinecut-perception`): raster + bitmap font; contact sheets; JPEG/PNG; cut/black/freeze detection from frame statistics; audio windows, silence, clipping, BS.1770 loudness; waveforms.
-4. **Media backend** (`cinecut-media`): safe process runner (deadline, cancel, stderr tail); capability detection; probe + fingerprint; frame extraction; analysis decodes; render compiler; post-render verification with atomic placement.
-5. **Engine** (`cinecut-engine`): `eval/inspect/watch/tx/export`; filesystem roots; content-addressed cache; media-aware lint; preview/export staleness; autosave.
-6. **Interfaces**: MCP server (stdio, 5 tools, images, cancellation, journal) and CLI (all commands, exit codes, JSON).
-7. **Verification**: synthetic fixtures with frame codes, identity colors and tones; golden-frame, audio-frequency, rollback, persistence, perception and MCP protocol tests.
-8. **Demonstration**: synthetic raw footage; an agent edits it over MCP from what it sees; independent check of the output.
-9. **Docs, benchmarks, CI.**
+Status keys: `[ ]` todo · `[~]` in progress · `[x]` done. Update the box (and `docs/STATUS.md`)
+when an item lands.
 
-Next plan: see docs/STATUS.md.
+---
+
+## 0. How to resume
+
+1. Read, in order: `AGENTS.md` (rules, crate boundaries), `docs/STATUS.md` (snapshot),
+   this file, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`. Skim `docs/LANGUAGE.md` and `docs/MCP.md`.
+2. Verify the baseline before changing anything:
+   ```bash
+   cargo fmt --all -- --check
+   cargo clippy --workspace --all-targets -- -D warnings
+   CINECUT_REQUIRE_FFMPEG=1 cargo test --workspace
+   scripts/ci_linux.sh            # same suite inside Ubuntu 24.04 (Docker), matches CI
+   ```
+3. Take the first unchecked item in section 2, in order (later items build on earlier ones).
+
+### Conventions every item must follow
+- **Time** is integer flicks (`cinecut_core::Time`); ranges are half-open; never store float seconds.
+- **Layering**: core (no I/O) ← lang / perception (no I/O) ← media (only crate that spawns
+  FFmpeg) ← engine (the one API) ← mcp / cli (translation only). No business logic in mcp/cli.
+- **Language surface**: every new function/operation goes into `cinecut-lang/src/eval.rs`
+  (`FUNCTIONS`/`PIPE_OPS`, `Ev::call`/`Ev::pipe`), the GBNF if syntax changes
+  (`grammar/cine_pipe.gbnf`), `docs/LANGUAGE.md`, and either `SPEC` or a topic in
+  `cinecut-lang/src/lib.rs`. Keep `SPEC` under ~1.7 KB (test `spec_is_compact`); put detail in topics.
+- **MCP schema budget**: `tools/list` is 1,042 o200k tokens; do not grow it by more than ~150
+  tokens per milestone. Prefer new `watch` modes / `inspect` queries / language functions over new tools.
+- **Verification is mandatory**: renders are probed against the plan (`media/render.rs::verify`).
+  New render features need FFmpeg-backed integration tests that read back real output
+  (golden frames via the frame-code fixtures in `crates/cinecut-engine/tests/common/mod.rs`,
+  audio via zero-crossing frequency / levels), not just exit codes.
+- **No fake perception**: semantic information comes from the agent (`annotate`) or a named,
+  optional model whose identity is recorded; never invented.
+- **Docs only describe what exists**; move items in `ROADMAP.md` when they land.
+- **Git**: branch `master`. Commit messages in the repo's style (`feat: ...`, `fix: ...`), no
+  `Co-Authored-By` or any AI attribution. In this repository Claude commits and pushes itself.
+
+---
+
+## 1. Snapshot (v0.1, 2026-12-15)
+
+Working end to end: import (ffprobe + fingerprint), structural analysis (cuts, black, freeze,
+motion, exposure), audio analysis (peak, RMS, silence, clipping, BS.1770 LUFS), contact sheets /
+storyboards / large frames / waveforms (`watch`), agent annotations, Cine-Pipe (trim, shot(n),
+gap, fades, volume, mute, timeline/append/insert/remove/del, named values, clocks), one magnetic
+video track with linked source audio, strict transactional eval, undo/redo/checkpoints, JSON
+project with autosave, preview + final MP4 render with post-render verification, media-aware
+lint, MCP server (eval/inspect/watch/tx/export, images, cancellation, journal), CLI with exit
+codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
+
+---
+
+## 2. Work items (in order)
+
+### P0 — CI and robustness
+
+- [x] **P0.1 Process runner kills the whole process tree and never blocks on inherited pipes.**
+  Problem: on Linux `/bin/sh -c` forks its last command, so killing the direct child left a
+  grandchild holding stdout; timeouts/cancel waited for it (CI failure
+  `process::tests::times_out_and_cancels`). Same risk with shell wrappers/shims around `ffmpeg`.
+  Fix in `crates/cinecut-media/src/process.rs`: spawn in a new process group (Unix
+  `CommandExt::process_group(0)`), kill the group on timeout/cancel/early stop, read stdout on a
+  thread through a bounded channel so the caller returns at the deadline even if a pipe stays
+  open, and wait for stderr with a bounded grace period.
+  Accept: unit tests with a forking shell script (`sh -c 'sleep 30; :'`) return within 2 s on
+  timeout and on cancel; no orphan `sleep` remains (`pgrep -f` check); CI green on Linux and macOS.
+- [~] **P0.2 Local Linux CI parity.** Done: `scripts/ci_linux.sh` runs fmt/clippy/tests in
+  `ubuntu:24.04` with apt FFmpeg (6.1) — green. Remaining: document the minimum supported FFmpeg
+  (6.0) in README and make `cinecut doctor` warn below it (parse `Capabilities.version`).
+- [x] **P0.3 Cargo test robustness.** CI uses `cargo test --workspace --no-fail-fast` so one
+  failing crate does not hide the others.
+
+### P1 — Audio: music bed, crossfades, loudness
+
+- [ ] **P1.1 Second audio track (music/ambience bed).**
+  - Model (`core/project.rs`): `TrackKind::Audio`; audio-track items are *positioned*, not
+    magnetic: `Item::Placed { clip, at: Time }` (or a dedicated `AudioItem`). Track id `A2`
+    (V1 keeps its linked source audio as A1). Validation: items must not overlap on one audio
+    track; clips must come from assets with audio (`NO_AUDIO_STREAM` error); items past the
+    timeline end are trimmed at render (INFO `AUDIO_PAST_END`).
+  - Language: `music(source, at=0s, volume=-18db, fade_in=, fade_out=)` (source = asset or clip;
+    an asset means the whole file), `remove_music(name)`. Re-assigning a named music clip
+    updates it in place like V1 clips.
+  - Plan (`core/plan.rs`): add `audio_layers: Vec<AudioLayer>` with exact sample offsets
+    (`Time::to_samples`) and lengths clipped to the plan range.
+  - Render (`media/render.rs::compile`): per layer `atrim/asetpts/adelay` (or `apad` +
+    `atrim` with sample-accurate offsets), fades, volume, then `amix=inputs=N:normalize=0:duration=first`
+    after the V1 concat audio. `REQUIRED_FILTERS` += `amix`, `adelay`.
+  - Observation/inspect: timeline line shows `A2: bed[00:00+13s -18dB]`.
+  - Tests: fixture tone at 660 Hz as music under red/blue clips; read back that both 440/880 and
+    660 Hz components are present (Goertzel instead of zero crossings — add a helper in
+    `tests/common`); music fades measured by RMS at start/end; range renders offset music correctly.
+- [ ] **P1.2 Crossfades between V1 clips.**
+  - Model: `Item::Transition { kind: Dissolve, duration }` between two clips; layout overlaps the
+    neighbours (timeline shortens by the duration); validation: both neighbours must be clips and
+    each needs ≥ duration of handle (source media beyond the cut) → error `NO_HANDLE` otherwise.
+  - Language: `timeline(a, dissolve(0.5s), b)`; also usable in `insert`/`append`.
+  - Render: per transition `xfade=transition=fade:duration=D:offset=O` for video and
+    `acrossfade=d=D` for audio; segment compilation must switch from one `concat` to a chain of
+    `xfade` where transitions exist (keep `concat` when none, for speed).
+  - Tests: red→blue dissolve; frame at the midpoint is a blend (R and B both ≈ half); total frame
+    count = sum − overlap; audio continuous.
+- [ ] **P1.3 Loudness target.** `project(loudness=-14)` (LUFS). Final render measures the
+  planned mix (render preview audio → `AudioAnalyzer`) and applies a single gain so the export
+  lands within ±0.5 LU; peaks limited to −1 dBFS (`alimiter`). Lint `LOUDNESS_OFF_TARGET` (WARN)
+  when the last measured mix differs by > 1 LU. Test: export measured by FFmpeg `ebur128` within ±0.5 LU.
+
+### P2 — Speech
+
+- [ ] **P2.1 Optional transcription backend.** Trait `Transcriber` in `cinecut-media`
+  (`transcribe(path, range, cancel) -> Transcript { words: [{start,end,text,conf}], language, model }`).
+  First implementation: whisper.cpp CLI subprocess (`whisper-cli` / `CINECUT_WHISPER` binary,
+  model file via `CINECUT_WHISPER_MODEL`), audio extracted to 16 kHz mono WAV in a temp dir.
+  Cache by fingerprint + model hash (`engine/cache.rs`). Absent backend → clear message, never a
+  fake transcript. `cinecut doctor` reports it.
+- [ ] **P2.2 Use transcripts.** `watch mode=audio` adds transcript lines (timestamps, ≤ budget);
+  `inspect q=transcript id=asset from/to`; text search `inspect q=search text="..."` across
+  transcripts and annotations; language `a | phrase("text")` → clip covering the matched words
+  (error if not transcribed or ambiguous; `n=` picks the occurrence); lint `CUT_IN_SPEECH` (WARN)
+  when a cut lands inside a word.
+  Tests: engine tests with a mock `Transcriber` returning fixed words (no model needed);
+  an optional integration test gated on `CINECUT_WHISPER_MODEL`.
+
+### P3 — Text: titles and subtitles
+
+- [ ] **P3.1 Real text rasterizer.** The 5x7 bitmap font is for diagnostics only. Add a
+  pure-Rust glyph rasterizer (`ab_glyph` or `fontdue`) with one bundled OFL font (e.g. Inter or
+  Noto Sans, license file in `assets/fonts/`); render text to RGBA PNG (needs an RGBA path in
+  `perception/encode.rs`). Record the decision in `docs/DECISIONS.md`.
+- [ ] **P3.2 Titles.** `title("text", at=, dur=, pos=center|top|bottom|(x,y), size=, color=, bg=)`
+  on an overlay track; render as PNG inputs + `overlay=enable='between(t,a,b)'` (with fades).
+  Lint `TEXT_OUTSIDE_SAFE_AREA` (WARN, 90 % title-safe), `TEXT_TOO_SMALL`.
+- [ ] **P3.3 Subtitles.** `subtitles("file.srt")` / from transcript (`subtitles(from=asset)`),
+  burn-in via the same overlay path; export `.srt`/`.vtt` sidecar from `export kind=subtitles`.
+  Lint `SUBTITLE_OVERFLOW` (line length / reading speed).
+
+### P4 — Multitrack video and transforms
+
+- [ ] **P4.1 Overlay video tracks** `V2+` with positioned items (`place(clip, track="V2", at=)`),
+  picture-in-picture via `| transform(scale=, pos=, opacity=, crop=)`. Render: per-track
+  composition, then `overlay` chain in track order. Validation: positions inside frame or WARN.
+- [ ] **P4.2 Speed** `| speed(2)` / `| speed(0.5)` (setpts/atempo chain, atempo in 0.5–2 steps);
+  timeline length = source length / speed; frame-accurate rounding rules documented.
+- [ ] **P4.3 Keyframes** for transform/volume (`volume(keys=[(0s,-20db),(2s,0db)])`), linear only first.
+
+### P5 — Editing operations
+
+- [ ] **P5.1** `split(clip, at=)` (creates two clips with stable ids `name_a`/`name_b`).
+- [ ] **P5.2** Trim edits relative to the cut: `| trim_in(+0.5s)`, `| trim_out(-1s)`; ripple is the
+  default on V1 (magnetic), roll/slip as explicit ops `roll(a, b, +5f)`, `slip(c, +10f)`.
+- [ ] **P5.3** Markers `marker(at, "label")` on the timeline, listed in `inspect q=timeline`,
+  exported to OTIO.
+- [ ] **P5.4** Nested sequences `s = sequence(a, b)` usable as a clip on V1.
+
+### P6 — Perception extras and performance
+
+- [ ] **P6.1** Faster frame extraction: one FFmpeg process per sheet (`select` filter on a
+  sorted frame list, or segment seeks) when n > 8; benchmark before/after in `benchmarks/run.py`.
+- [ ] **P6.2** Dissolve/fade detection (gradual change over ≥ 6 frames with monotonic histogram drift).
+- [ ] **P6.3** Sharpness metric (Laplacian variance at 320 px on representative frames) → lint `BLURRY_SHOT`.
+- [ ] **P6.4** Cross-project annotation library keyed by fingerprint (`<cache>/v1/media/<fp>/notes.json`),
+  merged into `inspect q=annotations` with `source=library`.
+- [ ] **P6.5** Hardware-accelerated decode for analysis where available (`-hwaccel videotoolbox|vaapi`)
+  behind capability detection, with a fallback.
+
+### P7 — Interop, platform, distribution
+
+- [ ] **P7.1** OpenTimelineIO export (`export kind=otio`, `.otio` JSON): clips with source
+  ranges in rational time, gaps, transitions, markers; document losses (fades → metadata).
+- [ ] **P7.2** EDL (CMX3600) and FCPXML export; document limitations per format.
+- [ ] **P7.3** Color: tag outputs BT.709; detect HDR (PQ/HLG) and tone-map via `zscale` when
+  available, else ERROR `HDR_UNSUPPORTED`; honour SAR for anamorphic sources.
+- [ ] **P7.4** MCP: support the 2026-07-28 protocol (`server/discover`, per-request metadata);
+  allow read-only requests (`inspect`, `watch` of sources) while a render runs.
+- [ ] **P7.5** Persist undo history and checkpoints in a sidecar (`<project>.history/`) with a size cap.
+- [ ] **P7.6** Release workflow: macOS (arm64/x86_64), Linux (x86_64/aarch64 musl), Windows
+  binaries on tag; install script; README install section. FFmpeg stays external.
+
+### P8 — Evaluation
+
+- [ ] **P8.1** Agent benchmark vs. raw FFmpeg (protocol in `benchmarks/README.md`) on properly
+  licensed real footage with reference annotations; publish transcripts (`cinecut mcp --log`) and
+  measured results only.
+
+---
+
+## 3. Definition of done (every item)
+
+1. Code in the right crate; no new `unsafe`; no unwraps outside tests.
+2. Unit tests + FFmpeg-backed integration test that inspects real output where media is involved.
+3. `cargo fmt --check`, `cargo clippy -D warnings`, `CINECUT_REQUIRE_FFMPEG=1 cargo test --workspace`
+   pass locally and in `scripts/ci_linux.sh`; GitHub CI green on Linux and macOS.
+4. Docs updated: `docs/LANGUAGE.md` / `docs/MCP.md` / `docs/PERCEPTION.md` as relevant, `SPEC` or
+   topics, `ROADMAP.md` status, `docs/STATUS.md` snapshot, this file's checkbox.
+5. MCP schema size re-measured if tool descriptions changed (README table).
