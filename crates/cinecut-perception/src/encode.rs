@@ -50,19 +50,30 @@ pub fn jpeg(img: &Image, quality: u8) -> Result<Vec<u8>, String> {
 
 /// Lossless 8-bit RGB PNG.
 pub fn png(img: &Image) -> Vec<u8> {
-    let row = img.w as usize * 3;
-    let mut raw = Vec::with_capacity((row + 1) * img.h as usize);
-    for y in 0..img.h as usize {
+    png_raw(img.w, img.h, &img.px, 3)
+}
+
+/// Lossless 8-bit RGBA PNG (straight alpha), e.g. rendered text for overlays.
+pub fn png_rgba(img: &crate::text::RgbaImage) -> Vec<u8> {
+    png_raw(img.w, img.h, &img.px, 4)
+}
+
+fn png_raw(w: u32, h: u32, px: &[u8], channels: usize) -> Vec<u8> {
+    let row = w as usize * channels;
+    let mut raw = Vec::with_capacity((row + 1) * h as usize);
+    for y in 0..h as usize {
         raw.push(0); // filter: none
-        raw.extend_from_slice(&img.px[y * row..(y + 1) * row]);
+        raw.extend_from_slice(&px[y * row..(y + 1) * row]);
     }
     let z = miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6);
     let mut out = Vec::with_capacity(z.len() + 64);
     out.extend_from_slice(&[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1A, b'\n']);
     let mut ihdr = Vec::with_capacity(13);
-    ihdr.extend_from_slice(&img.w.to_be_bytes());
-    ihdr.extend_from_slice(&img.h.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]); // 8-bit, truecolor, deflate, adaptive, no interlace
+    ihdr.extend_from_slice(&w.to_be_bytes());
+    ihdr.extend_from_slice(&h.to_be_bytes());
+    // 8-bit, truecolor (2) or truecolor with alpha (6), deflate, adaptive, no interlace.
+    let color_type = if channels == 4 { 6 } else { 2 };
+    ihdr.extend_from_slice(&[8, color_type, 0, 0, 0]);
     chunk(&mut out, b"IHDR", &ihdr);
     chunk(&mut out, b"IDAT", &z);
     chunk(&mut out, b"IEND", &[]);
@@ -119,6 +130,29 @@ pub fn base64(data: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rgba_png_keeps_alpha() {
+        let img = crate::text::RgbaImage {
+            w: 2,
+            h: 1,
+            px: vec![255, 0, 0, 255, 0, 0, 255, 64],
+        };
+        let png = png_rgba(&img);
+        assert_eq!(
+            &png[..8],
+            &[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1A, b'\n']
+        );
+        assert_eq!(&png[12..16], b"IHDR");
+        assert_eq!(png[25], 6, "color type: truecolor with alpha");
+        // IDAT holds one filter byte per row, then the RGBA bytes unchanged.
+        let idat = png.windows(4).position(|w| w == b"IDAT").unwrap();
+        let len = u32::from_be_bytes([png[idat - 4], png[idat - 3], png[idat - 2], png[idat - 1]]);
+        let raw =
+            miniz_oxide::inflate::decompress_to_vec_zlib(&png[idat + 4..idat + 4 + len as usize])
+                .unwrap();
+        assert_eq!(raw, vec![0, 255, 0, 0, 255, 0, 0, 255, 64]);
+    }
 
     #[test]
     fn crc_and_base64_vectors() {

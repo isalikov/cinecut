@@ -17,10 +17,11 @@ acceptance criteria is **[docs/PLAN.md](PLAN.md)** — start there.
 - P1.2: `dissolve(d)` between V1 clips — the clips overlap by d (timeline d shorter), picture `xfade`, sound `acrossfade`, both exact; range renders never cut a dissolve (whole dissolve rendered, then trimmed). Rules `BAD_TRANSITION`, `TRANSITION_TOO_LONG` (no handles needed in the overlap model, D12). MCP schema 1,110 o200k tokens.
 - P1.3: `project(loudness=-14)` — one gain from the measured mix of the whole timeline (cached), `alimiter` at −1 dBFS, applied to every render; exports are measured and reported (FFmpeg `ebur128` agrees within ±0.5 LU); one corrective pass when the encode misses without limiting; `LOUDNESS_OFF_TARGET` when the limiter caps the mix. MCP schema 1,115 o200k tokens.
 - P2.1: optional transcription — `Transcriber` trait, whisper.cpp CLI backend (`CINECUT_WHISPER_MODEL`), measured silence ≥ 1 s removed before transcription (whisper otherwise anchored the first word at 0 after silence), cache per source + model, `doctor` line, `inspect q=transcript id= from= to=`. Real test with whisper.cpp 1.9.6 / `ggml-tiny.en` passes locally (gated); CI uses a stub `whisper-cli`. MCP schema 1,153 o200k tokens.
-- P2.2: `phrase("text", n=, pad=)` clips from spoken words, `inspect q=search` (transcripts with V1 places + annotations), transcript lines in `watch mode=audio` (source and timeline time), lint `CUT_IN_SPEECH`; all read cached transcripts only. MCP schema 1,198 o200k tokens. 122 tests green locally (FFmpeg 9.0.2) and in `scripts/ci_linux.sh` (Ubuntu 24.04, FFmpeg 6.1).
+- P2.2: `phrase("text", n=, pad=)` clips from spoken words, `inspect q=search` (transcripts with V1 places + annotations), transcript lines in `watch mode=audio` (source and timeline time), lint `CUT_IN_SPEECH`; all read cached transcripts only. MCP schema 1,198 o200k tokens.
+- P3.1: text rasterizer in `cinecut-perception::text` — bundled Inter 4.1 Bold (OFL, `assets/fonts/`), `ab_glyph` + GPOS pair kerning via `ttf-parser`, outline, box, alignment, wrapping, missing-glyph report, RGBA PNG (`encode::png_rgba`). Release binary re-measured: 2.00 MB (the rasterizer is not linked until titles use it). 128 tests green locally (FFmpeg 9.0.2) and in `scripts/ci_linux.sh` (Ubuntu 24.04, FFmpeg 6.1).
 
 ## Next
-- P2 is complete. Continue with docs/PLAN.md from P3.1 (real text rasterizer with a bundled OFL font), then P3.2 titles and P3.3 subtitles.
+- Continue with docs/PLAN.md from P3.2 (titles on an overlay track, `TEXT_OUTSIDE_SAFE_AREA`, `TEXT_TOO_SMALL`), then P3.3 subtitles.
 - For the real whisper test: `brew install whisper-cpp`, download `ggml-tiny.en.bin`, set `CINECUT_WHISPER_MODEL`.
 
 ## Known limitations

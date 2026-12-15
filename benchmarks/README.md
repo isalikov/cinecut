@@ -8,7 +8,7 @@ Results, 2026-12-15 — Apple M3 Pro (12 logical CPUs), macOS 27.0, FFmpeg 9.0.2
 
 | measurement | result |
 |---|---:|
-| binary size (`target/release/cinecut`) | 1.77 MB |
+| binary size (`target/release/cinecut`; re-measured after P2.2, 1.77 MB at v0.1) | 2.00 MB |
 | probe 4 files (cold cache, median of 3) | 353 ms |
 | scan: decode + analyze 1,563 frames + audio (cold) | 1.21 s (1,287 frames/s) |
 | scan again (analysis cached) | 153 ms |

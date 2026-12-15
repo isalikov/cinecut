@@ -176,7 +176,13 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
 
 ### P3 — Text: titles and subtitles
 
-- [ ] **P3.1 Real text rasterizer.** The 5x7 bitmap font is for diagnostics only. Add a
+- [x] **P3.1 Real text rasterizer.** Done: `cinecut-perception::text` (`render`, `measure`,
+  `layout_lines`, `missing_glyphs`, `TextStyle` with size = font height in px, color, outline,
+  box + padding, alignment, wrapping) → straight-alpha `RgbaImage`; `encode::png_rgba`. Font:
+  Inter 4.1 Bold, `assets/fonts/` with OFL text and README. `ab_glyph` ignores GPOS kerning, so
+  pair kerning is read from GPOS with `ttf-parser`; `rustybuzz` measured at +590 KB and not
+  used (D16). Verified by unit tests and by compositing a rendered PNG with FFmpeg `overlay`.
+  Not yet used by the binary (titles come in P3.2). Original: The 5x7 bitmap font is for diagnostics only. Add a
   pure-Rust glyph rasterizer (`ab_glyph` or `fontdue`) with one bundled OFL font (e.g. Inter or
   Noto Sans, license file in `assets/fonts/`); render text to RGBA PNG (needs an RGBA path in
   `perception/encode.rs`). Record the decision in `docs/DECISIONS.md`.

@@ -33,7 +33,8 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ✅ Music/ambience bed on A2: positioned, sample-accurate, mixed under V1 without normalization
 - ⬜ More video/audio tracks, overlays, ducking
 - ✅ Dissolves between V1 clips (picture `xfade` + sound `acrossfade`, frame- and sample-exact, range renders never cut one)
-- ⬜ Other transitions, speed changes, crop/scale/position, text and subtitles (rendered by Cinecut, not `drawtext`)
+- ✅ Text rasterizer for titles/subtitles: bundled Inter Bold (OFL), kerning, outline, box, wrapping, RGBA PNG (rendered by Cinecut, not `drawtext`)
+- ⬜ Titles and subtitles on the timeline, other transitions, speed changes, crop/scale/position
 - ⬜ Ripple/roll/slip edits, markers, nested sequences
 - ⬜ Revision-aware incremental render planning
 

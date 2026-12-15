@@ -10,10 +10,12 @@ pub mod audio;
 pub mod encode;
 pub mod image;
 pub mod sheet;
+pub mod text;
 pub mod video;
 
 pub use audio::{AudioAnalysis, AudioAnalyzer, AudioParams};
 pub use encode::Format;
 pub use image::Image;
 pub use sheet::{Tile, contact_sheet};
+pub use text::{Align, RgbaImage, TextStyle};
 pub use video::{Shot, VideoAnalysis, VideoAnalyzer, VideoParams};

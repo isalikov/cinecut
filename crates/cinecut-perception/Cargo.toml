@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 cinecut-core.workspace = true
+ab_glyph.workspace = true
+ttf-parser.workspace = true
 jpeg-encoder.workspace = true
 miniz_oxide.workspace = true
 serde.workspace = true
