@@ -42,14 +42,15 @@ acceptance criteria is **[docs/PLAN.md](PLAN.md)** — start there.
 
 - P7.4: MCP 2026-07-28 — dual-era server: stateless requests with `_meta` protocol version and client capabilities, `server/discover` (versions, capabilities, instructions, caching hints), `resultType` and `serverInfo` on every modern result, `-32022` for other versions; `initialize` versions as before. Read-only calls (`inspect`, `watch` of sources) run beside a call that keeps the project unchanged, on `Engine::snapshot` copies (0.2 s answers during a 4K export); changes queue in order; cancelled requests get no response; invalid arguments are tool errors. Decision D27. Schema unchanged.
 
+- P7.5: undo/redo history and checkpoints persist next to the project file (`<file>.history/`: index + content-addressed states, written after every change and `tx` action, unreferenced states deleted, 64 MiB cap dropping the oldest history first); restored by `Engine::new` and `tx open` (only checkpoints when the project file changed outside Cinecut). Snapshot content ids are computed once. Decision D28.
+
 ## Next
-- Continue with docs/PLAN.md from P7.5 (undo history and checkpoints in a sidecar), then P7.6 (release workflow; install script already done), P8.
+- Continue with docs/PLAN.md: P7.6 (release workflow and binaries; the install script is done — the tag and release need the user's go-ahead), then P8 (needs licensed real footage from the user).
 - CI notes: macOS jobs were cancelled three times after ~15 min with zero steps (no runner assigned: 83efdc5, 1009193, and dbb87ad's stayed queued) — infrastructure, not code; the Ubuntu jobs passed, and bceca18 passed on both. P7.6 (release binaries) matters most for real users; its tag/release needs the user's go-ahead; P8 needs licensed real footage. `SPEC` has 12 bytes left: consolidate before adding lines (move examples into topics).
 - For the real whisper test: `brew install whisper-cpp`, download `ggml-tiny.en.bin`, set `CINECUT_WHISPER_MODEL`.
 
 ## Known limitations
 - One magnetic video track with linked audio, overlay video tracks V2–V9 (no transform on V1 clips, no rotation or blend modes; each overlay is a render input) and one music track (A2: no overlapping beds, no ducking; the summed mix is limited only when a loudness target is set); dissolves only (no other transitions); titles and subtitles (one set; each cue is a render input, so very many cues need range renders); constant speed only (no ramps, no reverse); linear keyframes only (no easing, crop not animated); a range that starts inside a sped or rate-converted clip decodes that clip from its start.
 - Colour: SDR BT.709 output only (no HDR output, no grading or LUTs); HDR needs an FFmpeg with `zscale` (Homebrew's default formula lacks it) and uses one fixed curve; BT.2020 SDR sources are not converted; analysis decodes are not tone-mapped.
-- Undo history and checkpoints are per session (the project file and revision number persist).
 - MCP: calls that change the project run one at a time; only `inspect` and `watch` of sources run beside a running call (not beside an `eval` or `tx`); no progress notifications, no `subscriptions/listen`, no tasks extension.
 - Sparse frame picks on long files are one seek each (parallel, cached): a sheet over a long file costs a keyframe-to-frame decode per pick.

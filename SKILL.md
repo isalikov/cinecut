@@ -20,6 +20,7 @@ Cinecut is a headless video editor driven through MCP (`eval`, `inspect`, `watch
 ## Rules that save turns
 
 - While an `export` renders, `inspect` and `watch` of source clips still answer at once; edits wait until it finishes.
+- With a project file (`--project` or `tx save`), undo, redo and checkpoints survive a restart of the server.
 - Times: `12.4s`, `500ms`, `48f` (project frames), `01:15.5` (exactly as printed on contact sheets), or bare seconds. Ranges are `[from, to)`.
 - `trim` on an asset uses source time; on a clip it is relative to the clip.
 - Any error rolls the whole `eval` back and points at `line:col`. Fix and resend.

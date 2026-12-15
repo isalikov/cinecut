@@ -7,6 +7,7 @@
 
 pub mod cache;
 pub mod fs;
+pub mod history;
 pub mod host;
 pub mod lint;
 pub mod speech;
@@ -147,6 +148,8 @@ pub struct Engine {
     export: Option<Artifact>,
     transcriber: Option<Arc<dyn Transcriber>>,
     transcriber_err: String,
+    /// Size cap of the history kept next to the project file.
+    history_cap: u64,
 }
 
 const PROJECT_EXTS: &[&str] = &["cinecut", "json"];
@@ -175,6 +178,7 @@ impl Engine {
         let mut base_dir = cfg.base_dir.canonicalize().unwrap_or(cfg.base_dir.clone());
         let mut project = Project::new("Untitled");
         let mut project_path = None;
+        let mut opened = false;
         if let Some(p) = &cfg.project {
             let path = cfg
                 .fs
@@ -183,6 +187,7 @@ impl Engine {
                 let text = std::fs::read_to_string(&path)
                     .map_err(|e| format!("cannot read project '{}': {e}", path.display()))?;
                 project = Project::from_json(&text)?;
+                opened = true;
             } else {
                 project.name = path
                     .file_stem()
@@ -194,7 +199,7 @@ impl Engine {
             }
             project_path = Some(path);
         }
-        Ok(Engine {
+        let mut engine = Engine {
             fs: cfg.fs,
             cache,
             backend,
@@ -209,7 +214,13 @@ impl Engine {
             export: None,
             transcriber,
             transcriber_err,
-        })
+            history_cap: history::HISTORY_MAX_BYTES,
+        };
+        if opened {
+            // `tx status` shows what came back (undo/redo depth, checkpoints).
+            let _ = engine.load_history();
+        }
+        Ok(engine)
     }
 
     pub fn project(&self) -> &Project {
@@ -261,6 +272,7 @@ impl Engine {
             export: self.export.clone(),
             transcriber: self.transcriber.clone(),
             transcriber_err: self.transcriber_err.clone(),
+            history_cap: self.history_cap,
         }
     }
 
@@ -328,12 +340,19 @@ impl Engine {
             }
             return Reply::err(t);
         }
+        let rev = self.rev();
         self.session.commit(outcome.project);
         self.sync_library(&before);
         let mut text = self.observe(&before, &outcome.notes, &diags);
         if let Some(w) = self.autosave() {
             text.push('\n');
             text.push_str(&w);
+        }
+        if self.rev() != rev {
+            if let Some(w) = self.persist_history() {
+                text.push('\n');
+                text.push_str(&w);
+            }
         }
         let mut reply = Reply::ok(text);
         if opts.preview && !self.project().main_track().items.is_empty() {
@@ -565,7 +584,7 @@ impl Engine {
                     .map(|(n, r)| format!("{n}@{r}"))
                     .collect();
                 let mut t = format!(
-                    "rev={} undo={u} redo={r} checkpoints: {}\nproject: {}\n{}",
+                    "rev={} undo={u} redo={r} checkpoints: {}\nproject: {}\n{}\n{}",
                     self.rev(),
                     if cps.is_empty() {
                         "none".into()
@@ -576,6 +595,7 @@ impl Engine {
                         .as_ref()
                         .map(|p| p.display().to_string())
                         .unwrap_or_else(|| "(unsaved, in memory)".into()),
+                    self.history_line(),
                     self.sync_line()
                 );
                 if let Some(r) = self.export.as_ref().and_then(|a| a.report.as_ref()) {
@@ -600,6 +620,12 @@ impl Engine {
                     }
                     t.push_str(&format!("\n{}", self.sync_line()));
                     if let Some(w) = self.autosave() {
+                        t.push_str(&format!("\n{w}"));
+                    }
+                }
+                // The history changes with every action but status and open (which loads it).
+                if !matches!(action, "status" | "history" | "open") {
+                    if let Some(w) = self.persist_history() {
                         t.push_str(&format!("\n{w}"));
                     }
                 }
@@ -689,14 +715,19 @@ impl Engine {
         }
         self.preview = None;
         self.export = None;
+        let restored = self.load_history();
         let diags = self.lint_now(self.session.project());
-        Ok(format!(
+        let mut t = format!(
             "OK opened {} rev={}\n{}\nlint: {}",
             target.display(),
             self.rev(),
             self.summary_line(),
             validate::summary(&diags)
-        ))
+        );
+        if let Some(r) = restored {
+            t.push_str(&format!("\n{r}"));
+        }
+        Ok(t)
     }
 
     fn summary_line(&self) -> String {

@@ -59,4 +59,15 @@ Errors (`ERROR`, block strict evaluation and rendering): clip range reversed or 
 
 ## Revisions
 
-`saved_rev` stores the session revision at save time so revision numbers continue across sessions. It is excluded from the content id used for preview/export staleness. Undo history is not stored in the file.
+`saved_rev` stores the session revision at save time so revision numbers continue across sessions. It is excluded from the content id used for preview/export staleness.
+
+Undo/redo history and checkpoints are kept next to the project file, in `<file>.history/` (for `edit.cinecut`: `edit.cinecut.history/`), so a new session on the same file can undo, redo and roll back:
+
+```text
+edit.cinecut.history/index.json          { "format": "cinecut-history", "version": 1, "current": "<content id>",
+                                           "undo": [{ "state": "<content id>", "rev": 3 }, …], "redo": […],
+                                           "checkpoints": [{ "name": "v1", "state": "<content id>", "rev": 5, "seq": 2 }], "seq": 2 }
+edit.cinecut.history/states/<id>.json    each past state once, as a project file, named by its content id
+```
+
+The index is rewritten after every change and every `tx` action (states first, atomically); states no entry refers to are deleted. The stored states are capped at 64 MiB: beyond it the oldest undo states go first, then redo states, then the oldest checkpoints (undo depth is 200 and checkpoints 64 in any case). When the project file no longer matches `current` (it was changed outside Cinecut), only the checkpoints are restored. Projects without a file keep their history in memory.

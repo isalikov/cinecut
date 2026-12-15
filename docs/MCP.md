@@ -45,7 +45,7 @@ Returns standard image content blocks (`{"type":"image","data":<base64>,"mimeTyp
 - Times are strings (`"12.4s"`, `"01:15.5"`, `"48f"`) or numbers (seconds).
 
 ### tx `{action, name?, path?}`
-`checkpoint` / `rollback` (name) · `undo` · `redo` · `save` / `open` (path) · `new` · `status`. Rollback restores project state only; files already exported are not touched.
+`checkpoint` / `rollback` (name) · `undo` · `redo` · `save` / `open` (path) · `new` · `status`. Rollback restores project state only; files already exported are not touched. With a project file, undo/redo history and checkpoints are kept next to it (`<file>.history/`, PROJECT_FORMAT.md) and come back when the file is opened again, also by a restarted server.
 
 ### export `{kind?=final, out?, from?, to?}`
 `final` (requires `out`, project resolution, quality encode), `preview` (640 px, fast; default path in the cache), `project` (writes the `.cinecut` file), `subtitles` (writes the cues as SubRip or WebVTT by the extension of `out`; `from`/`to` shift them to the range start), `otio`, `edl`, `fcpxml` (write the timeline as OpenTimelineIO JSON, a CMX3600 EDL or FCPXML 1.10; `out` with that extension; see [Interchange](#interchange)). Every render is verified; the reply includes frames, duration, audio rate, size and time. With `project(loudness=...)` it also reports the measured loudness, sample peak and applied gain (`loudness -14.0 LUFS, peak -7.6 dBFS (gain +7.5 dB, limit -1 dBFS)`; `structuredContent` has `loudness`, `peak_db`, `gain_db`).

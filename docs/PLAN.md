@@ -404,7 +404,20 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
   Decision D27. Schema unchanged (1,345 tokens). Original: support the 2026-07-28 protocol
   (`server/discover`, per-request metadata); allow read-only requests (`inspect`, `watch` of
   sources) while a render runs.
-- [ ] **P7.5** Persist undo history and checkpoints in a sidecar (`<project>.history/`) with a size cap.
+- [x] **P7.5 History sidecar.** Done: core `HistoryIndex` (format `cinecut-history` v1: current
+  content id, undo/redo entries, checkpoints with seq), `Session::history` (index + distinct
+  states), `Session::restore` (undo/redo only when `current` matches the project, checkpoints
+  always, missing states skipped, revisions clamped), `Session::forget_oldest` (undo, then redo,
+  then the oldest checkpoint); snapshots carry their content id, computed once. Engine
+  `history.rs`: `<file>.history/index.json` + `states/<id>.json`, written after every committed
+  eval and every `tx` action but status/open (states first, index last, atomically; unreferenced
+  states deleted), `HISTORY_MAX_BYTES` = 64 MiB (`set_history_cap` for tests), loaded by
+  `Engine::new` and `tx open` (reply line), ids validated as 16 hex digits; `tx status` names
+  the sidecar. Tests: engine `tests/history.rs` (restart keeps undo/redo/checkpoints and each
+  state once; cap keeps the newest three states and no leftovers; a file changed outside keeps
+  only checkpoints), core `history_round_trips_and_needs_the_same_current_state`. Decision D28.
+  Original: persist undo history and checkpoints in a sidecar (`<project>.history/`) with a
+  size cap.
 - [~] **P7.6** Release workflow: macOS (arm64/x86_64), Linux (x86_64/aarch64 musl), Windows
   binaries on tag; install script; README install section. FFmpeg stays external.
   Done early (the user asked for a one-command start): `install.sh` (POSIX sh, runs from
