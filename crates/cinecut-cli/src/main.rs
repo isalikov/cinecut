@@ -24,7 +24,7 @@ USAGE:
                 [--id ID] [--tag TAG] [--text TEXT] [--from T] [--to T] [--analyze]
   cinecut lint <project.cinecut>
   cinecut preview <project.cinecut> --out preview.mp4 [--from T] [--to T]
-  cinecut export <project.cinecut> --out final.mp4|edit.otio|subs.srt|subs.vtt [--from T] [--to T]
+  cinecut export <project.cinecut> --out final.mp4|edit.otio|edit.edl|edit.fcpxml|subs.srt|subs.vtt [--from T] [--to T]
   cinecut mcp [--project P.cinecut] [--save-images DIR] [--log FILE]   stdio MCP server
 
 GLOBAL OPTIONS:
@@ -575,6 +575,10 @@ fn run(cmd: &str, args: &Args) -> Result<(), Fail> {
                 "project"
             } else if lower.ends_with(".otio") {
                 "otio"
+            } else if lower.ends_with(".edl") {
+                "edl"
+            } else if lower.ends_with(".fcpxml") {
+                "fcpxml"
             } else if lower.ends_with(".srt") || lower.ends_with(".vtt") {
                 "subtitles"
             } else if cmd == "preview" {

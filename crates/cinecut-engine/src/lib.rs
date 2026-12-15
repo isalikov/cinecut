@@ -736,6 +736,22 @@ impl Engine {
                 Err(e) => Reply::err(format!("ERR {e}")),
             };
         }
+        if kind == "edl" {
+            return match self.export_text(req, "edl", cinecut_core::edl::to_edl(self.project())) {
+                Ok(t) => Reply::ok(t),
+                Err(e) => Reply::err(format!("ERR {e}")),
+            };
+        }
+        if kind == "fcpxml" {
+            return match self.export_text(
+                req,
+                "fcpxml",
+                cinecut_core::fcpxml::to_fcpxml(self.project()),
+            ) {
+                Ok(t) => Reply::ok(t),
+                Err(e) => Reply::err(format!("ERR {e}")),
+            };
+        }
         if kind == "otio" {
             return match self.export_otio(req) {
                 Ok(t) => Reply::ok(t),
@@ -747,7 +763,7 @@ impl Engine {
             "preview" => Profile::Preview,
             other => {
                 return Reply::err(format!(
-                    "ERR unknown export kind '{other}' (final, preview, project, subtitles, otio)"
+                    "ERR unknown export kind '{other}' (final, preview, project, subtitles, otio, edl, fcpxml)"
                 ));
             }
         };
@@ -791,6 +807,31 @@ impl Engine {
 
     /// Write the subtitle cues as SubRip or WebVTT (by the extension of `out`), shifted to the
     /// range start when `from`/`to` are given.
+    /// Write an interchange text (`ext` is the only extension accepted for `out`).
+    fn export_text(&self, req: &ExportReq, ext: &str, text: String) -> Result<String, String> {
+        let out = req
+            .out
+            .as_deref()
+            .ok_or_else(|| format!("export kind={ext} needs out=\"name.{ext}\""))?;
+        let path = self.fs.output(&self.base_dir, out, &[ext], &[])?;
+        fs::write_atomic(&path, text.as_bytes())?;
+        Ok(if ext == "edl" {
+            let events = text
+                .lines()
+                .filter(|l| l.starts_with(|c: char| c.is_ascii_digit()))
+                .count();
+            format!(
+                "OK wrote {} ({events} event lines; overlay tracks, titles, fades, gain and keyframes are not in EDLs)",
+                path.display()
+            )
+        } else {
+            format!(
+                "OK wrote {} (FCPXML 1.10; fades, gain, transforms, keyframes and titles are not exported)",
+                path.display()
+            )
+        })
+    }
+
     /// Write the timeline as OpenTimelineIO (`.otio` JSON).
     fn export_otio(&self, req: &ExportReq) -> Result<String, String> {
         let out = req

@@ -17,9 +17,9 @@ Results, 2026-12-15 — Apple M3 Pro (12 logical CPUs), macOS 27.0, FFmpeg 9.0.2
 | preview render, 13 s timeline at 640x360 (incl. verification) | 0.79 s (16.4x realtime) |
 | final render, 13 s at 1280x720 libx264 crf 18 (incl. verification) | 2.74 s (4.7x realtime) |
 | peak RSS, max over cinecut + FFmpeg children: probe / scan / sheet / preview / final | 22 / 130 / 85 / 243 / 576 MB |
-| MCP `tools/list` schema, o200k tokens (tiktoken, `benchmarks/schema_tokens.py`) | 1,324 (eval 703, watch 203, inspect 189, export 136, tx 95) |
+| MCP `tools/list` schema, o200k tokens (tiktoken, `benchmarks/schema_tokens.py`) | 1,345 (eval 703, watch 203, inspect 189, export 157, tx 95) |
 
-The schema figure was re-measured after P7.1 (OTIO export; 1,310 after P5.4, 1,303 after P5.3, 1,307 after P5.2, 1,296 after P4.3 and P5.1, 1,289 after P4.2, 1,293 after P4.1, 1,252 after P3.3, 1,243 after P3.2, 1,198 after P2.2, 1,153 after P2.1, 1,115 after P1.3, 1,110 after P1.2, 1,089 after P1.1, 1,042 at v0.1). `benchmarks/schema_tokens.py` serializes `tools/list` as compact JSON, as clients receive it, and counts o200k tokens.
+The schema figure was re-measured after P7.2 (EDL, FCPXML; 1,324 after P7.1, 1,310 after P5.4, 1,303 after P5.3, 1,307 after P5.2, 1,296 after P4.3 and P5.1, 1,289 after P4.2, 1,293 after P4.1, 1,252 after P3.3, 1,243 after P3.2, 1,198 after P2.2, 1,153 after P2.1, 1,115 after P1.3, 1,110 after P1.2, 1,089 after P1.1, 1,042 at v0.1). `benchmarks/schema_tokens.py` serializes `tools/list` as compact JSON, as clients receive it, and counts o200k tokens.
 
 Peak memory comes from `getrusage` and is dominated by FFmpeg encode/decode; the Rust process itself streams frames and samples and holds only per-frame statistics.
 

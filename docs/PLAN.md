@@ -29,7 +29,7 @@ when an item lands.
   (`FUNCTIONS`/`PIPE_OPS`, `Ev::call`/`Ev::pipe`), the GBNF if syntax changes
   (`grammar/cine_pipe.gbnf`), `docs/LANGUAGE.md`, and either `SPEC` or a topic in
   `cinecut-lang/src/lib.rs`. Keep `SPEC` under ~1.7 KB (test `spec_is_compact`); put detail in topics.
-- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1, 1,115 after P1, 1,198 after P2 1,243 after P3.2, 1,252 after P3, 1,293 after P4.1, 1,289 after P4.2, 1,296 after P4 and P5.1, 1,307 after P5.2, 1,303 after P5.3, 1,310 after P5, 1,324 after P7.1 (`SPEC` 1,688 bytes) (`SPEC` is at 1,688 of its 1,700 bytes; consolidate before adding more lines)
+- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1, 1,115 after P1, 1,198 after P2 1,243 after P3.2, 1,252 after P3, 1,293 after P4.1, 1,289 after P4.2, 1,296 after P4 and P5.1, 1,307 after P5.2, 1,303 after P5.3, 1,310 after P5, 1,324 after P7.1, 1,345 after P7.2 (`SPEC` 1,688 bytes) (`SPEC` is at 1,688 of its 1,700 bytes; consolidate before adding more lines)
   (measure with `benchmarks/schema_tokens.py`); do not grow it by more than ~150 tokens per
   milestone. Prefer new `watch` modes / `inspect` queries / language functions over new tools.
 - **Verification is mandatory**: renders are probed against the plan (`media/render.rs::verify`).
@@ -354,7 +354,15 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
   `otio_export_matches_the_timeline`. Decision D25. Schema 1,310 → 1,324 tokens. Original:
   clips with source ranges in rational time, gaps, transitions, markers; document losses
   (fades → metadata).
-- [ ] **P7.2** EDL (CMX3600) and FCPXML export; document limitations per format.
+- [x] **P7.2 EDL and FCPXML.** Done: `cinecut_core::edl::to_edl` (CMX3600: `C` events,
+  dissolves as a held outgoing line + `D` event, A2 events, `M2` for speed, NDF timecode at
+  the rounded rate from 01:00:00:00) and `cinecut_core::fcpxml::to_fcpxml` (1.10: storyline
+  asset-clips/gaps, centred `Cross Dissolve`, overlays on lanes 1..8, A2 on lane −1, markers,
+  `timeMap` for speed, exact rational seconds); `export kind=edl|fcpxml`, CLI by extension;
+  limitations listed in MCP.md. Read back with OTIO's `cmx_3600` and `fcpx_xml` adapters.
+  Tests: core `cuts_gaps_and_dissolves`, `rational_seconds_are_exact`, engine
+  `edl_and_fcpxml_exports_hold_the_cut`. Schema 1,324 → 1,345 tokens. Original: EDL (CMX3600)
+  and FCPXML export; document limitations per format.
 - [ ] **P7.3** Color: tag outputs BT.709; detect HDR (PQ/HLG) and tone-map via `zscale` when
   available, else ERROR `HDR_UNSUPPORTED`; honour SAR for anamorphic sources.
 - [ ] **P7.4** MCP: support the 2026-07-28 protocol (`server/discover`, per-request metadata);

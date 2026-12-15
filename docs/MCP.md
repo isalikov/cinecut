@@ -15,7 +15,7 @@ Protocol: `initialize` with versions 2024-11-05, 2025-03-26, 2025-06-18, 2025-11
 
 Requests run one at a time. `notifications/cancelled` with the request id stops a running render or analysis (the FFmpeg process is killed, temporary files are removed, and the destination file is left untouched).
 
-## Tools (1,324 o200k tokens in total)
+## Tools (1,345 o200k tokens in total)
 
 ### eval `{code, strict?=true, preview?=false}`
 Runs Cine-Pipe atomically. Reply:
@@ -43,7 +43,7 @@ Returns standard image content blocks (`{"type":"image","data":<base64>,"mimeTyp
 `checkpoint` / `rollback` (name) · `undo` · `redo` · `save` / `open` (path) · `new` · `status`. Rollback restores project state only; files already exported are not touched.
 
 ### export `{kind?=final, out?, from?, to?}`
-`final` (requires `out`, project resolution, quality encode), `preview` (640 px, fast; default path in the cache), `project` (writes the `.cinecut` file), `subtitles` (writes the cues as SubRip or WebVTT by the extension of `out`; `from`/`to` shift them to the range start), `otio` (writes the timeline as OpenTimelineIO JSON, `out` ending in `.otio`; see [Interchange](#interchange)). Every render is verified; the reply includes frames, duration, audio rate, size and time. With `project(loudness=...)` it also reports the measured loudness, sample peak and applied gain (`loudness -14.0 LUFS, peak -7.6 dBFS (gain +7.5 dB, limit -1 dBFS)`; `structuredContent` has `loudness`, `peak_db`, `gain_db`).
+`final` (requires `out`, project resolution, quality encode), `preview` (640 px, fast; default path in the cache), `project` (writes the `.cinecut` file), `subtitles` (writes the cues as SubRip or WebVTT by the extension of `out`; `from`/`to` shift them to the range start), `otio`, `edl`, `fcpxml` (write the timeline as OpenTimelineIO JSON, a CMX3600 EDL or FCPXML 1.10; `out` with that extension; see [Interchange](#interchange)). Every render is verified; the reply includes frames, duration, audio rate, size and time. With `project(loudness=...)` it also reports the measured loudness, sample peak and applied gain (`loudness -14.0 LUFS, peak -7.6 dBFS (gain +7.5 dB, limit -1 dBFS)`; `structuredContent` has `loudness`, `peak_db`, `gain_db`).
 
 ## Interchange
 
@@ -54,7 +54,18 @@ Returns standard image content blocks (`{"type":"image","data":<base64>,"mimeTyp
 - Overlay tracks V2..V9 and A2 become video/audio tracks with gaps between their positioned items; timeline markers become `Marker.2` on the top-level stack.
 - Speed becomes a `LinearTimeWarp` effect (the clip's source range duration is its timeline length). Losses: fades, gain, mute, transforms and keyframes are only in each clip's `metadata.cinecut`; titles in the timeline's `metadata.cinecut`; subtitles only as a cue count; loudness targets are not exported.
 
-The CLI picks the kind by extension: `cinecut export edit.cinecut --out cut.otio` (also `.srt`/`.vtt`).
+`export kind=edl` writes a CMX3600 EDL (checked with OTIO's `cmx_3600` reader: the same events and the same V duration):
+
+- V1 events (`B` when the source has sound, `V` otherwise), cuts as `C`; a dissolve as a two-line event — the outgoing clip held from where the dissolve starts (zero length) and the incoming clip with `D <frames>`, so the frames blended are Cinecut's; gaps are jumps in record time. A2 items as `A2` events; sped clips get an `M2` line (source frames per second).
+- Non-drop-frame timecode at the project rate rounded to an integer (29.97 counts as 30), record side from 01:00:00:00; reel `AX` with `* FROM CLIP NAME: file`.
+- Losses: overlay tracks, titles, subtitles, fades, gain, transforms, keyframes and markers are not written.
+
+`export kind=fcpxml` writes FCPXML 1.10 (read back with `otio-fcpx-xml-adapter`: the same durations and lanes; not opened in Final Cut Pro):
+
+- V1 is the primary storyline of `asset-clip`s and `gap`s; a dissolve is a `Cross Dissolve` transition centred on the cut, as in the OTIO export. Overlay tracks V2..V9 are connected clips on lanes 1..8, A2 items on lane −1 (`audioRole="music"`), attached to the storyline element under their start; markers go into the element that contains them; speed is a two-point linear `timeMap`. Times are exact rational seconds.
+- Losses: fades, gain, transforms, keyframes, titles and subtitles.
+
+The CLI picks the kind by extension: `cinecut export edit.cinecut --out cut.otio` (also `.edl`, `.fcpxml`, `.srt`, `.vtt`).
 
 ## Example session
 

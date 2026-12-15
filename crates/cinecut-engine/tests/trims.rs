@@ -322,3 +322,68 @@ marker(1s, "beat")
     );
     assert!(!r.ok && r.text.contains("otio"), "{}", r.text);
 }
+
+#[test]
+fn edl_and_fcpxml_exports_hold_the_cut() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = common::workdir("edl");
+    let mut e = engine(&dir);
+    eval(
+        &mut e,
+        r#"
+project(fps=30, size=(320,180))
+red = load("red.mp4")
+blue = load("blue.mp4")
+a = red | trim(0, 2s)
+b = blue | trim(1s, 3s)
+timeline(a, dissolve(0.5s), b)
+bed = music(blue | trim(0, 1s), at=1s)
+marker(1s, "beat")
+"#,
+    );
+    let export = |e: &mut Engine, kind: &str, out: &str| {
+        let r = e.export(
+            &cinecut_engine::ExportReq {
+                kind: Some(kind.into()),
+                out: Some(out.into()),
+                from: None,
+                to: None,
+            },
+            &CancelToken::new(),
+        );
+        assert!(r.ok, "{}", r.text);
+        std::fs::read_to_string(dir.join(out)).unwrap()
+    };
+    let edl = export(&mut e, "edl", "cut.edl");
+    let lines: Vec<&str> = edl.lines().filter(|l| l.starts_with('0')).collect();
+    assert_eq!(
+        lines,
+        vec![
+            "001  AX       B     C        00:00:00:00 00:00:01:15 01:00:00:00 01:00:01:15",
+            "002  AX       B     C        00:00:01:15 00:00:01:15 01:00:01:15 01:00:01:15",
+            "002  AX       B     D    015 00:00:01:00 00:00:03:00 01:00:01:15 01:00:03:15",
+            "003  AX       A2    C        00:00:00:00 00:00:01:00 01:00:01:00 01:00:02:00",
+        ],
+        "{edl}"
+    );
+    let x = export(&mut e, "fcpxml", "cut.fcpxml");
+    assert!(
+        x.contains("<fcpxml version=\"1.10\">") && x.contains("duration=\"7/2s\""),
+        "{x}"
+    );
+    assert!(
+        x.contains("<transition name=\"Cross Dissolve\" offset=\"3/2s\" duration=\"1/2s\"/>"),
+        "{x}"
+    );
+    assert!(
+        x.contains("name=\"b\" offset=\"26/15s\" start=\"37/30s\""),
+        "{x}"
+    );
+    assert!(x.contains("lane=\"-1\" name=\"bed\" offset=\"1s\""), "{x}");
+    assert!(
+        x.contains("<marker start=\"1s\" duration=\"1/30s\" value=\"beat\"/>"),
+        "{x}"
+    );
+}

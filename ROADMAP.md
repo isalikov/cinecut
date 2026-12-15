@@ -55,7 +55,7 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ⬜ Easing curves, beat/music timing
 - ✅ SRT/WebVTT subtitle export
 - ✅ OpenTimelineIO export (`export kind=otio`)
-- ⬜ EDL, FCPXML
+- ✅ EDL (CMX3600) and FCPXML 1.10 export
 - ⬜ Agent benchmark against raw FFmpeg on licensed real footage
 
 ## Milestone 5 — Performance and distribution ⬜
