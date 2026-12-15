@@ -1,0 +1,95 @@
+# Installing Cinecut
+
+## One command
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/isalikov/cinecut/master/install.sh | sh
+```
+
+Give it to your agent or run it yourself; run it again to update. It works on macOS and Linux (Windows is not supported natively; WSL has not been tested). Steps ([install.sh](../install.sh)):
+
+1. **FFmpeg**: installed with Homebrew (macOS) or apt (Debian/Ubuntu, as root or with passwordless sudo) when `ffmpeg`/`ffprobe` are missing; otherwise it tells you what to install.
+2. **Build tools and Rust**: on Linux a C linker (`build-essential` via apt) when `cc` is missing; on macOS the Xcode command line tools must be present (`xcode-select --install`). Rust is installed with rustup (minimal profile) when `cargo` is missing; when the default toolchain is older than 1.87, the stable toolchain is installed next to it.
+3. **Cinecut**: `cargo install --locked --git https://github.com/isalikov/cinecut cinecut-cli` builds the single `cinecut` binary into `~/.cargo/bin`. Prebuilt release binaries are planned (ROADMAP).
+4. **Check**: `cinecut doctor` (FFmpeg version, encoders, filters, HDR tone mapping, transcription, cache).
+5. **Agents**: when the `claude` CLI is installed, `claude mcp add --scope user cinecut -- ~/.cargo/bin/cinecut mcp` and the skill in `~/.claude/skills/cinecut/SKILL.md`; when the `codex` CLI is installed, `codex mcp add cinecut -- ~/.cargo/bin/cinecut mcp`. Otherwise it prints the configuration for any MCP client.
+
+Environment: `CINECUT_SRC=/path/to/checkout` builds a local checkout instead of GitHub's `master`; `CINECUT_NO_AGENT=1` skips step 5.
+
+The MCP server only reads and writes inside the folder the agent runs in (its working directory); give it more with `--root DIR` (below).
+
+## Requirements
+
+- **FFmpeg 6.0 or newer** with FFprobe on `PATH` (or `CINECUT_FFMPEG` / `CINECUT_FFPROBE`). Cinecut runs FFmpeg as a separate program; it does not link or bundle it. CI tests FFmpeg 6.1 (Ubuntu 24.04) and the current Homebrew release (macOS); older versions are not tested, and `cinecut doctor` warns when it finds one (a development build whose version is not a release number cannot be checked and gets a note instead).
+- **HDR sources** (PQ/HLG, such as iPhone HDR video) need an FFmpeg with `zscale` (libzimg) to be tone-mapped: Ubuntu's package has it, Homebrew's default formula does not (renders of HDR sources then fail with `HDR_UNSUPPORTED`; `cinecut doctor` says which you have).
+- **Building**: Rust 1.87 or newer.
+
+## Manual install
+
+```bash
+cargo install --locked --git https://github.com/isalikov/cinecut cinecut-cli   # or, in a checkout:
+cargo build --release                                                          # -> target/release/cinecut
+cinecut doctor
+```
+
+## Connecting an agent
+
+Claude Code (all projects) and Codex:
+
+```bash
+claude mcp add --scope user cinecut -- /path/to/cinecut mcp
+codex mcp add cinecut -- /path/to/cinecut mcp
+```
+
+Any MCP client (stdio):
+
+```json
+{ "mcpServers": { "cinecut": { "command": "/path/to/cinecut", "args": ["mcp", "--root", "/abs/project/dir", "--project", "/abs/project/dir/edit.cinecut"] } } }
+```
+
+`--root` (repeatable) sets the folders media may come from and outputs may go to (default: the working directory); `--project` opens or creates a project file that every change is saved to. All options: [MCP.md](MCP.md). Agent instructions: [SKILL.md](../SKILL.md) — for Claude Code, copy it to `~/.claude/skills/cinecut/SKILL.md`.
+
+## Speech transcripts (optional)
+
+Install whisper.cpp (`whisper-cli`, for example `brew install whisper-cpp`) and set `CINECUT_WHISPER_MODEL=/path/to/ggml-base.en.bin` in the environment the MCP server runs in, for example:
+
+```bash
+claude mcp add --scope user --env CINECUT_WHISPER_MODEL=/path/to/ggml-base.en.bin --transport stdio cinecut -- /path/to/cinecut mcp
+```
+
+Details: [PERCEPTION.md](PERCEPTION.md#speech-transcripts-optional).
+
+## Command line
+
+```bash
+# from a checkout of this repository
+scripts/make_demo_media.sh demo/media                 # synthetic "raw footage" (or use your own)
+cinecut scan demo/media                               # inventory + shots, black, freeze, silence, loudness
+cinecut watch demo/media/alpha.mp4 --mode shots --out alpha.jpg
+cinecut eval examples/teaser.cine --root demo --project demo/teaser.cinecut --preview demo/sheet.jpg
+cinecut lint demo/teaser.cinecut --root demo
+cinecut export demo/teaser.cinecut --root demo --out demo/teaser.mp4
+```
+
+```python
+# excerpt of examples/teaser.cine (Cine-Pipe)
+project("Teaser", fps=30, size=(1280,720))
+alpha = load("media/alpha.mp4")
+bravo = load("media/bravo.mp4")
+open  = alpha | trim(3.6s, 7.6s) | fade_in(0.5s)
+calm  = bravo | trim(10.7s, 13.7s) | volume(12db)
+close = alpha | trim(16.5s, 20s) | fade_out(1s)
+timeline(open, calm, close)
+```
+
+Exit codes: 0 ok, 1 error, 2 usage, 3 invalid edit or lint errors, 4 FFmpeg missing. `--json` gives machine-readable output.
+
+## Uninstalling
+
+```bash
+cargo uninstall cinecut-cli
+claude mcp remove --scope user cinecut; rm -r ~/.claude/skills/cinecut
+codex mcp remove cinecut
+```
+
+Analysis caches live in `.cinecut-cache` inside the folders Cinecut worked in.

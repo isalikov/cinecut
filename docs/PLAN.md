@@ -387,8 +387,18 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
 - [ ] **P7.4** MCP: support the 2026-07-28 protocol (`server/discover`, per-request metadata);
   allow read-only requests (`inspect`, `watch` of sources) while a render runs.
 - [ ] **P7.5** Persist undo history and checkpoints in a sidecar (`<project>.history/`) with a size cap.
-- [ ] **P7.6** Release workflow: macOS (arm64/x86_64), Linux (x86_64/aarch64 musl), Windows
+- [~] **P7.6** Release workflow: macOS (arm64/x86_64), Linux (x86_64/aarch64 musl), Windows
   binaries on tag; install script; README install section. FFmpeg stays external.
+  Done early (the user asked for a one-command start): `install.sh` (POSIX sh, runs from
+  `main()` so piped stdin is safe) installs FFmpeg (Homebrew/apt), a C linker on Linux, Rust
+  (rustup) when missing or older than 1.87, builds with `cargo install --locked --force --git`
+  (or `CINECUT_SRC`), runs `doctor`, registers `cinecut mcp` with `claude mcp add --scope user`
+  and `codex mcp add` when those CLIs exist and copies SKILL.md to `~/.claude/skills/cinecut`;
+  README cut to the one-line start, details moved to docs/INSTALL.md and docs/VERIFICATION.md;
+  shellcheck in Linux CI. Tested in a clean `ubuntu:24.04` container (no FFmpeg, Rust or
+  compiler; fake `claude`/`codex` recording their arguments), first run and update. Left: the
+  release workflow and binaries; then `install.sh` downloads the binary for the platform and
+  keeps the source build as the fallback. Tag and release only with the user's go-ahead.
 
 ### P8 — Evaluation
 
@@ -406,4 +416,4 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
    pass locally and in `scripts/ci_linux.sh`; GitHub CI green on Linux and macOS.
 4. Docs updated: `docs/LANGUAGE.md` / `docs/MCP.md` / `docs/PERCEPTION.md` as relevant, `SPEC` or
    topics, `ROADMAP.md` status, `docs/STATUS.md` snapshot, this file's checkbox.
-5. MCP schema size re-measured if tool descriptions changed (README table).
+5. MCP schema size re-measured if tool descriptions changed (docs/MCP.md, docs/VERIFICATION.md).

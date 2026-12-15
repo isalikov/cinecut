@@ -52,3 +52,7 @@ Analysis decodes every frame at 64x36 luma (with `showinfo` presentation times) 
 ## Limits (bounded resources)
 
 Script 256 KiB, 10,000 statements, nesting 64, 200,000 evaluation steps; 2,000 timeline items; 500 assets; 300 segments per render (render longer timelines in ranges); 48 frames per sheet, 8 large frames per call; analysis/render timeouts scale with duration; cancellation via `notifications/cancelled`.
+
+## Security model
+
+Media, file names, transcripts and annotations are data, never instructions. All paths are canonicalized and must lie inside `--root` directories (default: the working directory); outputs must have an allowed extension and can never overwrite a source asset. FFmpeg runs without a shell, with `file:` inputs, `-protocol_whitelist file`, timeouts and cancellation. Playlists and concat lists are rejected as sources. Nothing is uploaded anywhere: there is no network code.

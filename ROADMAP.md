@@ -63,6 +63,7 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ✅ Dense contact sheets decoded in one sequential pass (3.7x faster on long-GOP 1080p)
 - ✅ Hardware decode for analysis where measured faster (VideoToolbox for 10-bit HEVC), with a software fallback
 - ⬜ Profiling; native bindings evaluation
-- ⬜ Release binaries and install scripts (macOS, Linux, Windows)
+- ✅ One-command install (`install.sh`: FFmpeg, Rust, a source build, MCP server + skill for Claude Code and Codex)
+- ⬜ Release binaries (macOS, Linux, Windows), downloaded by the installer
 - ⬜ MCP 2026-07-28 (`server/discover`) support; persistent checkpoints
 - ⬜ Stable API and project schema

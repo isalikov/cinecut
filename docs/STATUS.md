@@ -7,12 +7,12 @@ acceptance criteria is **[docs/PLAN.md](PLAN.md)** — start there.
 - All seven crates implemented and tested (unit, parser, timeline invariants, rounding, transactions, serialization, FFmpeg integration with golden frames and audio, MCP protocol over stdio including cancellation, CLI exit codes and paths).
 - `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release` pass on macOS 27 / Rust 1.100.1 / FFmpeg 9.0.2 and in Ubuntu 24.04 / FFmpeg 6.1 (`scripts/ci_linux.sh`).
 - Milestone 1 complete; most of Milestone 2 (see ROADMAP.md).
-- Agent session over MCP recorded in docs/DEMO.md; measured benchmarks in README.md and benchmarks/README.md.
+- Agent session over MCP recorded in docs/DEMO.md; measured benchmarks in docs/VERIFICATION.md and benchmarks/README.md.
 - Repository: branch `master`, MIT license.
 
 ## Recently done
 - P0.1: the process runner kills the whole process group and never blocks on pipes held by grandchildren (Linux CI failure: dash forks the last command of `sh -c`).
-- P0.2: minimum supported FFmpeg is 6.0 (README); `cinecut doctor` / `inspect q=doctor` warn below it and note development builds that cannot be checked.
+- P0.2: minimum supported FFmpeg is 6.0 (docs/INSTALL.md); `cinecut doctor` / `inspect q=doctor` warn below it and note development builds that cannot be checked.
 - P1.1: music/ambience bed on track A2 — `music(source, at=, volume=-18db, fade_in=, fade_out=)`, `remove_music()`; positioned, sample-accurate, mixed under V1 with `amix` (no normalization); fades keep their shape in range renders. Integration tests measure the tones of the rendered mix (Goertzel). MCP schema 1,089 o200k tokens (`benchmarks/schema_tokens.py`). On FFmpeg 6.1 `amix duration=first` truncated the mix, so the graph uses `duration=longest` + `atrim`.
 - P1.2: `dissolve(d)` between V1 clips — the clips overlap by d (timeline d shorter), picture `xfade`, sound `acrossfade`, both exact; range renders never cut a dissolve (whole dissolve rendered, then trimmed). Rules `BAD_TRANSITION`, `TRANSITION_TOO_LONG` (no handles needed in the overlap model, D12). MCP schema 1,110 o200k tokens.
 - P1.3: `project(loudness=-14)` — one gain from the measured mix of the whole timeline (cached), `alimiter` at −1 dBFS, applied to every render; exports are measured and reported (FFmpeg `ebur128` agrees within ±0.5 LU); one corrective pass when the encode misses without limiting; `LOUDNESS_OFF_TARGET` when the limiter caps the mix. MCP schema 1,115 o200k tokens.
@@ -37,6 +37,8 @@ acceptance criteria is **[docs/PLAN.md](PLAN.md)** — start there.
 - P7.2: CMX3600 EDL and FCPXML 1.10 export (`export kind=edl|fcpxml`, CLI by extension), dissolves mapped without needing handles; read back with OTIO's adapters; limitations per format in MCP.md. MCP schema 1,345 o200k tokens. 186 tests green locally (FFmpeg 9.0.2) and in `scripts/ci_linux.sh` (Ubuntu 24.04, FFmpeg 6.1).
 
 - P7.3: colour — renders are SDR BT.709 limited range and tagged (every picture labelled with `setparams` after its conversion); BT.601 (tagged, or untagged SD) and full-range sources converted, non-square pixels stretched to the display size, HDR (PQ/HLG) tone-mapped with `zscale` + `tonemap=hable` (else `HDR_UNSUPPORTED`; `HDR_TONEMAPPED` info; `doctor` line); titles converted to YUV with BT.709 before `overlay` (it had blended the whole frame in RGB); `watch` shows source frames through the same conversion. Decision D26. 190 tests green locally (FFmpeg 9.0.2, no zscale) and in `scripts/ci_linux.sh` (FFmpeg 6.1 with zscale; `CINECUT_EXPECT_TONEMAP=1` makes the tone-mapped path mandatory there and in GitHub's Linux job).
+
+- Install: `install.sh` — one command (`curl -fsSL …/install.sh | sh`) installs FFmpeg/Rust if missing, builds `cinecut` from source, runs `doctor`, registers the MCP server with Claude Code and Codex and installs the skill; README reduced to that start, details in docs/INSTALL.md and docs/VERIFICATION.md (part of P7.6, done early on the user's request).
 
 ## Next
 - Continue with docs/PLAN.md from P7.4 (MCP 2026-07-28, read-only requests during a render), then P7.5, P7.6, P8.

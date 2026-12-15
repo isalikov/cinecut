@@ -1,0 +1,38 @@
+# Verification and benchmarks
+
+## What the tests check
+
+- Frame accuracy: integration tests render real timelines and read back the source frame number encoded in each output frame (golden frames), the source identity, and the per-segment audio frequency.
+- Titles: an integration test reads the pixel inside a title's box frame by frame — absent the frame before, alpha 0 on the first fade frame, 0.5 half way, fully drawn to its last frame, absent after — at the position the shared layout computes, and a range render that starts inside the fade continues it.
+- Overlays: integration tests read the frame code of a full-frame cutaway on V2 (blue source frames 30–44 on timeline frames 15–29, red before and after), measure its tone in the mix (and its absence when muted), read the pixel of a half-size, half-transparent picture in picture frame by frame through its alpha fade (also in a range that starts inside the fade), check that V3 draws over V2 and that crop removes the cropped half, and check lint for a picture leaving the frame and for overlapping items.
+- Speed: integration tests read the frame code of a 2x clip (every second source frame) and a 0.5x clip (every frame twice), measure that the sound keeps its pitch and level, and check that ranges starting inside a sped clip, or inside a 25 fps clip in a 30 fps timeline, show exactly the full render's frames; music and overlays at speed are checked the same way.
+- Trim edits: an integration test reads the frame codes on both sides of the cut after `roll`, `slip`, `trim_in` and `trim_out`.
+- Split: an integration test renders a sped clip with fades and a volume ramp and an overlay with keyed scale before and after `split()` and finds the same frame codes, pixels and levels.
+- Keyframes: an integration test measures a −20→0 dB volume ramp along its way (−33.1/−28.1/−23.1/−18.1 dB on a −18.1 dB tone) and the box position, size and blend of a picture in picture with keyed scale, position and opacity on its key frames and half way, also in a range that starts inside the keys.
+- Subtitles: burned-in cues are checked pixel by pixel on their first and last frames, the SRT/VTT export is compared byte for byte (also for a range), and transcript cues are checked to follow a re-trim.
+- Loudness targets: an export with `project(loudness=-14)` measures −14.0 LUFS with FFmpeg's own `ebur128` (independent of Cinecut's analyzer); peaks are held at −1 dBFS, range renders get the whole timeline's gain, and a target the limiter cannot reach is reported by lint.
+- Dissolves: integration tests read the frame code before, inside and after a dissolve (the midpoint is a red/blue blend, the frame count is the sum minus the overlap), measure the audio crossfade (both tones −6 dB at its midpoint), and render ranges that start or end inside a dissolve.
+- Music on A2: integration tests measure each tone of the rendered mix separately (Goertzel): the bed starts at its sample position at the requested level, V1 keeps its level, linear fades read −6 dB at their midpoint, and a range render that starts inside a fade continues it.
+- Every render is probed after encoding (frame count, duration, size, rate, audio stream); a render that does not match the plan is deleted and reported, never moved into place.
+- Integrated loudness matches FFmpeg's `ebur128` filter on the demo output (−14.9 LUFS both).
+- Transcripts: a stub `whisper-cli` in CI checks what whisper.cpp receives (16 kHz mono, long silences removed) and that word times map back to source time; with a real model (`CINECUT_WHISPER_MODEL`) a test finds the words of synthetic speech and the first word where the speech starts, after 2 s of silence, and `phrase("lazy dog")` selects exactly those words. A mock backend tests `phrase()`, `CUT_IN_SPEECH`, transcript lines in `watch` (including timeline times on a rendered preview) and search.
+- Colour: integration tests read rendered pixels of an anamorphic source (720x576 at 64:45 fills a 1024x576 frame), a BT.601 source, an untagged HD source, a full-range source and a title over them (each converted to BT.709; outputs tagged BT.709, limited range), and of PQ and HLG sources tone-mapped on V1 and as an overlay (CI runs this on Ubuntu, whose FFmpeg has `zscale`; elsewhere `HDR_UNSUPPORTED` is checked); `watch` frames of the same sources match the render.
+- 190 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
+
+## Benchmarks (measured)
+
+Apple M3 Pro, macOS 27.0, FFmpeg 9.0.2, release build, synthetic demo media (`scripts/make_demo_media.sh`). Reproduce with `benchmarks/run.py`.
+
+| measurement | result |
+|---|---:|
+| binary size (`target/release/cinecut`, stripped, thin LTO, incl. the 420 KB font; re-measured after P4.1: 2.73 MB after P3.3) | 2.82 MB |
+| probe 4 files (cold cache) | 353 ms |
+| scan: decode + analyze 1,563 frames + audio (cold) | 1.21 s (1,287 frames/s) |
+| 48-frame sheet of a 60 s 1080p H.264 file (GOP 250), cold; one seek per frame before P6.1 | 0.85–0.9 s (3.1–3.75 s) |
+| 12-frame contact sheet, cold / warm frame cache | 922 ms / 123 ms |
+| eval a 4-clip timeline (process start to saved project) | 146 ms |
+| preview render of a 13 s timeline at 640x360, verified | 0.79 s (16.4x realtime) |
+| final render, 13 s at 1280x720 libx264 crf 18, verified | 2.74 s (4.7x realtime) |
+| MCP tool schemas (`tools/list`, o200k) | 1,345 tokens |
+
+No agent-efficiency comparison against raw FFmpeg has been run yet; the protocol for it is in [benchmarks/README.md](benchmarks/README.md).

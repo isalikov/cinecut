@@ -3,8 +3,10 @@
 > Headless, agent-native video editing engine in Rust: perception (labelled frames, shot detection, waveforms, loudness), a frame-accurate non-destructive timeline edited with the Cine-Pipe language, transactional state, verified FFmpeg rendering, an MCP server and a CLI.
 
 ## Start here
+- [install.sh](install.sh): one-command install (`curl -fsSL https://raw.githubusercontent.com/isalikov/cinecut/master/install.sh | sh`): FFmpeg, Rust, build, MCP server + skill for Claude Code and Codex
 - [SKILL.md](SKILL.md): how an agent edits video with Cinecut, in one page
-- [README.md](README.md): overview, install, quickstart, measured benchmarks
+- [README.md](README.md): overview and the one-line start
+- [docs/INSTALL.md](docs/INSTALL.md): requirements, manual install, connecting any MCP client, transcripts
 - [AGENTS.md](AGENTS.md): MCP registration and development rules
 
 ## Reference
@@ -13,7 +15,8 @@
 - [docs/MCP.md](docs/MCP.md): tools, arguments, replies, images, cancellation
 - [docs/PERCEPTION.md](docs/PERCEPTION.md): watch modes, sampling, analysis, annotations
 - [docs/PROJECT_FORMAT.md](docs/PROJECT_FORMAT.md): project file and time semantics
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): crates and boundaries
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): crates, boundaries, security model
+- [docs/VERIFICATION.md](docs/VERIFICATION.md): what the tests check, measured benchmarks
 - [docs/DECISIONS.md](docs/DECISIONS.md): design decisions and trade-offs
 
 ## Status

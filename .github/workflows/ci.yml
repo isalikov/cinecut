@@ -26,6 +26,9 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install ffmpeg
       - run: cargo fmt --all -- --check
+      - name: Shell scripts (install.sh, scripts/)
+        if: runner.os == 'Linux'
+        run: shellcheck install.sh scripts/*.sh
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests (FFmpeg required)
         run: cargo test --workspace --locked --no-fail-fast
