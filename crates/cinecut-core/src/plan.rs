@@ -240,10 +240,94 @@ pub struct AudioLayer {
     pub volume_keys: Vec<Key>,
 }
 
+/// FFmpeg inputs one render may open (one per segment, audio layer, overlay and title); longer
+/// timelines are rendered in parts (`parts`).
+pub const MAX_RENDER_INPUTS: usize = 300;
+
 impl RenderPlan {
     pub fn duration(&self) -> Time {
         self.fps.frames_to_time(self.total_frames)
     }
+
+    /// The inputs a render of this plan opens (gaps counted too: an upper bound).
+    pub fn inputs(&self) -> usize {
+        self.segments.len() + self.audio_layers.len() + self.overlays.len() + self.titles.len()
+    }
+}
+
+/// Split the frame range `[from, to)` (`None` = the whole timeline) into consecutive parts
+/// whose plans each open at most `max_inputs` inputs, so each can be rendered on its own and
+/// the results joined. One part when the whole range fits. Parts end on hard cuts between V1
+/// segments where possible (a part boundary inside a dissolve or a sped clip costs extra
+/// decoding), otherwise on the last frame that fits. Input counts only grow with a range, so
+/// each part is found by binary search.
+pub fn parts(
+    project: &Project,
+    range: Option<(i64, i64)>,
+    max_inputs: usize,
+) -> Result<Vec<(i64, i64)>, Vec<Diagnostic>> {
+    let whole = plan(project, range)?;
+    let (from, to) = (whole.start_frame, whole.start_frame + whole.total_frames);
+    if whole.inputs() <= max_inputs {
+        return Ok(vec![(from, to)]);
+    }
+    let mut cuts: Vec<i64> = whole
+        .segments
+        .iter()
+        .filter(|s| s.dissolve_in == 0)
+        .map(|s| s.timeline_start)
+        .filter(|&f| f > from && f < to)
+        .collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    let fits = |a: i64, b: i64| plan(project, Some((a, b))).is_ok_and(|p| p.inputs() <= max_inputs);
+    let mut out = Vec::new();
+    let mut start = from;
+    while start < to {
+        if fits(start, to) {
+            out.push((start, to));
+            break;
+        }
+        let next: Vec<i64> = cuts.iter().copied().filter(|&c| c > start).collect();
+        // How many of the next cuts still fit (a prefix).
+        let (mut lo, mut hi) = (0, next.len());
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if fits(start, next[mid]) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        let end = if lo > 0 {
+            next[lo - 1]
+        } else {
+            // Not even the next cut fits: end on the last frame that does.
+            if !fits(start, start + 1) {
+                return Err(vec![Diagnostic::new(
+                    validate::Severity::Error,
+                    "RENDER_TOO_COMPLEX",
+                    "timeline",
+                    format!(
+                        "frame {start} alone needs more than {max_inputs} render inputs (segments, audio layers, overlays, titles)"
+                    ),
+                )]);
+            }
+            let (mut lo, mut hi) = (start + 1, next.first().copied().unwrap_or(to) - 1);
+            while lo < hi {
+                let mid = lo + (hi - lo + 1) / 2;
+                if fits(start, mid) {
+                    lo = mid;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            lo
+        };
+        out.push((start, end));
+        start = end;
+    }
+    Ok(out)
 }
 
 /// Build a plan for the frame range `[from, to)` of the timeline (`None` = whole timeline).
@@ -650,6 +734,48 @@ mod tests {
             (v.display_width, v.display_height) = (1080, 1920);
         });
         assert!(rotated.stretch.is_none());
+    }
+
+    #[test]
+    fn long_ranges_split_into_parts_that_fit() {
+        let mut p = project();
+        // 40 one-second clips; every plan of a range opens one input per clip it touches.
+        let items: Vec<Item> = (0..40)
+            .map(|i| {
+                let id = format!("k{i}");
+                p.clips.insert(
+                    id.clone(),
+                    Clip::new(&id, "a", Time::from_secs(i), Time::from_secs(i + 1)),
+                );
+                Item::Clip { clip: id }
+            })
+            .collect();
+        p.main_track_mut().items = items;
+        let whole = plan(&p, None).unwrap();
+        assert_eq!(whole.inputs(), 40);
+        assert_eq!(parts(&p, None, 40).unwrap(), vec![(0, whole.total_frames)]);
+        let ps = parts(&p, None, 12).unwrap();
+        assert_eq!(ps.len(), 4, "{ps:?}");
+        assert_eq!((ps[0].0, ps[3].1), (0, whole.total_frames));
+        for w in ps.windows(2) {
+            assert_eq!(w[0].1, w[1].0, "consecutive");
+        }
+        let cuts: Vec<i64> = whole.segments.iter().map(|s| s.timeline_start).collect();
+        for &(a, b) in &ps {
+            assert!(plan(&p, Some((a, b))).unwrap().inputs() <= 12);
+            assert!(cuts.contains(&a), "parts start on cuts");
+        }
+        // A part of one clip that is too long to fit ends on a frame instead.
+        let ps = parts(&p, Some((10, 200)), 2).unwrap();
+        assert!(
+            ps.iter()
+                .all(|&(a, b)| plan(&p, Some((a, b))).unwrap().inputs() <= 2)
+        );
+        assert_eq!((ps[0].0, ps.last().unwrap().1), (10, 200));
+        assert_eq!(
+            parts(&p, None, 0).unwrap_err()[0].code,
+            "RENDER_TOO_COMPLEX"
+        );
     }
 
     #[test]

@@ -150,6 +150,8 @@ pub struct Engine {
     transcriber_err: String,
     /// Size cap of the history kept next to the project file.
     history_cap: u64,
+    /// FFmpeg inputs per render run; longer timelines render in parts.
+    render_inputs: usize,
 }
 
 const PROJECT_EXTS: &[&str] = &["cinecut", "json"];
@@ -215,6 +217,7 @@ impl Engine {
             transcriber,
             transcriber_err,
             history_cap: history::HISTORY_MAX_BYTES,
+            render_inputs: plan::MAX_RENDER_INPUTS,
         };
         if opened {
             // `tx status` shows what came back (undo/redo depth, checkpoints).
@@ -273,7 +276,39 @@ impl Engine {
             transcriber: self.transcriber.clone(),
             transcriber_err: self.transcriber_err.clone(),
             history_cap: self.history_cap,
+            render_inputs: self.render_inputs,
         }
+    }
+
+    /// Inputs per FFmpeg run before a render is split into parts (tests lower it).
+    pub fn set_render_input_limit(&mut self, inputs: usize) {
+        self.render_inputs = inputs.max(1);
+    }
+
+    /// The plans of a render: the whole range and its parts (one part when it fits one run).
+    fn plans(
+        &self,
+        p: &Project,
+        range: Option<(i64, i64)>,
+    ) -> Result<(plan::RenderPlan, Vec<plan::RenderPlan>), String> {
+        let joined = |d: Vec<Diagnostic>| {
+            d.iter()
+                .map(|x| x.to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let whole = plan::plan(p, range).map_err(joined)?;
+        let ranges = plan::parts(p, range, self.render_inputs).map_err(joined)?;
+        let parts = if ranges.len() == 1 {
+            vec![whole.clone()]
+        } else {
+            ranges
+                .iter()
+                .map(|&r| plan::plan(p, Some(r)))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(joined)?
+        };
+        Ok((whole, parts))
     }
 
     fn lint_now(&self, p: &Project) -> Vec<Diagnostic> {
@@ -972,26 +1007,25 @@ impl Engine {
                 .collect();
             return Err(format!("timeline has errors:\n{}", lines.join("\n")));
         }
-        let mut plan = plan::plan(&snapshot, range).map_err(|d| {
-            d.iter()
-                .map(|x| x.to_string())
-                .collect::<Vec<_>>()
-                .join("\n")
-        })?;
+        let (mut plan, mut parts) = self.plans(&snapshot, range)?;
         let backend = self.need_backend()?;
         // Loudness target: one gain from the measured mix of the whole timeline (so range
         // renders get the same gain), then a -1 dBFS sample-peak limiter.
         let target = snapshot.settings.loudness;
         if let Some(t) = target {
             if let Some(l) = self.mix_loudness(&snapshot, cancel)?.lufs {
-                plan.master = Some(plan::Master {
+                let master = Some(plan::Master {
                     gain_db: t - l as f64,
                     limit_db: PEAK_LIMIT_DB,
                 });
+                plan.master = master;
+                for p in &mut parts {
+                    p.master = master;
+                }
             }
         }
-        let mut report =
-            render::render(backend, &plan, profile, out, cancel).map_err(|e| e.to_string())?;
+        let mut report = render::render_parts(backend, &plan, &parts, profile, out, cancel)
+            .map_err(|e| e.to_string())?;
         if let Some(t) = target {
             let measure = |plan: &plan::RenderPlan| {
                 cinecut_media::decode::analyze_audio(
@@ -1017,7 +1051,10 @@ impl Engine {
                         gain_db: m.gain_db + off,
                         ..m
                     });
-                    report = render::render(backend, &plan, profile, out, cancel)
+                    for p in &mut parts {
+                        p.master = plan.master;
+                    }
+                    report = render::render_parts(backend, &plan, &parts, profile, out, cancel)
                         .map_err(|e| e.to_string())?;
                     measured = measure(&plan)?;
                 }
@@ -1060,13 +1097,8 @@ impl Engine {
         if let Some(l) = self.cache.loudness("mix", &key) {
             return Ok(l);
         }
-        let plan = plan::plan(p, None).map_err(|d| {
-            d.iter()
-                .map(|x| x.to_string())
-                .collect::<Vec<_>>()
-                .join("\n")
-        })?;
-        let a = render::measure_mix(self.need_backend()?, &plan, cancel)
+        let (_, parts) = self.plans(p, None)?;
+        let a = render::measure_mix(self.need_backend()?, &parts, cancel)
             .map_err(|e| format!("measuring the mix failed: {e}"))?;
         let l = cache::Loudness {
             lufs: a.lufs,
@@ -2135,8 +2167,13 @@ pub fn report_line(r: &RenderReport) -> String {
         ),
         _ => String::new(),
     };
+    let parts = if r.parts > 1 {
+        format!(" in {} parts, joined and", r.parts)
+    } else {
+        String::new()
+    };
     format!(
-        "rendered {} {}x{} {} frames {} audio {}Hz {:.1} MB in {} ms ({}) verified{loud}",
+        "rendered {} {}x{} {} frames {} audio {}Hz {:.1} MB in {} ms ({}){parts} verified{loud}",
         r.path,
         r.width,
         r.height,

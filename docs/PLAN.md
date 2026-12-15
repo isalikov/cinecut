@@ -418,24 +418,70 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
   only checkpoints), core `history_round_trips_and_needs_the_same_current_state`. Decision D28.
   Original: persist undo history and checkpoints in a sidecar (`<project>.history/`) with a
   size cap.
-- [~] **P7.6** Release workflow: macOS (arm64/x86_64), Linux (x86_64/aarch64 musl), Windows
-  binaries on tag; install script; README install section. FFmpeg stays external.
-  Done early (the user asked for a one-command start): `install.sh` (POSIX sh, runs from
-  `main()` so piped stdin is safe) installs FFmpeg (Homebrew/apt), a C linker on Linux, Rust
-  (rustup) when missing or older than 1.87, builds with `cargo install --locked --force --git`
-  (or `CINECUT_SRC`), runs `doctor`, registers `cinecut mcp` with `claude mcp add --scope user`
-  and `codex mcp add` when those CLIs exist and copies SKILL.md to `~/.claude/skills/cinecut`;
-  README cut to the one-line start, details moved to docs/INSTALL.md and docs/VERIFICATION.md;
-  shellcheck in Linux CI. Tested in a clean `ubuntu:24.04` container (no FFmpeg, Rust or
-  compiler; fake `claude`/`codex` recording their arguments), first run and update. Left: the
-  release workflow and binaries; then `install.sh` downloads the binary for the platform and
-  keeps the source build as the fallback. Tag and release only with the user's go-ahead.
+- [x] **P7.6 Release workflow and install script.** Done: `.github/workflows/release.yml` — on a
+  `v*` tag it builds `cinecut` for aarch64/x86_64-apple-darwin (one macOS runner for both:
+  several macOS jobs at once were repeatedly left without a runner and cancelled after 15 min),
+  x86_64/aarch64-unknown-linux-musl (static; the aarch64 one on `ubuntu-24.04-arm`) and
+  x86_64-pc-windows-msvc, smoke-tests each native binary (`--version`, `spec time`), packages
+  `cinecut-<target>.tar.gz`/`.zip` (binary, LICENSE, README), writes SHA256SUMS and publishes the
+  release with the tag's annotation as its text (`--verify-tag`, generated change list after
+  it); a push to master that changes only the workflow builds without publishing (CI skips
+  such pushes). `install.sh` (POSIX sh, runs from `main()` so piped stdin is safe): FFmpeg
+  (Homebrew/apt), then the latest release asset for the platform checked against SHA256SUMS
+  (a mismatch stops it; `--version` must run) into `~/.local/bin` (or `~/.cargo/bin` after a
+  source install), else a source build (C linker, Rust via rustup, `cargo install --git`);
+  `doctor`; `claude mcp add --scope user` / `codex mcp add` + the skill;
+  `CINECUT_FROM_SOURCE`, `CINECUT_SRC`, `CINECUT_RELEASE_URL`, `CINECUT_NO_AGENT`. Tested in clean
+  `ubuntu:24.04` containers: source build (125 s from nothing), release download from a local
+  server (1 s, no Rust), a corrupted checksum (stops, nothing installed), no release (falls back
+  to the source build); shellcheck in CI; the x86_64 macOS cross build was run under Rosetta.
+  README cut to the one-line start (details in docs/INSTALL.md, docs/VERIFICATION.md).
+  v0.1.0 tagged and released. Original: release workflow: macOS (arm64/x86_64), Linux
+  (x86_64/aarch64 musl), Windows binaries on tag; install script; README install section.
+  FFmpeg stays external.
 
 ### P8 — Evaluation
 
 - [ ] **P8.1** Agent benchmark vs. raw FFmpeg (protocol in `benchmarks/README.md`) on properly
   licensed real footage with reference annotations; publish transcripts (`cinecut mcp --log`) and
   measured results only.
+
+### P9 — From real-footage feedback (2026-12-15)
+
+The first session on real footage hit these; order agreed with the user.
+
+- [x] **P9.1 Long timelines render without ranges.** Done as designed: `RenderPlan::inputs`, `plan::MAX_RENDER_INPUTS`, `plan::parts`, media `render_parts`/`compile_part`/multi-plan `measure_mix`, parts in a hidden directory beside the destination, `RenderReport.parts` and "in N parts, joined and verified" in the reply, `Engine::set_render_input_limit` for tests. Checked first on FFmpeg 6.1 and 9.0 that libx264 parts with B-frames join by concat copy with every frame in place at 30 and 30000/1001 fps. Beyond the design: picture and sound render in separate FFmpeg runs for every render (also one part) — in one run, FFmpeg 6.1 ended the sound early after a dissolve, in parts and in whole-timeline renders alike (found by this test in `scripts/ci_linux.sh`). Tests: `tests/parts.rs` (incl. the last clip heard to the end), core `long_ranges_split_into_parts_that_fit`. Decision D29. Original design: A render needs one FFmpeg input per segment,
+  audio layer, overlay and title, capped at 300; longer timelines had to be exported in ranges
+  and joined outside Cinecut, without verification. Design: core counts a plan's inputs
+  (`RenderPlan::inputs`) and splits a range into consecutive parts that each fit
+  (`plan::parts`: boundaries at hard cuts between V1 segments when possible, otherwise any
+  frame; monotonic input counts, binary search). Media renders each part with the same graph
+  as a range render — picture encoded with the final settings into an MP4 without sound, the
+  mix (master stage included) as f32 PCM — then joins the pictures with the concat demuxer
+  without re-encoding and encodes the joined PCM to AAC once (no codec priming at the joins),
+  and verifies the joined file against the whole plan before moving it into place. The mix
+  measurement for a loudness target streams the parts' PCM into one analyzer. Previews and
+  range exports use the same path. Accept: with the input limit lowered in a test, a timeline
+  with cuts, a dissolve, a title and a music bed across part boundaries renders in several
+  parts with the same frame codes at every boundary and the same decoded sound as the
+  one-part render (both FFmpeg 6.1 and 9.0); frame count, duration and audio verified; the
+  reply says how many parts were rendered.
+- [ ] **P9.2 Colour grading and LUTs.** `| grade(exposure=, contrast=, saturation=, temp=,
+  tint=)` and `| lut("look.cube", mix=)` on clips (V1 and overlays) and the same on
+  `project(...)` for the whole picture; applied in the SDR BT.709 stage after the conversions of
+  P7.3 (FFmpeg `eq`/`colortemperature`/`lut3d`); `.cube` files go through `FsPolicy`, missing or
+  unreadable LUTs are lint errors. Accept: pixels of known test colours after each control and
+  after a known LUT (identity and a channel swap) on FFmpeg 6.1 and 9.0; `watch` of the
+  timeline shows the grade; OTIO/FCPXML keep it in metadata.
+- [ ] **P9.3 More audio tracks.** Positioned audio tracks A2..A9 (`music(..., track="A3")`),
+  overlapping beds on different tracks, crossfades between beds on one track; mix and lint
+  per track. Accept: tones of overlapping beds measured in the mix at their levels, a crossfade
+  measured at its midpoint, ranges continue both; exports map the tracks.
+- [ ] **P9.4 Proxies.** Cinecut makes light proxies (e.g. 1280 px H.264 all-intra, cached by
+  fingerprint) for heavy sources (4K, 10-bit HEVC) on demand, uses them for analysis, `watch`
+  and previews, and the originals for final renders. Accept: the same shots/frames from proxy
+  and original within measured tolerances; preview and analysis faster on 4K HEVC (measured);
+  final renders unchanged.
 
 ---
 

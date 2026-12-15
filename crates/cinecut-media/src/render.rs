@@ -27,8 +27,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// Inputs per render; longer timelines should be rendered in ranges.
-pub const MAX_RENDER_SEGMENTS: usize = 300;
+pub use cinecut_core::plan::MAX_RENDER_INPUTS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -61,6 +60,8 @@ pub struct RenderReport {
     pub loudness: Option<f32>,
     pub peak_db: Option<f32>,
     pub gain_db: Option<f64>,
+    /// FFmpeg runs whose pictures and sound were joined into the file (1: rendered whole).
+    pub parts: usize,
 }
 
 impl RenderReport {
@@ -313,10 +314,10 @@ fn build(
         return Err(MediaError::Unsupported("nothing to render".into()));
     }
     let overlays = if video { plan.overlays.len() } else { 0 };
-    let inputs = plan.segments.len() + plan.audio_layers.len() + titles.len() + overlays;
-    if inputs > MAX_RENDER_SEGMENTS {
+    let inputs = plan.inputs();
+    if inputs > MAX_RENDER_INPUTS {
         return Err(MediaError::Unsupported(format!(
-            "{inputs} inputs (segments, audio layers, overlays, titles) exceed {MAX_RENDER_SEGMENTS} per render; render the timeline in ranges"
+            "{inputs} inputs (segments, audio layers, overlays, titles) exceed {MAX_RENDER_INPUTS} per FFmpeg run; render in parts (plan::parts)"
         )));
     }
     let fps = plan.fps.ratio();
@@ -762,7 +763,9 @@ fn build(
     Ok((args, graph))
 }
 
-/// Build the FFmpeg argument vector (without the leading program).
+/// The whole render as one FFmpeg run (picture and sound together), for inspecting the graph
+/// in tests. Renders run the picture and the sound separately (`render_parts`).
+#[cfg(test)]
 pub fn compile(
     plan: &RenderPlan,
     profile: Profile,
@@ -772,6 +775,30 @@ pub fn compile(
 ) -> Result<Vec<OsString>, MediaError> {
     let fps = plan.fps.ratio();
     let sr = plan.sample_rate;
+    let mut args = graph_args(plan, profile, titles)?;
+    args.extend(
+        ["-map", "[vtag]", "-map", "[aout]"]
+            .iter()
+            .map(OsString::from),
+    );
+    args.extend(video_args(encoder, profile, &fps));
+    args.extend(aac_args(profile, sr));
+    args.extend(
+        ["-movflags", "+faststart", "-f", "mp4"]
+            .iter()
+            .map(OsString::from),
+    );
+    args.push(out.as_os_str().to_os_string());
+    Ok(args)
+}
+
+/// The common head of a render command: inputs and the filter graph, picture labelled
+/// `[vtag]` (SDR BT.709), sound `[aout]`.
+fn graph_args(
+    plan: &RenderPlan,
+    profile: Profile,
+    titles: &[TitleImage],
+) -> Result<Vec<OsString>, MediaError> {
     let (inputs, mut graph) = build(plan, true, true, output_size(plan, profile), titles)?;
     // The frames carry their colour properties into the encoder: SDR BT.709, limited range.
     graph.push(format!("[vout]{SDR709}[vtag]"));
@@ -782,17 +809,15 @@ pub fn compile(
     args.extend(inputs);
     args.push("-filter_complex".into());
     args.push(graph.join(";").into());
-    args.extend(
-        ["-map", "[vtag]", "-map", "[aout]"]
-            .iter()
-            .map(OsString::from),
-    );
-    args.extend(
-        encoder_args(encoder, profile)
-            .into_iter()
-            .map(OsString::from),
-    );
-    // Outputs are SDR BT.709, tagged as such.
+    Ok(args)
+}
+
+/// Picture encoding: the encoder, SDR BT.709 tags, constant frame rate.
+fn video_args(encoder: &str, profile: Profile, fps: &str) -> Vec<OsString> {
+    let mut args: Vec<OsString> = encoder_args(encoder, profile)
+        .into_iter()
+        .map(OsString::from)
+        .collect();
     args.extend(
         [
             "-colorspace",
@@ -803,29 +828,73 @@ pub fn compile(
             "bt709",
             "-color_range",
             "tv",
+            "-r",
+            fps,
         ]
         .iter()
         .map(OsString::from),
     );
-    args.push("-r".into());
-    args.push(fps.into());
+    args
+}
+
+/// Sound encoding: stereo AAC at the plan's rate.
+fn aac_args(profile: Profile, sr: u32) -> Vec<OsString> {
     let abr = if profile == Profile::Preview {
         "96k"
     } else {
         "192k"
     };
-    args.extend(
-        ["-c:a", "aac", "-b:a", abr, "-ac", "2", "-ar"]
-            .iter()
-            .map(OsString::from),
-    );
+    let mut args: Vec<OsString> = ["-c:a", "aac", "-b:a", abr, "-ac", "2", "-ar"]
+        .iter()
+        .map(OsString::from)
+        .collect();
     args.push(sr.to_string().into());
+    args
+}
+
+/// The picture of one part of a render in parts, encoded as the final file's, to `video`
+/// (the graph's sound is discarded: `compile_part_sound` writes it).
+pub fn compile_part_picture(
+    plan: &RenderPlan,
+    profile: Profile,
+    encoder: &str,
+    video: &Path,
+    titles: &[TitleImage],
+) -> Result<Vec<OsString>, MediaError> {
+    let fps = plan.fps.ratio();
+    let mut args = graph_args(plan, profile, titles)?;
+    args.extend(["-map", "[vtag]"].iter().map(OsString::from));
+    args.extend(video_args(encoder, profile, &fps));
+    args.extend(["-an", "-f", "mp4"].iter().map(OsString::from));
+    args.push(video.as_os_str().to_os_string());
     args.extend(
-        ["-movflags", "+faststart", "-f", "mp4"]
+        ["-map", "[aout]", "-f", "null", "-"]
             .iter()
             .map(OsString::from),
     );
-    args.push(out.as_os_str().to_os_string());
+    Ok(args)
+}
+
+/// The sound of one part of a render in parts, master stage included, as stereo f32 PCM in
+/// a WAV file. Its own run without video: in one run with the picture, FFmpeg 6.1 ended the
+/// sound of a part early after a dissolve (the picture was right).
+pub fn compile_part_sound(plan: &RenderPlan, audio: &Path) -> Result<Vec<OsString>, MediaError> {
+    let (inputs, graph) = build(plan, false, true, (plan.width, plan.height), &[])?;
+    let mut args: Vec<OsString> = ["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
+        .iter()
+        .map(OsString::from)
+        .collect();
+    args.extend(inputs);
+    args.push("-filter_complex".into());
+    args.push(graph.join(";").into());
+    args.extend(
+        ["-map", "[aout]", "-c:a", "pcm_f32le", "-ac", "2", "-ar"]
+            .iter()
+            .map(OsString::from),
+    );
+    args.push(plan.sample_rate.to_string().into());
+    args.extend(["-f", "wav"].iter().map(OsString::from));
+    args.push(audio.as_os_str().to_os_string());
     Ok(args)
 }
 
@@ -862,35 +931,42 @@ pub fn compile_mix(plan: &RenderPlan) -> Result<Vec<OsString>, MediaError> {
 
 /// Measure the plan's sound mix (before the master stage): decode it to PCM with FFmpeg and
 /// analyse it in Rust (sample peak, BS.1770 integrated loudness).
+/// Measure the sound mix of consecutive plans (the parts of a timeline, or one plan) as one
+/// signal: each part's PCM is streamed into the same analyzer, in order.
 pub fn measure_mix(
     backend: &Backend,
-    plan: &RenderPlan,
+    parts: &[RenderPlan],
     cancel: &CancelToken,
 ) -> Result<AudioAnalysis, MediaError> {
-    let args = compile_mix(plan)?;
-    let mut an = AudioAnalyzer::new(plan.sample_rate, 2, AudioParams::default());
+    let Some(first) = parts.first() else {
+        return Err(MediaError::Unsupported("nothing to measure".into()));
+    };
+    let mut an = AudioAnalyzer::new(first.sample_rate, 2, AudioParams::default());
     let mut samples: Vec<f32> = Vec::with_capacity(8192);
-    let fin = process::run_stream(
-        &backend.ffmpeg,
-        &args,
-        Limits {
-            timeout: render_timeout(plan, Profile::Preview),
-            max_stdout: usize::MAX,
-        },
-        cancel,
-        4096 * 8,
-        |_| None,
-        &mut |buf| {
-            samples.clear();
-            samples.extend(
-                buf.chunks_exact(4)
-                    .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
-            );
-            an.push(&samples);
-            true
-        },
-    )?;
-    process::check(&fin, "mix measurement")?;
+    for plan in parts {
+        let args = compile_mix(plan)?;
+        let fin = process::run_stream(
+            &backend.ffmpeg,
+            &args,
+            Limits {
+                timeout: render_timeout(plan, Profile::Preview),
+                max_stdout: usize::MAX,
+            },
+            cancel,
+            4096 * 8,
+            |_| None,
+            &mut |buf| {
+                samples.clear();
+                samples.extend(
+                    buf.chunks_exact(4)
+                        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+                );
+                an.push(&samples);
+                true
+            },
+        )?;
+        process::check(&fin, "mix measurement")?;
+    }
     Ok(an.finish())
 }
 
@@ -979,15 +1055,8 @@ fn temp_sibling(out: &Path) -> PathBuf {
     out.with_file_name(format!(".{name}.{}-{stamp}.part.mp4", std::process::id()))
 }
 
-/// Render `plan` to `out` (MP4), verify it, and move it into place. On any failure the
-/// destination is left untouched.
-pub fn render(
-    backend: &Backend,
-    plan: &RenderPlan,
-    profile: Profile,
-    out: &Path,
-    cancel: &CancelToken,
-) -> Result<RenderReport, MediaError> {
+/// What every render needs from the FFmpeg build; returns the video encoder.
+fn preflight(backend: &Backend, plans: &[RenderPlan]) -> Result<String, MediaError> {
     let encoder = backend.caps.video_encoder.clone().ok_or_else(|| {
         MediaError::Unsupported("no usable video encoder in this FFmpeg build".into())
     })?;
@@ -997,36 +1066,120 @@ pub fn render(
             backend.caps.missing_filters.join(", ")
         )));
     }
-    let hdr = plan.segments.iter().any(
-        |s| matches!(&s.source, SegmentSource::Media { picture, .. } if picture.hdr.is_some()),
-    ) || plan.overlays.iter().any(|o| o.picture.hdr.is_some());
+    let hdr = plans.iter().any(|plan| {
+        plan.segments.iter().any(
+            |s| matches!(&s.source, SegmentSource::Media { picture, .. } if picture.hdr.is_some()),
+        ) || plan.overlays.iter().any(|o| o.picture.hdr.is_some())
+    });
     if hdr && !backend.caps.tonemap {
         return Err(MediaError::Unsupported(
             "HDR sources need FFmpeg's zscale (libzimg) and tonemap filters, which this build lacks".into(),
         ));
     }
-    let tmp = temp_sibling(out);
-    let title_dir = crate::tmp::TempDir::new("titles")?;
-    let titles = title_images(plan, output_size(plan, profile), title_dir.path())?;
-    let args = compile(plan, profile, &encoder, &tmp, &titles)?;
+    Ok(encoder)
+}
+
+/// A line of an FFmpeg concat list.
+fn concat_line(file: &Path) -> String {
+    format!("file '{}'\n", file.to_string_lossy().replace('\'', "'\\''"))
+}
+
+/// Render `whole` in `parts` (plans of consecutive ranges that cover it, from
+/// `plan::parts`; one part for an ordinary render), join them and verify the result against
+/// `whole`, then move it into place. Picture and sound run separately: the picture of each part
+/// is encoded with the final settings (joined without re-encoding; every part starts on a key
+/// frame), its mix is written as f32 PCM by a graph without video (joined sample-exactly and
+/// encoded to AAC once, so no codec priming lands at a join). In one run with the picture,
+/// FFmpeg 6.1 lost the end of the sound after a dissolve and padded it with silence; the
+/// sound-only graph is also what the loudness measurement runs. On any failure the
+/// destination is left untouched.
+pub fn render_parts(
+    backend: &Backend,
+    whole: &RenderPlan,
+    parts: &[RenderPlan],
+    profile: Profile,
+    out: &Path,
+    cancel: &CancelToken,
+) -> Result<RenderReport, MediaError> {
+    let encoder = preflight(backend, parts)?;
+    let dir = crate::tmp::TempDir::beside(out, "parts")?;
+    let size = output_size(whole, profile);
     let t0 = Instant::now();
-    let result = process::run(
+    let (mut pictures, mut sounds) = (String::new(), String::new());
+    for (i, part) in parts.iter().enumerate() {
+        let titles_dir = dir.path().join(format!("titles{i}"));
+        std::fs::create_dir_all(&titles_dir).map_err(|e| MediaError::Io(e.to_string()))?;
+        let titles = title_images(part, size, &titles_dir)?;
+        let video = dir.path().join(format!("part{i}.mp4"));
+        let audio = dir.path().join(format!("part{i}.wav"));
+        for args in [
+            compile_part_picture(part, profile, &encoder, &video, &titles)?,
+            compile_part_sound(part, &audio)?,
+        ] {
+            let (_, fin) = process::run(
+                &backend.ffmpeg,
+                &args,
+                Limits {
+                    timeout: render_timeout(part, profile),
+                    max_stdout: 1 << 20,
+                },
+                cancel,
+            )?;
+            process::check(
+                &fin,
+                &format!("render of part {} of {}", i + 1, parts.len()),
+            )?;
+        }
+        pictures.push_str(&concat_line(&video));
+        sounds.push_str(&concat_line(&audio));
+    }
+    let (vlist, alist) = (
+        dir.path().join("pictures.txt"),
+        dir.path().join("sounds.txt"),
+    );
+    std::fs::write(&vlist, pictures).map_err(|e| MediaError::Io(e.to_string()))?;
+    std::fs::write(&alist, sounds).map_err(|e| MediaError::Io(e.to_string()))?;
+    let tmp = temp_sibling(out);
+    let mut args: Vec<OsString> = ["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
+        .iter()
+        .map(OsString::from)
+        .collect();
+    for list in [&vlist, &alist] {
+        args.extend(
+            ["-f", "concat", "-safe", "0", "-i"]
+                .iter()
+                .map(OsString::from),
+        );
+        args.push(Backend::input(list));
+    }
+    args.extend(
+        ["-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy"]
+            .iter()
+            .map(OsString::from),
+    );
+    args.extend(aac_args(profile, whole.sample_rate));
+    args.extend(
+        ["-movflags", "+faststart", "-f", "mp4"]
+            .iter()
+            .map(OsString::from),
+    );
+    args.push(tmp.as_os_str().to_os_string());
+    let joined = process::run(
         &backend.ffmpeg,
         &args,
         Limits {
-            timeout: render_timeout(plan, profile),
+            timeout: render_timeout(whole, Profile::Preview),
             max_stdout: 1 << 20,
         },
         cancel,
     )
-    .and_then(|(_, fin)| process::check(&fin, "render"));
-    if let Err(e) = result {
+    .and_then(|(_, fin)| process::check(&fin, "joining the parts"));
+    if let Err(e) = joined {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
     let elapsed_ms = t0.elapsed().as_millis() as u64;
-    let report = verify(backend, plan, profile, &tmp, &encoder, elapsed_ms, cancel);
-    match report {
+    match verify(backend, whole, profile, &tmp, &encoder, elapsed_ms, cancel) {
         Ok(mut r) => {
             if let Err(e) = std::fs::rename(&tmp, out) {
                 let _ = std::fs::remove_file(&tmp);
@@ -1035,6 +1188,7 @@ pub fn render(
                 )));
             }
             r.path = out.display().to_string();
+            r.parts = parts.len();
             Ok(r)
         }
         Err(e) => {
@@ -1042,6 +1196,25 @@ pub fn render(
             Err(e)
         }
     }
+}
+
+/// Render `plan` to `out` (MP4), verify it, and move it into place (`render_parts` with one
+/// part). On any failure the destination is left untouched.
+pub fn render(
+    backend: &Backend,
+    plan: &RenderPlan,
+    profile: Profile,
+    out: &Path,
+    cancel: &CancelToken,
+) -> Result<RenderReport, MediaError> {
+    render_parts(
+        backend,
+        plan,
+        std::slice::from_ref(plan),
+        profile,
+        out,
+        cancel,
+    )
 }
 
 /// Probe the output and compare it with the plan.
@@ -1127,6 +1300,7 @@ pub fn verify(
         loudness: None,
         peak_db: None,
         gain_db: None,
+        parts: 1,
     };
     if report.ok() {
         Ok(report)

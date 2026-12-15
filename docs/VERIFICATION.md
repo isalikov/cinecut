@@ -19,7 +19,9 @@
 - Colour: integration tests read rendered pixels of an anamorphic source (720x576 at 64:45 fills a 1024x576 frame), a BT.601 source, an untagged HD source, a full-range source and a title over them (each converted to BT.709; outputs tagged BT.709, limited range), and of PQ and HLG sources tone-mapped on V1 and as an overlay (CI runs this on Ubuntu, whose FFmpeg has `zscale`; elsewhere `HDR_UNSUPPORTED` is checked); `watch` frames of the same sources match the render.
 - MCP: protocol tests drive `cinecut mcp` over stdio like a client — the `initialize` versions and stateless 2026-07-28 requests (`server/discover`, caching hints, `-32022` for another version), tool errors, cancelling a 4K render (no partial output, no response for it), and `inspect` plus a source frame answered within 0.2 s during a 4K export while an `eval` waits for it.
 - History: a second engine on the same project file undoes, redoes and rolls back what the first did; the stored states stay under a size cap with no leftover files; a project file changed outside Cinecut brings back only its checkpoints.
-- 199 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
+- Distribution: every release tag builds and smoke-tests (`--version`, `spec time`) the binaries for macOS arm64 and x86_64 (the latter cross-built and also run under Rosetta), Linux x86_64 and aarch64 (static musl) and Windows x86_64; `install.sh` was run in clean Ubuntu 24.04 containers for a source build, a release download (checksum-checked), a corrupted checksum (stops, nothing installed) and a missing release (falls back to the source build), with stub `claude`/`codex` CLIs recording the registration; shellcheck runs in CI.
+- Renders in parts: with the input limit lowered, a timeline whose cuts, dissolve, title and music bed cross the part boundaries renders in three FFmpeg runs whose joined file matches the one-run render at every frame and in the decoded sound (largest sample difference below 0.001), the last clip after a dissolve is heard to the end (FFmpeg 6.1 had silenced it when picture and sound shared a run); previews and loudness gains go the same way.
+- 201 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
 
 ## Benchmarks (measured)
 
@@ -36,5 +38,7 @@ Apple M3 Pro, macOS 27.0, FFmpeg 9.0.2, release build, synthetic demo media (`sc
 | preview render of a 13 s timeline at 640x360, verified | 0.79 s (16.4x realtime) |
 | final render, 13 s at 1280x720 libx264 crf 18, verified | 2.74 s (4.7x realtime) |
 | MCP tool schemas (`tools/list`, o200k) | 1,345 tokens |
+
+The render rows were measured before renders ran picture and sound in separate FFmpeg runs (P9.1); an A/B of the final render on a heavily loaded machine showed no measurable difference (medians 4.3 s before, 3.8 s after, very noisy). They will be re-measured on an idle machine.
 
 No agent-efficiency comparison against raw FFmpeg has been run yet; the protocol for it is in [benchmarks/README.md](benchmarks/README.md).
