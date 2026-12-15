@@ -4,7 +4,7 @@
 //! Warnings are likely technical problems. Infos are notable facts that may be intentional.
 //! Every diagnostic names the affected object and, when it has one, its timeline range.
 
-use crate::project::{Item, PlacedKind, Project, TrackKind};
+use crate::project::{Item, MAX_VIDEO_TRACK, PlacedKind, Project, TrackKind, overlay_track_number};
 use crate::time::Time;
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -78,6 +78,8 @@ pub const MAX_ASSETS: usize = 500;
 pub const TITLE_SIZE: (f64, f64) = (0.01, 0.5);
 /// Accepted loudness targets in LUFS (EBU R128 broadcast is -23, streaming platforms -14..-16).
 pub const LOUDNESS_RANGE: (f64, f64) = (-50.0, -5.0);
+/// Accepted overlay scales (relative to the source fitted into the frame).
+pub const TRANSFORM_SCALE: (f64, f64) = (0.01, 4.0);
 
 /// Structural errors plus analysis-free warnings and infos, with the lint policy applied.
 pub fn validate(p: &Project) -> Vec<Diagnostic> {
@@ -141,12 +143,20 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
     }
 
     for (ti, track) in p.timeline.tracks.iter().enumerate() {
-        if ti > 0 && track.kind == TrackKind::Video {
+        if ti > 0 && track.kind == TrackKind::Video && overlay_track_number(&track.id).is_none() {
             out.push(Diagnostic::new(
                 Severity::Error,
                 "BAD_TRACK",
                 track.id.clone(),
-                "only one video track (V1) is supported",
+                format!("overlay video tracks are V2..V{MAX_VIDEO_TRACK}"),
+            ));
+        }
+        if p.timeline.tracks[..ti].iter().any(|t| t.id == track.id) {
+            out.push(Diagnostic::new(
+                Severity::Error,
+                "BAD_TRACK",
+                track.id.clone(),
+                format!("track {} appears twice", track.id),
             ));
         }
         if track.items.len() > MAX_TIMELINE_ITEMS {
@@ -165,17 +175,21 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
                 Item::Clip { .. } => "a magnetic clip",
                 Item::Gap { .. } => "a gap",
                 Item::Transition { .. } => "a transition",
-                Item::Placed { .. } => "a positioned audio item",
+                Item::Placed { .. } => "a positioned item",
                 Item::Title { .. } => "a title",
             };
-            let fits = matches!(
-                (track.kind, item),
+            // V1 is magnetic; overlay video tracks and A2 hold positioned clips.
+            let fits = match (track.kind, item) {
                 (
                     TrackKind::Video,
-                    Item::Clip { .. } | Item::Gap { .. } | Item::Transition { .. }
-                ) | (TrackKind::Audio, Item::Placed { .. })
-                    | (TrackKind::Text, Item::Title { .. })
-            );
+                    Item::Clip { .. } | Item::Gap { .. } | Item::Transition { .. },
+                ) => ti == 0,
+                (TrackKind::Video, Item::Placed { .. }) => ti > 0,
+                (TrackKind::Audio, Item::Placed { .. }) | (TrackKind::Text, Item::Title { .. }) => {
+                    true
+                }
+                _ => false,
+            };
             let misplaced = (!fits).then_some(what);
             if let Some(what) = misplaced {
                 out.push(Diagnostic::new(
@@ -294,6 +308,13 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
     }
     let audio = p.audio_layout();
     let on_audio: BTreeSet<&str> = audio.iter().map(|x| x.clip.as_str()).collect();
+    let overlays = p.overlay_layout();
+    // Clips shown on any video track: frame-quantized and measured against the video stream.
+    let on_video: BTreeSet<&str> = on_timeline
+        .iter()
+        .copied()
+        .chain(overlays.iter().map(|x| x.clip.as_str()))
+        .collect();
 
     for c in p.clips.values() {
         let Some(a) = p.assets.get(&c.asset) else {
@@ -337,7 +358,7 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
         }
         // Clips used only on audio tracks play their exact source range (no frame
         // quantization) and are measured against the audio stream.
-        let audio_only = on_audio.contains(c.id.as_str()) && !on_timeline.contains(c.id.as_str());
+        let audio_only = on_audio.contains(c.id.as_str()) && !on_video.contains(c.id.as_str());
         let (eff_out, avail, clip_len) = if audio_only {
             (c.src_out, a.audio_duration(), c.src_len())
         } else {
@@ -358,13 +379,52 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
                 ),
             ));
         }
-        if a.media.video.is_none() && on_timeline.contains(c.id.as_str()) {
+        if a.media.video.is_none() && on_video.contains(c.id.as_str()) {
             out.push(Diagnostic::new(
                 Severity::Error,
                 "NO_VIDEO",
                 c.id.clone(),
-                format!("asset '{}' has no video stream; V1 needs video", a.id),
+                format!(
+                    "asset '{}' has no video stream; video tracks need video",
+                    a.id
+                ),
             ));
+        }
+        if let Some(t) = &c.transform {
+            let mut bad = |msg: String| {
+                out.push(Diagnostic::new(
+                    Severity::Error,
+                    "BAD_TRANSFORM",
+                    c.id.clone(),
+                    msg,
+                ))
+            };
+            if !t.scale.is_finite() || !(TRANSFORM_SCALE.0..=TRANSFORM_SCALE.1).contains(&t.scale) {
+                bad(format!(
+                    "scale {} must be within {}..{}",
+                    t.scale, TRANSFORM_SCALE.0, TRANSFORM_SCALE.1
+                ));
+            }
+            if !(0.0..=1.0).contains(&t.opacity) {
+                bad(format!("opacity {} must be within 0..1", t.opacity));
+            }
+            if !(-1.0..=2.0).contains(&t.x) || !(-1.0..=2.0).contains(&t.y) {
+                bad(format!(
+                    "position ({}, {}) must be fractions of the frame (-1..2)",
+                    t.x, t.y
+                ));
+            }
+            let [l, tp, r, b] = t.crop;
+            if t.crop.iter().any(|v| !(0.0..1.0).contains(v)) || l + r >= 1.0 || tp + b >= 1.0 {
+                bad(format!(
+                    "crop ({l}, {tp}, {r}, {b}) must cut fractions 0..1 of each edge and leave part of the picture"
+                ));
+            }
+            if on_timeline.contains(c.id.as_str()) {
+                bad(
+                    "V1 clips fill the frame; transform() applies to clips placed on V2..V9".into(),
+                );
+            }
         }
         if c.fade_in.is_negative()
             || c.fade_out.is_negative()
@@ -556,6 +616,84 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
                 )
                 .at(next.start, prev.end.min(next.end)),
             );
+        }
+    }
+
+    // Overlay video items: no overlap within a track, end of timeline, inside the frame.
+    let frame = (s.width, s.height);
+    for (i, x) in overlays.iter().enumerate() {
+        let (start, end) = (fps.frames_to_time(x.start), fps.frames_to_time(x.end()));
+        if let Some(prev) = overlays[..i]
+            .iter()
+            .rev()
+            .find(|o| o.track == x.track && o.end() > x.start)
+        {
+            out.push(
+                Diagnostic::new(
+                    Severity::Error,
+                    "VIDEO_OVERLAP",
+                    x.clip.clone(),
+                    format!(
+                        "overlaps '{}' on {}; items on one video track must not overlap",
+                        prev.clip, x.track
+                    ),
+                )
+                .at(start, fps.frames_to_time(prev.end().min(x.end()))),
+            );
+        }
+        if x.end() > total_frames {
+            let total = fps.frames_to_time(total_frames);
+            out.push(
+                Diagnostic::new(
+                    Severity::Info,
+                    "VIDEO_PAST_END",
+                    x.clip.clone(),
+                    if x.start >= total_frames {
+                        format!(
+                            "starts after the timeline end {}; it is not shown",
+                            total.clock_short()
+                        )
+                    } else {
+                        format!(
+                            "runs past the timeline end {}; the rest is not shown",
+                            total.clock_short()
+                        )
+                    },
+                )
+                .at(start.max(total), end),
+            );
+        }
+        let src = p
+            .assets
+            .get(&x.asset)
+            .and_then(|a| a.media.video.as_ref())
+            .map(|v| (v.display_width, v.display_height));
+        let transform = p.clips[&x.clip].transform.unwrap_or_default();
+        if let Some(r) = src.and_then(|src| transform.rect(src, frame)) {
+            if !r.inside(frame) {
+                out.push(
+                    Diagnostic::new(
+                        Severity::Warn,
+                        "OVERLAY_OUTSIDE_FRAME",
+                        x.clip.clone(),
+                        format!(
+                            "picture at ({}, {}) size {}x{} {} the {}x{} frame",
+                            r.x,
+                            r.y,
+                            r.w,
+                            r.h,
+                            if r.visible_in(frame) {
+                                "extends beyond"
+                            } else {
+                                "lies wholly outside"
+                            },
+                            frame.0,
+                            frame.1
+                        ),
+                    )
+                    .at(start, end),
+                );
+            }
         }
     }
 
@@ -977,7 +1115,7 @@ mod tests {
             .collect();
         assert_eq!(overlaps, vec!["b", "bed"]);
 
-        // Items on the wrong kind of track, unknown clips, a second video track.
+        // Items on the wrong kind of track, unknown clips, a video track that is not V2..V9.
         p.audio_track_mut().items = vec![
             Item::Gap {
                 duration: Time::from_secs(1),
@@ -986,7 +1124,7 @@ mod tests {
         ];
         p.main_track_mut().items.push(place("bed", Time::ZERO));
         p.timeline.tracks.push(Track {
-            id: "V2".into(),
+            id: "V10".into(),
             kind: TrackKind::Video,
             items: Vec::new(),
         });
@@ -1001,6 +1139,140 @@ mod tests {
         assert!(
             c.contains(&"UNKNOWN_CLIP") && c.contains(&"BAD_TRACK"),
             "{c:?}"
+        );
+    }
+
+    #[test]
+    fn overlay_track_rules() {
+        use crate::project::{Track, Transform};
+        let mut p = project();
+        p.assets.insert("song".into(), {
+            let mut a = asset("song", 30, true);
+            a.media.video = None;
+            a
+        });
+        p.clips.insert(
+            "base".into(),
+            Clip::new("base", "a", Time::ZERO, Time::from_secs(4)),
+        );
+        p.main_track_mut().items = vec![Item::Clip {
+            clip: "base".into(),
+        }];
+        let mut pip = Clip::new("pip", "a", Time::from_secs(1), Time::from_secs(3));
+        pip.transform = Some(Transform {
+            scale: 0.4,
+            x: 0.75,
+            y: 0.25,
+            ..Transform::default()
+        });
+        p.clips.insert("pip".into(), pip);
+        let at = |clip: &str, ms| Item::Placed {
+            clip: clip.into(),
+            at: Time::from_millis(ms),
+        };
+        p.overlay_track_mut("V2").items = vec![at("pip", 1000)];
+        assert!(validate(&p).is_empty(), "{:?}", validate(&p));
+        let objects = |p: &Project, code: &str| -> Vec<String> {
+            validate(p)
+                .into_iter()
+                .filter(|d| d.code == code)
+                .map(|d| d.object)
+                .collect()
+        };
+
+        // Overlapping items on one track; another track may overlap; past the end.
+        p.clips.insert(
+            "cut".into(),
+            Clip::new("cut", "a", Time::ZERO, Time::from_secs(1)),
+        );
+        p.overlay_track_mut("V2").items.push(at("cut", 2500));
+        assert_eq!(objects(&p, "VIDEO_OVERLAP"), vec!["cut"]);
+        let d = validate(&p);
+        let o = d.iter().find(|x| x.code == "VIDEO_OVERLAP").unwrap();
+        assert_eq!(
+            o.range,
+            Some((Time::parse_secs("2.5").unwrap(), Time::from_secs(3)))
+        );
+        p.overlay_track_mut("V2").items.pop();
+        p.overlay_track_mut("V3").items.push(at("cut", 3500));
+        assert!(objects(&p, "VIDEO_OVERLAP").is_empty());
+        assert_eq!(objects(&p, "VIDEO_PAST_END"), vec!["cut"]);
+        assert_eq!(
+            p.timeline
+                .tracks
+                .iter()
+                .map(|t| t.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["V1", "V2", "V3"]
+        );
+
+        // Outside the frame (WARN), invalid values and a transform on V1 (ERROR).
+        p.clips
+            .get_mut("pip")
+            .unwrap()
+            .transform
+            .as_mut()
+            .unwrap()
+            .x = 0.95;
+        assert_eq!(objects(&p, "OVERLAY_OUTSIDE_FRAME"), vec!["pip"]);
+        let d = validate(&p);
+        let w = d
+            .iter()
+            .find(|x| x.code == "OVERLAY_OUTSIDE_FRAME")
+            .unwrap();
+        assert!(w.message.contains("extends beyond"), "{w}");
+        p.clips
+            .get_mut("pip")
+            .unwrap()
+            .transform
+            .as_mut()
+            .unwrap()
+            .x = 1.6;
+        let d = validate(&p);
+        let w = d
+            .iter()
+            .find(|x| x.code == "OVERLAY_OUTSIDE_FRAME")
+            .unwrap();
+        assert!(w.message.contains("wholly outside"), "{w}");
+        assert!(!has_errors(&d), "outside the frame is a warning: {d:?}");
+        {
+            let t = p.clips.get_mut("pip").unwrap().transform.as_mut().unwrap();
+            t.x = 0.5;
+            t.scale = 5.0;
+            t.opacity = 1.5;
+            t.crop = [0.5, 0.0, 0.5, 0.0];
+        }
+        let d = validate(&p);
+        assert_eq!(
+            d.iter().filter(|x| x.code == "BAD_TRANSFORM").count(),
+            3,
+            "{d:?}"
+        );
+        p.clips.get_mut("pip").unwrap().transform = Some(Transform::default());
+        p.clips.get_mut("base").unwrap().transform = Some(Transform::default());
+        assert_eq!(objects(&p, "BAD_TRANSFORM"), vec!["base"]);
+        p.clips.get_mut("base").unwrap().transform = None;
+
+        // A clip without video on a video track; a positioned item on V1; a magnetic item on V2.
+        p.clips.insert(
+            "tune".into(),
+            Clip::new("tune", "song", Time::ZERO, Time::from_secs(1)),
+        );
+        p.overlay_track_mut("V3").items = vec![at("tune", 0)];
+        assert_eq!(objects(&p, "NO_VIDEO"), vec!["tune"]);
+        p.overlay_track_mut("V3").items = vec![Item::Gap {
+            duration: Time::from_secs(1),
+        }];
+        assert_eq!(objects(&p, "BAD_ITEM"), vec!["V3"]);
+        p.timeline.tracks.push(Track {
+            id: "V2".into(),
+            kind: TrackKind::Video,
+            items: Vec::new(),
+        });
+        assert!(
+            validate(&p)
+                .iter()
+                .any(|d| d.code == "BAD_TRACK" && d.message.contains("twice"))
         );
     }
 

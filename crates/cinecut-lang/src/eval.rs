@@ -7,8 +7,8 @@
 use crate::ast::{Arg, BinOp, Call, Expr, ExprKind, Program, Span, StmtKind};
 use crate::error::{LangError, suggest};
 use cinecut_core::project::{
-    AUDIO_TRACK, Annotation, Asset, Clip, Item, Project, Scalar, TEXT_TRACK, Title, TitlePos,
-    TransitionKind,
+    AUDIO_TRACK, Annotation, Asset, Clip, Item, MAX_VIDEO_TRACK, Project, Scalar, TEXT_TRACK,
+    Title, TitlePos, TrackKind, TransitionKind, overlay_track_number,
 };
 use cinecut_core::subtitle::{self, SubtitleSource, Subtitles};
 use cinecut_core::time::{Rate, Time, div_round};
@@ -51,6 +51,7 @@ pub const FUNCTIONS: &[&str] = &[
     "shots",
     "music",
     "remove_music",
+    "place",
     "dissolve",
     "title",
     "remove_title",
@@ -58,7 +59,15 @@ pub const FUNCTIONS: &[&str] = &[
     "remove_subtitles",
 ];
 pub const PIPE_OPS: &[&str] = &[
-    "trim", "shot", "phrase", "mute", "volume", "fade_in", "fade_out", "fade",
+    "trim",
+    "shot",
+    "phrase",
+    "mute",
+    "volume",
+    "fade_in",
+    "fade_out",
+    "fade",
+    "transform",
 ];
 const UNITS: &str = "s, ms, f (timeline frames), min, db, %";
 const MAX_STEPS: usize = 200_000;
@@ -380,7 +389,9 @@ impl Ev<'_> {
     fn describe_result(&self, v: &Val, expr: &Expr) -> Option<String> {
         let label = match &expr.kind {
             // The observation already shows the A2 line.
-            ExprKind::Call(c) if c.name == "music" || c.name == "title" => return None,
+            ExprKind::Call(c) if matches!(c.name.as_str(), "music" | "title" | "place") => {
+                return None;
+            }
             ExprKind::Call(c) => c.name.clone(),
             ExprKind::Ident(n) => n.clone(),
             _ => "value".into(),
@@ -451,6 +462,12 @@ impl Ev<'_> {
                         return Err(LangError::new(
                             op.span,
                             "music() places its clip on A2 directly; pipe the source instead: music(song | trim(...)), with volume=/fade_in=/fade_out= inside music()",
+                        ));
+                    }
+                    if c.name == "place" {
+                        return Err(LangError::new(
+                            op.span,
+                            "place() puts its clip on a track directly; pipe the source instead: place(c | transform(...), at=...)",
                         ));
                     }
                 }
@@ -773,10 +790,11 @@ impl Ev<'_> {
                                 matches!(&self.p.main_track().items[i], Item::Clip { clip } if clip == id)
                             })
                             .collect();
-                        if hits.is_empty() {
+                        let placed = self.unplace(id);
+                        if hits.is_empty() && placed == 0 {
                             return Err(LangError::new(
                                 sp,
-                                format!("clip '{id}' is not on the timeline"),
+                                format!("clip '{id}' is not on V1 or an overlay track"),
                             ));
                         }
                         self.p.remove_v1_items(&hits);
@@ -820,6 +838,7 @@ impl Ev<'_> {
             }
             "annotate" => self.annotate(a, bind),
             "music" => self.music(a, bind),
+            "place" => self.place(a, bind),
             "subtitles" => self.subtitles(a),
             "remove_subtitles" => {
                 a.check(0, &[])?;
@@ -1102,6 +1121,55 @@ impl Ev<'_> {
                 let mut c = cv.ok_or_else(|| LangError::new(span, "volume needs a clip"))?;
                 c.clip.gain_db = db;
                 c.id = None;
+                Ok(Val::Clip(c))
+            }
+            "transform" => {
+                rest.check(0, &["scale", "pos", "opacity", "crop"])?;
+                let mut c = cv.ok_or_else(|| LangError::new(span, "transform needs a clip"))?;
+                c.id = None;
+                if rest.kw.is_empty() {
+                    // transform() with no arguments removes it.
+                    c.clip.transform = None;
+                    return Ok(Val::Clip(c));
+                }
+                let mut t = c.clip.transform.unwrap_or_default();
+                if let Some((v, sp)) = rest.kw("scale") {
+                    t.scale = self.to_num(&v, sp, "scale (e.g. 0.4 or 40%)")?;
+                }
+                if let Some((v, sp)) = rest.kw("opacity") {
+                    t.opacity = self.to_num(&v, sp, "opacity (0..1 or 0%..100%)")?;
+                }
+                if let Some((v, sp)) = rest.kw("pos") {
+                    let Val::List(l) = &v else {
+                        return Err(LangError::new(
+                            sp,
+                            "pos must be (x, y): the picture's centre as fractions of the frame",
+                        ));
+                    };
+                    if l.len() != 2 {
+                        return Err(LangError::new(sp, "pos must be (x, y)"));
+                    }
+                    t.x = self.to_num(&l[0], sp, "pos x")?;
+                    t.y = self.to_num(&l[1], sp, "pos y")?;
+                }
+                if let Some((v, sp)) = rest.kw("crop") {
+                    let Val::List(l) = &v else {
+                        return Err(LangError::new(
+                            sp,
+                            "crop must be (left, top, right, bottom) fractions of the source",
+                        ));
+                    };
+                    if l.len() != 4 {
+                        return Err(LangError::new(
+                            sp,
+                            "crop must be (left, top, right, bottom)",
+                        ));
+                    }
+                    for (k, it) in l.iter().enumerate() {
+                        t.crop[k] = self.to_num(it, sp, "crop")?;
+                    }
+                }
+                c.clip.transform = Some(t);
                 Ok(Val::Clip(c))
             }
             "fade_in" | "fade_out" | "fade" => {
@@ -1711,6 +1779,106 @@ impl Ev<'_> {
             _ => std::cmp::Ordering::Equal,
         });
         Ok(Val::Title(id))
+    }
+
+    /// Take clip `id` off every overlay video track; returns the number of items removed.
+    fn unplace(&mut self, id: &str) -> usize {
+        let mut n = 0;
+        for track in self.p.timeline.tracks.iter_mut().skip(1) {
+            if track.kind == TrackKind::Video {
+                let before = track.items.len();
+                track
+                    .items
+                    .retain(|i| !matches!(i, Item::Placed { clip, .. } if clip == id));
+                n += before - track.items.len();
+            }
+        }
+        self.p.prune_empty_tracks();
+        n
+    }
+
+    /// `place(source, at=0s, track="V2")`: put a clip (an asset means the whole file) on an
+    /// overlay video track at timeline time `at`. A clip is placed once: placing it again
+    /// (or re-running a bound `pip = place(...)`) moves it.
+    fn place(&mut self, a: Args, bind: Option<&str>) -> Result<Val, LangError> {
+        a.check(2, &["source", "at", "track"])?;
+        let (src, ssp) = a.req(0, "source")?;
+        let (clip, named) = match &src {
+            Val::Asset(id) => (
+                Clip::new("", id.clone(), Time::ZERO, self.asset(id).video_duration()),
+                None,
+            ),
+            Val::Clip(cv) => (
+                cv.clip.clone(),
+                cv.id
+                    .clone()
+                    .filter(|id| self.p.clips.get(id) == Some(&cv.clip)),
+            ),
+            other => {
+                return Err(LangError::new(
+                    ssp,
+                    format!("place() takes an asset or clip, got a {}", other.kind()),
+                ));
+            }
+        };
+        let at = match a.get(1, "at") {
+            Some((v, sp)) => {
+                let t = self.to_time(&v, sp, "at")?;
+                if t.is_negative() {
+                    return Err(LangError::new(sp, "at must not be negative"));
+                }
+                t
+            }
+            None => Time::ZERO,
+        };
+        let track = match a.kw("track") {
+            Some((v, sp)) => {
+                let t = self.to_str(&v, sp, "track")?.to_ascii_uppercase();
+                if overlay_track_number(&t).is_none() {
+                    return Err(LangError::new(
+                        sp,
+                        format!(
+                            "track must be \"V2\"..\"V{MAX_VIDEO_TRACK}\" (V1 is magnetic: use timeline()/insert())"
+                        ),
+                    ));
+                }
+                t
+            }
+            None => "V2".to_string(),
+        };
+        let id = match (bind, named) {
+            (Some(name), _) => {
+                if self.p.assets.contains_key(name)
+                    || self.p.annotations.contains_key(name)
+                    || self.p.titles.contains_key(name)
+                {
+                    return Err(LangError::new(
+                        a.span,
+                        format!("'{name}' is already used; choose another name"),
+                    ));
+                }
+                self.p.values.remove(name);
+                name.to_string()
+            }
+            (None, Some(id)) => id,
+            (None, None) => self.fresh("clip"),
+        };
+        let mut clip = clip;
+        clip.id = id.clone();
+        self.p.clips.insert(id.clone(), clip.clone());
+        self.unplace(&id);
+        let items = &mut self.p.overlay_track_mut(&track).items;
+        items.push(Item::Placed {
+            clip: id.clone(),
+            at,
+        });
+        items.sort_by(|x, y| match (x, y) {
+            (Item::Placed { clip: c1, at: a1 }, Item::Placed { clip: c2, at: a2 }) => {
+                a1.cmp(a2).then_with(|| c1.cmp(c2))
+            }
+            _ => std::cmp::Ordering::Equal,
+        });
+        Ok(Val::Clip(ClipVal { id: Some(id), clip }))
     }
 
     /// `music(source, at=0s, volume=-18db, fade_in=, fade_out=)`: place a clip (an asset means

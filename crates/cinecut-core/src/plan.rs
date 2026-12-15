@@ -8,12 +8,16 @@
 //! Positioned audio items (the `A2` music track) become `AudioLayer`s mixed over the V1
 //! audio. Their offsets and lengths are exact sample counts relative to the plan start.
 //!
+//! Overlay video items (`V2`..`V9`) become `PlannedOverlay`s drawn over the joined picture in
+//! track order, with their source sound (unless muted) as extra `AudioLayer`s whose sample
+//! positions follow the same cumulative frame positions as V1.
+//!
 //! A dissolve makes a segment overlap the previous one (`dissolve_in`). A range render never
 //! cuts a dissolve: when the range starts or ends inside one, the segments cover the whole
 //! dissolve (`pre_roll`/`post_roll` extra frames) and the backend trims the joined result, so
 //! the blend keeps its exact progress.
 
-use crate::project::{PlacedKind, Project, TitlePos};
+use crate::project::{PlacedKind, Project, TitlePos, Transform};
 use crate::time::{Rate, Time};
 use crate::validate::{self, Diagnostic};
 
@@ -36,8 +40,10 @@ pub struct RenderPlan {
     /// Samples of the pre-roll (relative to the first segment).
     pub pre_roll_samples: i64,
     pub segments: Vec<Segment>,
-    /// Audio mixed over the segments' audio, in track order then position.
+    /// Audio mixed over the segments' audio: A2 items, then the sound of overlay items.
     pub audio_layers: Vec<AudioLayer>,
+    /// Overlay pictures drawn over the joined segments (before titles), in drawing order.
+    pub overlays: Vec<PlannedOverlay>,
     /// Titles drawn over the picture after the segments are joined, in drawing order.
     pub titles: Vec<PlannedTitle>,
     /// Gain and peak limit applied to the final mix. `plan()` leaves it unset; the engine sets
@@ -88,6 +94,28 @@ pub struct PlannedTitle {
     pub size: f64,
     pub color: [u8; 4],
     pub bg: Option<[u8; 4]>,
+    pub total_frames: i64,
+    pub head: i64,
+    /// Frames shown.
+    pub frames: i64,
+    /// Output frame of the first shown frame.
+    pub offset: i64,
+    pub fade_in_frames: i64,
+    pub fade_out_frames: i64,
+}
+
+/// An overlay item clipped to the plan range. Like titles, its alpha fades are defined on its
+/// full length and `head` frames at its start are skipped when the range begins inside it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlannedOverlay {
+    pub track: String,
+    pub clip: String,
+    pub path: String,
+    /// Source time of the item's first frame (not of the first rendered frame).
+    pub src_in: Time,
+    /// Display size of the source picture (what the decoder presents).
+    pub src_size: (u32, u32),
+    pub transform: Transform,
     pub total_frames: i64,
     pub head: i64,
     /// Frames shown.
@@ -275,6 +303,56 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             gain_db: c.gain_db,
         });
     }
+    let mut overlays = Vec::new();
+    for x in project.overlay_layout() {
+        let (lo, hi) = (x.start.max(from), x.end().min(to));
+        if hi <= lo {
+            continue;
+        }
+        let c = &project.clips[&x.clip];
+        let a = &project.assets[&x.asset];
+        let fi = fps.time_to_frames_round(c.fade_in).clamp(0, x.frames);
+        let fo = fps.time_to_frames_round(c.fade_out).clamp(0, x.frames);
+        overlays.push(PlannedOverlay {
+            track: x.track.clone(),
+            clip: x.clip.clone(),
+            path: a.path.clone(),
+            src_in: x.src_in,
+            src_size: a
+                .media
+                .video
+                .as_ref()
+                .map(|v| (v.display_width, v.display_height))
+                .unwrap_or((s.width, s.height)),
+            transform: c.transform.unwrap_or_default(),
+            total_frames: x.frames,
+            head: lo - x.start,
+            frames: hi - lo,
+            offset: lo - from,
+            fade_in_frames: fi,
+            fade_out_frames: fo,
+        });
+        // Its sound: the same frames in cumulative sample positions, faded on the full item.
+        if c.mute || a.media.audio.is_none() {
+            continue;
+        }
+        let sample = |k: i64| fps.frames_to_samples(k, sr);
+        let item_start = sample(x.start);
+        let item_samples = sample(x.end()) - item_start;
+        audio_layers.push(AudioLayer {
+            clip: x.clip.clone(),
+            asset: x.asset.clone(),
+            path: a.path.clone(),
+            src_in: x.src_in,
+            item_samples,
+            head: sample(lo) - item_start,
+            samples: sample(hi) - sample(lo),
+            offset: sample(lo) - plan_start,
+            fade_in_samples: sample(fi).clamp(0, item_samples),
+            fade_out_samples: sample(fo).clamp(0, item_samples),
+            gain_db: c.gain_db,
+        });
+    }
     let mut titles = Vec::new();
     for x in project.title_layout() {
         let t = &project.titles[&x.title];
@@ -335,6 +413,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
         pre_roll_samples: pos(from),
         segments,
         audio_layers,
+        overlays,
         titles,
         master: None,
         content_id: project.content_id(),
@@ -590,6 +669,71 @@ mod tests {
         let t = &r.titles[0];
         assert_eq!((t.offset, t.head, t.frames, t.total_frames), (0, 5, 25, 30));
         assert!(plan(&p, Some((50, 100))).unwrap().titles.is_empty());
+    }
+
+    #[test]
+    fn overlays_are_clipped_to_the_range_with_their_sound() {
+        use crate::project::{AudioInfo, Transform};
+        let mut p = project();
+        // 29.97 fps timeline: c1 60f + gap 30f + c2 45f = 135 frames.
+        let mut a = p.assets["a"].clone();
+        a.media.audio = Some(AudioInfo {
+            codec: "aac".into(),
+            sample_rate: 48000,
+            channels: 2,
+            layout: None,
+            duration: None,
+        });
+        p.assets.insert("a".into(), a);
+        let mut pip = Clip::new("pip", "a", Time::from_secs(20), Time::from_secs(21));
+        pip.transform = Some(Transform {
+            scale: 0.5,
+            ..Transform::default()
+        });
+        pip.fade_in = Time::from_millis(200);
+        pip.gain_db = -6.0;
+        p.clips.insert("pip".into(), pip);
+        p.overlay_track_mut("V2").items.push(Item::Placed {
+            clip: "pip".into(),
+            at: Time::from_secs(1),
+        });
+        // Starts at frame round(29.97) = 30, 1 s = round(29.97) = 30 frames, fade 6 frames.
+        let fps = p.settings.fps;
+        let full = plan(&p, None).unwrap();
+        let o = &full.overlays[0];
+        assert_eq!(
+            (o.offset, o.head, o.frames, o.total_frames),
+            (30, 0, 30, 30)
+        );
+        assert_eq!((o.fade_in_frames, o.fade_out_frames), (6, 0));
+        assert_eq!(
+            (o.src_in, o.src_size, o.transform.scale),
+            (Time::from_secs(20), (1920, 1080), 0.5)
+        );
+        assert_eq!(o.path, "/m/a.mp4");
+        // Its sound follows the cumulative sample positions of its frames.
+        let l = &full.audio_layers[0];
+        let s = |k| fps.frames_to_samples(k, 48_000);
+        assert_eq!(
+            (l.offset, l.head, l.samples, l.item_samples),
+            (s(30), 0, s(60) - s(30), s(60) - s(30))
+        );
+        assert_eq!((l.fade_in_samples, l.gain_db), (s(6), -6.0));
+
+        // A range starting inside it skips the head; fades stay on the full item.
+        let r = plan(&p, Some((40, 100))).unwrap();
+        let o = &r.overlays[0];
+        assert_eq!((o.offset, o.head, o.frames), (0, 10, 20));
+        let l = &r.audio_layers[0];
+        assert_eq!(
+            (l.offset, l.head, l.samples),
+            (0, s(40) - s(30), s(60) - s(40))
+        );
+        // Outside the range: nothing; muted: picture without sound.
+        assert!(plan(&p, Some((60, 100))).unwrap().overlays.is_empty());
+        p.clips.get_mut("pip").unwrap().mute = true;
+        let m = plan(&p, None).unwrap();
+        assert_eq!((m.overlays.len(), m.audio_layers.len()), (1, 0));
     }
 
     #[test]

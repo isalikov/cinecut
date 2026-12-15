@@ -46,10 +46,11 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 | `timeline(items...)` | replace V1 with items in order; items are clips, assets (whole file), `gap(d)`, `dissolve(d)` or lists |
 | `append(items...)` | add to the end |
 | `insert(item, at=N \| before=clip \| after=clip)` | insert (1-based `at`) |
-| `remove(clip \| N)` | remove every use of a clip, or the item at position N (the clip stays in the project); a removed clip takes the dissolves touching it along |
+| `remove(clip \| N)` | remove every use of a clip on V1 and the overlay tracks, or the V1 item at position N (the clip stays in the project); a removed clip takes the dissolves touching it along |
 | `dissolve(d)` | a cross-dissolve of length `d`, used as an item between two clips; see [Dissolves](#dissolves) |
 | `music(source, at=0s, volume=-18db, fade_in=, fade_out=)` | place a clip on the A2 music track at timeline time `at` (`source`: an asset = its whole audio, or a clip); see [Audio track](#audio-track-a2) |
 | `remove_music(clip)` / `remove_music()` | take a clip off A2 (the clip stays in the project) / clear A2 |
+| `place(source, at=0s, track="V2")` | put a clip (an asset = the whole file) on an overlay video track `V2`..`V9` at timeline time `at`; see [Overlay tracks](#overlay-tracks-v2v9) |
 | `title("text", at=0s, dur=3s, pos=, size=0.07, color=, bg=, fade=)` | a text title on track T1; see [Titles](#titles) |
 | `remove_title(t)` / `remove_title()` | take a title off T1 (it stays in the project) / clear T1 |
 | `subtitles("file.srt", offset=)` / `subtitles(from=asset \| "timeline")` | subtitle cues from a SubRip/WebVTT file or from transcripts; see [Subtitles](#subtitles) |
@@ -68,7 +69,8 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 | `phrase("text", n=, pad=)` | asset/clip | clip covering the spoken words (needs a transcript); see [Speech](#speech) |
 | `mute` / `mute(false)` | clip/asset | silence the clip's audio |
 | `volume(db)` | clip/asset | gain in dB (−100..40) |
-| `fade_in(d)`, `fade_out(d)`, `fade(d)` | clip/asset | video fade from/to black + audio fade, frame- and sample-exact |
+| `fade_in(d)`, `fade_out(d)`, `fade(d)` | clip/asset | video fade from/to black + audio fade, frame- and sample-exact (on overlay tracks: an alpha fade) |
+| `transform(scale=, pos=(x,y), opacity=, crop=(l,t,r,b))` | clip/asset | size, position, opacity and crop of a clip on an overlay track; `transform()` removes it |
 
 An operation applied to an asset (other than `trim`/`shot`/`phrase`) first takes the whole asset as a clip.
 
@@ -77,7 +79,7 @@ An operation applied to an asset (other than `trim`/`shot`/`phrase`) first takes
 - V1 is magnetic: items butt together. Clip length = `round((to-from) * fps)` frames (ties to even); `gap(d)` likewise.
 - Different source frame rates are resampled to the project rate; different sizes/aspects are fitted and letterboxed (`LETTERBOX`, `RATE_CONVERSION` infos).
 - A source without audio contributes silence (`NO_AUDIO` info).
-- A2 (music) items are positioned, not magnetic; see below.
+- A2 (music) items and overlay video items (V2..V9) are positioned, not magnetic; see below.
 - `dissolve(d)` between two clips overlaps them by `d` (the timeline gets `d` shorter); see below.
 - Evaluation is atomic. In strict mode (default) the resulting project must have no `ERROR` diagnostics.
 - The language cannot run commands, write files or open the network.
@@ -115,6 +117,25 @@ remove_music(bed)                                                      # off A2;
 - Rules (validated): items on A2 must not overlap (`AUDIO_OVERLAP`); the source needs an audio stream (`NO_AUDIO_STREAM`); `at` must not be negative; audio past the timeline end is cut (`AUDIO_PAST_END`, info).
 - Bound to a name, re-running `bed = music(...)` updates the clip and its position. Options go inside `music()`; piping `music(...)` into another operation is an error. The empty A2 track disappears, so adding and removing music returns the project to the identical state.
 - Observations show the track as `A2: bed[00:02.000+45s -18.0dB, fade_in 1s, fade_out 3s]`.
+
+## Overlay tracks (V2–V9)
+
+```python
+pip  = place(cam | trim(5s, 12s) | transform(scale=0.3, pos=(0.82, 0.8)), at=4s)           # picture in picture on V2
+cut  = place(broll | trim(0, 3s) | mute, at=10s)                                          # full-frame cutaway, V1 sound continues
+logo = place(badge | transform(scale=0.15, pos=(0.9, 0.1), opacity=0.8), at=0s, track="V3")
+pip  = place(pip | transform(crop=(0.1, 0, 0.1, 0)), at=5s)                               # re-run: moves it, keeps scale/pos
+remove(pip)                                                                               # off its track; the clip stays
+```
+
+- Overlay clips are drawn over the joined V1 picture in track order (V3 over V2), titles and subtitles over all of them. They are **positioned**: `at` is a timeline time rounded to the nearest frame, the item lasts the clip's frame count, and V1 edits never move it.
+- The picture: `crop=(left, top, right, bottom)` cuts those fractions of the source; the rest is fitted into the frame keeping its aspect ratio, multiplied by `scale` (1 = fitted, 0.01..4), and centred at `pos=(x, y)` fractions of the frame (default `(0.5, 0.5)`); `opacity` is 0..1. Sizes and positions are rounded to even pixels for each render's size, so the 640 px preview and the export show the same composition. Without a transform a clip is fitted like V1, and V1 shows where it does not cover the frame.
+- `transform()` sets only the values it is given and keeps the clip's others; `transform()` with no arguments removes it. V1 clips cannot have a transform (`BAD_TRANSFORM`).
+- `fade_in`/`fade_out` on an overlay clip are alpha fades over the picture below, frame-exact; a range render that starts inside a fade continues it.
+- Sound: the clip's source audio is mixed with the V1 audio like an A2 bed, at sample positions that follow its frames, with the clip's `volume()` and fades; `| mute` silences it.
+- A clip is placed once: placing it again (or re-running a bound `pip = place(...)`) moves it, also to another track. An unbound `place(c)` of a named clip uses that clip; an asset becomes a new whole-file clip. `remove(clip)` takes it off; `del("clip")` deletes it. Empty overlay tracks disappear.
+- Rules (validated): items on one track must not overlap (`VIDEO_OVERLAP`); the source needs video (`NO_VIDEO`); invalid transform values (`BAD_TRANSFORM`: scale outside 0.01..4, opacity outside 0..1, position outside −1..2, a crop that leaves nothing); a picture that leaves the frame is a warning (`OVERLAY_OUTSIDE_FRAME`); an item past the timeline end is cut (`VIDEO_PAST_END`, info).
+- Observations show `V2: pip[00:04.000+210f 30%, (0.82, 0.8)]`; `watch target="timeline"` labels frames with the overlays drawn on them (`c1@00:05.000 +pip`).
 
 ## Titles
 
@@ -178,7 +199,7 @@ project(loudness=-14)      # LUFS; loudness=false turns normalization off
 Errors name the line and column and show a caret:
 
 ```
-line 2:9: unknown operation '| trimm' (did you mean 'trim'?); operations: trim, shot, mute, volume, fade_in, fade_out, fade
+line 2:9: unknown operation '| trimm' (did you mean 'trim'?); operations: trim, shot, phrase, mute, volume, fade_in, fade_out, fade, transform
   c = a | trimm(1s, 2s)
           ^
 ```

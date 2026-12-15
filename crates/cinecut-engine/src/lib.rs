@@ -340,8 +340,12 @@ impl Engine {
         let total = layout.last().map(|x| x.end()).unwrap_or(0);
         let music = p.audio_layout().len();
         let titles = p.title_layout().len();
+        let overlays: String = overlay_counts(p)
+            .iter()
+            .map(|(track, n)| format!("; {track}: {n} clip{}", if *n == 1 { "" } else { "s" }))
+            .collect();
         let mut t = format!(
-            "OK rev={} dur={} ({total}f @{fps}fps {}x{}) V1: {clips} clip{}{}{}{}{}{}",
+            "OK rev={} dur={} ({total}f @{fps}fps {}x{}) V1: {clips} clip{}{}{}{overlays}{}{}{}",
             self.rev(),
             fps.frames_to_time(total).clock_short(),
             p.settings.width,
@@ -422,6 +426,9 @@ impl Engine {
                         String::new()
                     }
                 ));
+            }
+            for line in overlay_lines(p) {
+                t.push_str(&format!("\n{line}"));
             }
             if let Some(a2) = audio_line(p) {
                 t.push_str(&format!("\n{a2}"));
@@ -593,6 +600,14 @@ impl Engine {
     fn summary_line(&self) -> String {
         let p = self.project();
         let music = p.audio_layout().len();
+        let overlays = p.overlay_layout().len();
+        let mut tracks = String::new();
+        if overlays > 0 {
+            tracks.push_str(&format!(", {overlays} on V2+"));
+        }
+        if music > 0 {
+            tracks.push_str(&format!(", {music} on A2"));
+        }
         let loud = p
             .settings
             .loudness
@@ -608,11 +623,7 @@ impl Engine {
             p.clips.len(),
             p.main_track().items.len(),
             p.duration().clock_short(),
-            if music > 0 {
-                format!(", {music} on A2")
-            } else {
-                String::new()
-            },
+            tracks,
             p.annotations.len()
         )
     }
@@ -997,6 +1008,7 @@ impl Engine {
                     }
                 }
                 let audio = p.audio_layout();
+                let overlays = p.overlay_layout();
                 let unused: Vec<&str> = p
                     .clips
                     .keys()
@@ -1006,10 +1018,31 @@ impl Engine {
                             .iter()
                             .any(|i| matches!(i, Item::Clip { clip } if clip == *k))
                             && !audio.iter().any(|x| x.clip == **k)
+                            && !overlays.iter().any(|x| x.clip == **k)
                     })
                     .map(|s| s.as_str())
                     .collect();
                 let mut t = page("V1", layout.len(), offset, lines);
+                for (track, n) in overlay_counts(&p) {
+                    t.push_str(&format!("\n{track}: {n}"));
+                    for (i, x) in overlays.iter().filter(|x| x.track == track).enumerate() {
+                        let c = &p.clips[&x.clip];
+                        t.push_str(&format!(
+                            "\n{}. {} T {}-{} ({}f) <- {} {}-{} [{}]",
+                            i + 1,
+                            x.clip,
+                            fps.frames_to_time(x.start).clock_short(),
+                            fps.frames_to_time(x.end()).clock_short(),
+                            x.frames,
+                            x.asset,
+                            x.src_in.clock_short(),
+                            x.src_in
+                                .saturating_add(fps.frames_to_time(x.frames))
+                                .clock_short(),
+                            overlay_flags(c).join(", ")
+                        ));
+                    }
+                }
                 if !audio.is_empty() {
                     t.push_str(&format!("\n{}: {}", audio[0].track, audio.len()));
                     for (i, x) in audio.iter().enumerate() {
@@ -1460,6 +1493,94 @@ fn audio_flags(c: &cinecut_core::Clip) -> Vec<String> {
         f.push(format!("fade_out {}", c.fade_out.short()));
     }
     f
+}
+
+/// Overlay items per track, in drawing order: `[("V2", 2), ("V3", 1)]`.
+fn overlay_counts(p: &Project) -> Vec<(String, usize)> {
+    let mut out: Vec<(String, usize)> = Vec::new();
+    for x in p.overlay_layout() {
+        match out.last_mut() {
+            Some((t, n)) if *t == x.track => *n += 1,
+            _ => out.push((x.track, 1)),
+        }
+    }
+    out
+}
+
+/// `40%` or `33.3%`.
+fn pct(v: f64) -> String {
+    let p = (v * 1000.0).round() / 10.0;
+    if p.fract() == 0.0 {
+        format!("{p:.0}%")
+    } else {
+        format!("{p:.1}%")
+    }
+}
+
+/// Transform, sound and fades of an overlay clip, e.g.
+/// `["40%", "(0.75, 0.25)", "opacity 50%", "mute"]`; without a transform, `full frame`.
+fn overlay_flags(c: &cinecut_core::Clip) -> Vec<String> {
+    let mut f = Vec::new();
+    match &c.transform {
+        None => f.push("full frame".to_string()),
+        Some(t) => {
+            f.push(pct(t.scale));
+            f.push(format!("({}, {})", t.x, t.y));
+            if t.opacity < 1.0 {
+                f.push(format!("opacity {}", pct(t.opacity)));
+            }
+            if t.crop != [0.0; 4] {
+                let [l, tp, r, b] = t.crop;
+                f.push(format!("crop ({l}, {tp}, {r}, {b})"));
+            }
+        }
+    }
+    if c.mute {
+        f.push("mute".into());
+    } else if c.gain_db != 0.0 {
+        f.push(format!("{:+.1}dB", c.gain_db));
+    }
+    if c.fade_in.0 > 0 {
+        f.push(format!("fade_in {}", c.fade_in.short()));
+    }
+    if c.fade_out.0 > 0 {
+        f.push(format!("fade_out {}", c.fade_out.short()));
+    }
+    f
+}
+
+/// One line per overlay track: `V2: pip[00:01.000+90f 40%, (0.75, 0.25)]`.
+fn overlay_lines(p: &Project) -> Vec<String> {
+    let fps = p.settings.fps;
+    let overlays = p.overlay_layout();
+    overlay_counts(p)
+        .into_iter()
+        .map(|(track, n)| {
+            let items: Vec<String> = overlays
+                .iter()
+                .filter(|x| x.track == track)
+                .take(12)
+                .map(|x| {
+                    format!(
+                        "{}[{}+{}f {}]",
+                        x.clip,
+                        fps.frames_to_time(x.start).clock_short(),
+                        x.frames,
+                        overlay_flags(&p.clips[&x.clip]).join(", ")
+                    )
+                })
+                .collect();
+            format!(
+                "{track}: {}{}",
+                items.join(" "),
+                if n > 12 {
+                    format!(" …(+{})", n - 12)
+                } else {
+                    String::new()
+                }
+            )
+        })
+        .collect()
 }
 
 /// Position, size, box and fades of a title, e.g. `["bottom", "7.0%", "box", "fade 0.3s"]`.

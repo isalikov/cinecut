@@ -55,21 +55,22 @@ pub fn parse_time(text: &str, fps: cinecut_core::Rate) -> Result<cinecut_core::T
 }
 
 /// Compact language reference (shown in the MCP `eval` tool description and `cinecut spec`).
-pub const SPEC: &str = r#"Cine-Pipe: one statement per line, # comments, a leading | continues the previous line.
-Time: 2.5s 500ms 48f (frames) 1.5min 01:15.5 (as on contact sheets); bare numbers are seconds; ranges are [from,to).
-a = load("a.mp4")                 import: probe + fingerprint (sources are never modified)
-c = a | trim(from, to)            clip by source time; trim(from, dur=3s); on a clip, trim is clip-relative
-c = a | shot(3)                   3rd detected shot (needs watch mode="shots" first)
+pub const SPEC: &str = r#"Cine-Pipe: one statement per line, # comments, a leading | continues the line above.
+Time: 2.5s 500ms 48f (frames) 1.5min 01:15.5; bare numbers are seconds; ranges are [from,to).
+a = load("a.mp4")   import (probe + fingerprint; sources never modified)
+c = a | trim(from, to)   source time; trim(from, dur=3s); on a clip: clip-relative
+c = a | shot(3)   3rd detected shot (needs watch mode="shots" first)
 c = a | phrase("lazy dog", n=2, pad=0.1s)   the spoken words (needs inspect q=transcript first)
 | mute | volume(-6db) | fade_in(0.5s) | fade_out(1s) | fade(0.3s)
 timeline(c1, gap(1s), c2, dissolve(0.5s), c3)   set V1 (an asset = whole file); append(c3) insert(c, after=|before=|at=N) remove(c|N)
-bed = music(song, at=2s, volume=-18db, fade_in=1s, fade_out=2s)   music on A2 (positioned, not magnetic); remove_music(bed)
-t = title("Hi", at=2s, dur=3s, pos="bottom", size=0.07, fade=0.3s)   text on T1; remove_title(t)
+pip = place(c | transform(scale=0.4, pos=(0.75,0.25), opacity=0.8, crop=(l,t,r,b)), at=1s, track="V2")   over V1 on V2..V9
+bed = music(song, at=2s, volume=-18db, fade_out=2s)   music on A2; remove_music(bed)
+t = title("Hi", at=2s, dur=3s, pos="bottom", fade=0.3s)   text on T1; remove_title(t)
 subtitles("subs.srt") or subtitles(from=a)   cues, burned in; export kind=subtitles out=x.srt|x.vtt
 annotate(a, from, to, "text", tags=["b-roll"], evidence=[12.4s])   annotate(c, "text")
 project("Name", fps=30, size=(1920,1080), loudness=-14)   lint_policy(min_clip=0.3s, ignore=["GAP"])   del("name")
 dur(x) dur() shots(a); t0 = 12.4s (named values persist); + - * / on times
-Re-assigning a name updates it in place. V1 is magnetic: clips butt together, gap() inserts black+silence, dissolve(d) overlaps its neighbours by d. Other fps/sizes are resampled and letterboxed. Topics: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles."#;
+Re-assigning a name updates it in place. V1 is magnetic: clips butt together, gap() inserts black+silence, dissolve(d) overlaps its neighbours by d; V2+, A2, T1 are positioned. Other fps/sizes are resampled and letterboxed. Topics: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays."#;
 
 /// Progressive documentation topics.
 pub fn topic(name: &str) -> Option<&'static str> {
@@ -83,6 +84,7 @@ pub fn topic(name: &str) -> Option<&'static str> {
         "speech" | "transcript" | "phrase" => TOPIC_SPEECH,
         "titles" | "title" | "text" => TOPIC_TITLES,
         "subtitles" | "subtitle" | "srt" => TOPIC_SUBTITLES,
+        "overlays" | "overlay" | "place" | "transform" | "pip" => TOPIC_OVERLAYS,
         _ => return None,
     })
 }
@@ -97,6 +99,7 @@ pub const TOPICS: &[&str] = &[
     "speech",
     "titles",
     "subtitles",
+    "overlays",
 ];
 
 const TOPIC_TIME: &str = r#"Time semantics
@@ -108,9 +111,9 @@ const TOPIC_TIME: &str = r#"Time semantics
 - Audio sample counts derive from cumulative frame positions, so A/V stay in sync within one sample at any length."#;
 
 const TOPIC_LINT: &str = r#"Lint codes (ERROR blocks strict eval; WARN/INFO never block and can be ignored via lint_policy)
-ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN NO_VIDEO NO_AUDIO_STREAM AUDIO_OVERLAP BAD_PLACEMENT BAD_ITEM BAD_TRACK BAD_TRANSITION TRANSITION_TOO_LONG BAD_TITLE UNKNOWN_TITLE BAD_SUBTITLES BAD_LOUDNESS BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS
-WARN: SHORT_CLIP (below min_clip) BLACK_FRAMES FROZEN_FRAMES AUDIO_CLIPPING LOUD_AUDIO QUIET_AUDIO LOUDNESS_OFF_TARGET CUT_IN_SPEECH TEXT_OUTSIDE_SAFE_AREA TEXT_TOO_SMALL TEXT_MISSING_GLYPHS SUBTITLE_OVERFLOW
-INFO: NO_AUDIO RATE_CONVERSION VFR_SOURCE LETTERBOX GAP EMPTY_TIMELINE AUDIO_PAST_END TITLE_PAST_END
+ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN NO_VIDEO NO_AUDIO_STREAM AUDIO_OVERLAP BAD_PLACEMENT BAD_ITEM BAD_TRACK BAD_TRANSFORM VIDEO_OVERLAP BAD_TRANSITION TRANSITION_TOO_LONG BAD_TITLE UNKNOWN_TITLE BAD_SUBTITLES BAD_LOUDNESS BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS
+WARN: SHORT_CLIP (below min_clip) BLACK_FRAMES FROZEN_FRAMES AUDIO_CLIPPING LOUD_AUDIO QUIET_AUDIO LOUDNESS_OFF_TARGET CUT_IN_SPEECH TEXT_OUTSIDE_SAFE_AREA TEXT_TOO_SMALL TEXT_MISSING_GLYPHS SUBTITLE_OVERFLOW OVERLAY_OUTSIDE_FRAME
+INFO: NO_AUDIO RATE_CONVERSION VFR_SOURCE LETTERBOX GAP EMPTY_TIMELINE AUDIO_PAST_END TITLE_PAST_END VIDEO_PAST_END
 Analysis-based checks (BLACK_FRAMES, FROZEN_FRAMES, AUDIO_CLIPPING, LOUD_AUDIO, QUIET_AUDIO) run only for assets that have been analyzed (watch mode="shots" or `cinecut scan`); CUT_IN_SPEECH only for transcribed ones (inspect q=transcript).
 Each finding names the object and its timeline range; fix it with trim/remove/volume or suppress it with lint_policy(ignore=[...])."#;
 
@@ -179,6 +182,17 @@ remove_subtitles()                         export(kind="subtitles", out="x.srt"|
 - Transcript cues are rebuilt after every eval, so they follow the cut; a cue ends at a pause (0.5 s), a sentence end, 2 lines of 42 characters or 6 s.
 - File cues are fixed: they belong to the edit they were written for. Markup (<i>, {n8}) is dropped.
 - SUBTITLE_OVERFLOW (WARN): more than 2 lines, a line over 42 characters, or more than 20 characters per second."##;
+
+const TOPIC_OVERLAYS: &str = r#"Overlay video tracks V2..V9: clips drawn over V1 (cutaways, picture in picture, logos); higher tracks draw on top, titles and subtitles above all.
+pip = place(cam | trim(5s, 12s) | transform(scale=0.3, pos=(0.82, 0.8)), at=4s)    V2 by default; track="V3" for another layer
+cut = place(broll | trim(0, 3s) | mute, at=10s)    no transform: fitted into the frame like V1; V1 shows where it does not cover
+- at: timeline time, rounded to a frame; the item lasts the clip's frame count. Positioned, not magnetic: V1 edits never move it.
+- transform(scale=, pos=, opacity=, crop=) sets the picture: crop=(left, top, right, bottom) cuts fractions of the source first; the rest is fitted into the frame keeping its aspect ratio, times scale (1 = fitted); pos=(x, y) is its centre as fractions of the frame (default (0.5, 0.5)); opacity 0..1. Sizes and positions round to even pixels per render, so previews and exports match. Unspecified values keep the clip's current ones; transform() with no arguments removes it. V1 clips cannot have one (BAD_TRANSFORM).
+- fade_in/fade_out on an overlay clip are alpha fades over the picture below, frame-exact; a range render that starts inside a fade continues it.
+- Sound: the clip's source audio is mixed like V1 audio (volume/fades apply); | mute silences it.
+- Re-running `pip = place(...)` moves it (also to another track); remove(pip) takes it off (the clip stays); del("pip") deletes it.
+- Lint: VIDEO_OVERLAP (items on one track overlap), BAD_TRANSFORM (scale outside 0.01..4, opacity outside 0..1, pos outside -1..2, crop leaving nothing), NO_VIDEO, OVERLAY_OUTSIDE_FRAME (WARN: the picture leaves the frame), VIDEO_PAST_END (info).
+- watch target="timeline" labels frames with the overlays on them (c1@00:02.000 +pip)."#;
 
 #[cfg(test)]
 mod tests;

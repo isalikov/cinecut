@@ -31,12 +31,13 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 
 ## Milestone 3 — Nonlinear editing 🟡
 - ✅ Music/ambience bed on A2: positioned, sample-accurate, mixed under V1 without normalization
-- ⬜ More video/audio tracks, overlays, ducking
+- ✅ Overlay video tracks V2–V9 (`place()`): cutaways and picture in picture (`transform(scale=, pos=, opacity=, crop=)`), frame-exact alpha fades, source sound mixed, `OVERLAY_OUTSIDE_FRAME`/`VIDEO_OVERLAP` lint
+- ⬜ More audio tracks, ducking
 - ✅ Dissolves between V1 clips (picture `xfade` + sound `acrossfade`, frame- and sample-exact, range renders never cut one)
 - ✅ Text rasterizer for titles/subtitles: bundled Inter Bold (OFL), kerning, outline, box, wrapping, RGBA PNG (rendered by Cinecut, not `drawtext`)
 - ✅ Titles on track T1 (`title()`: position, size relative to the frame, box or outline, frame-exact fades, safe-area/size/glyph lint)
 - ✅ Subtitles: from SRT/VTT or transcripts (following the cut), burned in or exported as SRT/VTT, `SUBTITLE_OVERFLOW` lint
-- ⬜ Other transitions, speed changes, crop/scale/position
+- ⬜ Other transitions, speed changes
 - ⬜ Ripple/roll/slip edits, markers, nested sequences
 - ⬜ Revision-aware incremental render planning
 

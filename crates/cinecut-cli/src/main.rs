@@ -13,7 +13,7 @@ const USAGE: &str = "cinecut — agent-native headless video editing engine
 
 USAGE:
   cinecut doctor                                   check FFmpeg version, encoders, filters, cache
-  cinecut spec [topic]                             Cine-Pipe reference (topics: time, lint, watch, annotations, audio, transitions)
+  cinecut spec [topic]                             Cine-Pipe reference (topics: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays)
   cinecut init <project.cinecut> [--fps 30] [--size 1920x1080] [--name NAME]
   cinecut probe <media>...                         media inventory
   cinecut scan <media|dir>...                      inventory + shot/black/freeze/audio analysis (cached)

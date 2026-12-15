@@ -849,3 +849,114 @@ fn subtitles_from_files_and_transcripts() {
     assert!(err("subtitles(from=3)").contains("from= takes an asset"));
     assert!(err("subtitles(\"subs.srt\", pos=\"left\")").contains("pos must be"));
 }
+
+const PIP: &str = r#"
+project(fps=30, size=(1280,720))
+city = load("city.mp4")
+sea = load("sea.mp4")
+timeline(city | trim(0, 10s))
+pip = place(sea | trim(2s, 5s) | transform(scale=0.4, pos=(0.75, 0.25), opacity=80%) | mute, at=1s)
+"#;
+
+fn overlay_items(p: &Project, track: &str) -> Vec<(String, Time)> {
+    p.timeline
+        .tracks
+        .iter()
+        .filter(|t| t.id == track)
+        .flat_map(|t| t.items.iter())
+        .filter_map(|i| match i {
+            Item::Placed { clip, at } => Some((clip.clone(), *at)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn place_and_transform_overlays() {
+    let out = run(PIP).unwrap();
+    assert!(out.notes.is_empty(), "{:?}", out.notes);
+    let p = out.project;
+    assert_eq!(
+        overlay_items(&p, "V2"),
+        vec![("pip".to_string(), Time::from_secs(1))]
+    );
+    let pip = &p.clips["pip"];
+    let t = pip.transform.unwrap();
+    assert_eq!(
+        (t.scale, t.x, t.y, t.opacity, t.crop),
+        (0.4, 0.75, 0.25, 0.8, [0.0; 4])
+    );
+    assert!(pip.mute);
+    assert_eq!(
+        p.total_frames(),
+        300,
+        "overlays do not change the V1 length"
+    );
+    assert!(codes(&p).is_empty(), "{:?}", codes(&p));
+
+    let mut host = FakeHost::new();
+    let mut ev = |base: &Project, src: &str| eval_source(base, src, &mut host).unwrap().project;
+    // Re-running moves it (to another track too); transform() keeps unspecified values.
+    let moved = ev(
+        &p,
+        "pip = place(pip | transform(crop=(0.1, 0, 0.1, 0.2)), at=2s, track=\"v3\")",
+    );
+    assert!(overlay_items(&moved, "V2").is_empty());
+    assert_eq!(
+        overlay_items(&moved, "V3"),
+        vec![("pip".to_string(), Time::from_secs(2))]
+    );
+    let t = moved.clips["pip"].transform.unwrap();
+    assert_eq!((t.scale, t.crop), (0.4, [0.1, 0.0, 0.1, 0.2]));
+    assert_eq!(
+        cinecut_core::diff::diff(&p, &moved),
+        vec!["~pip", "~timeline"]
+    );
+    // An unbound place() of a named clip uses that clip; an asset becomes a whole-file clip.
+    let named = ev(
+        &p,
+        "logo = sea | trim(0, 1s)\nplace(logo, 5s, track=\"V3\")\nplace(sea, at=6s)",
+    );
+    assert_eq!(
+        overlay_items(&named, "V3"),
+        vec![("logo".to_string(), Time::from_secs(5))]
+    );
+    let whole = &overlay_items(&named, "V2")[1].0;
+    assert_eq!(named.clips[whole].src_out, Time::from_secs(20));
+    assert!(codes(&named).contains(&"VIDEO_PAST_END".to_string()));
+    // transform() without arguments removes it.
+    let plain = ev(&p, "pip = place(pip | transform(), at=1s)");
+    assert_eq!(plain.clips["pip"].transform, None);
+    // remove() takes it off its overlay track (the clip stays); the empty track disappears.
+    let removed = ev(&p, "remove(pip)");
+    assert!(removed.timeline.tracks.iter().all(|t| t.id != "V2"));
+    assert!(removed.clips.contains_key("pip"));
+    let deleted = ev(&p, "del(\"pip\")");
+    assert_eq!(deleted.timeline.tracks.len(), 1);
+    // Overlapping items on one track are a validation error.
+    let overlap = ev(&p, "b = place(sea | trim(0, 1s), at=3s)");
+    assert!(codes(&overlap).contains(&"VIDEO_OVERLAP".to_string()));
+    // A transform on a V1 clip is a validation error.
+    let on_v1 = ev(
+        &p,
+        "z = city | trim(0, 1s) | transform(scale=0.5)\nappend(z)",
+    );
+    assert!(codes(&on_v1).contains(&"BAD_TRANSFORM".to_string()));
+}
+
+#[test]
+fn overlay_errors() {
+    let base = run(PIP).unwrap().project;
+    let mut host = FakeHost::new();
+    let mut err = |src: &str| eval_source(&base, src, &mut host).unwrap_err();
+    assert!(err("x = place(sea) | transform(scale=0.5)").contains("pipe the source instead"));
+    assert!(err("x = place(sea, at=-1s)").contains("must not be negative"));
+    assert!(err("x = place(sea, track=\"V1\")").contains("V1 is magnetic"));
+    assert!(err("x = place(sea, track=\"A2\")").contains("\"V2\"..\"V9\""));
+    assert!(err("x = place(3s)").contains("takes an asset or clip"));
+    assert!(err("x = sea | transform(pos=0.5)").contains("pos must be (x, y)"));
+    assert!(err("x = sea | transform(crop=(0.1, 0.1))").contains("crop must be"));
+    assert!(err("x = sea | transform(size=2)").contains("has no argument 'size'"));
+    assert!(err("c = sea | trim(0, 1s)\nremove(c)").contains("not on V1 or an overlay track"));
+    assert!(err("place = 3").contains("built-in name"));
+}

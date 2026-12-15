@@ -29,7 +29,7 @@ when an item lands.
   (`FUNCTIONS`/`PIPE_OPS`, `Ev::call`/`Ev::pipe`), the GBNF if syntax changes
   (`grammar/cine_pipe.gbnf`), `docs/LANGUAGE.md`, and either `SPEC` or a topic in
   `cinecut-lang/src/lib.rs`. Keep `SPEC` under ~1.7 KB (test `spec_is_compact`); put detail in topics.
-- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1, 1,115 after P1, 1,198 after P2 1,243 after P3.2 and is 1,252 after P3 (P3.3 consolidated `SPEC` to 1,665 of its 1,700 bytes; consolidate again before adding more lines)
+- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1, 1,115 after P1, 1,198 after P2 1,243 after P3.2, 1,252 after P3 and is 1,293 after P4.1 (`SPEC` is at 1,691 of its 1,700 bytes; consolidate again before adding more lines)
   (measure with `benchmarks/schema_tokens.py`); do not grow it by more than ~150 tokens per
   milestone. Prefer new `watch` modes / `inspect` queries / language functions over new tools.
 - **Verification is mandatory**: renders are probed against the plan (`media/render.rs::verify`).
@@ -208,9 +208,27 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
 
 ### P4 — Multitrack video and transforms
 
-- [ ] **P4.1 Overlay video tracks** `V2+` with positioned items (`place(clip, track="V2", at=)`),
-  picture-in-picture via `| transform(scale=, pos=, opacity=, crop=)`. Render: per-track
-  composition, then `overlay` chain in track order. Validation: positions inside frame or WARN.
+- [x] **P4.1 Overlay video tracks.** Done: tracks `V2`..`V9` (`TrackKind::Video`, `Item::Placed`,
+  created in number order by `overlay_track_mut`, pruned when empty), `overlay_layout()`
+  (frame-quantized like V1, drawing order by track number); `Clip.transform: Option<Transform>`
+  (`scale` relative to the fitted source, centre `x`/`y` fractions, `opacity`, `crop` fractions)
+  with `Transform::rect` (even pixels per render size; shared by render and lint);
+  `place(source, at=, track=)` (moves an already placed clip), `| transform(...)` (keeps
+  unspecified values, `transform()` removes), `remove(c)` also takes clips off overlay tracks;
+  plan `overlays` (head/offset, alpha fades on the full length) plus the clip's sound as an
+  `AudioLayer` at its frames' cumulative sample positions; render: decode from the item start
+  (or the first shown frame when no fade reaches it), `crop`, `scale`, `yuva420p`, `fade
+  alpha=1`, `lut=a=val*opacity`, `trim`, `setpts` offset, `overlay` chain before titles
+  (identical pixels on FFmpeg 6.1 and 9.0). Validation `BAD_TRACK` (not V2..V9, duplicates),
+  `BAD_TRANSFORM` (values, or on a V1 clip), `VIDEO_OVERLAP`, `NO_VIDEO`, WARN
+  `OVERLAY_OUTSIDE_FRAME`, INFO `VIDEO_PAST_END`. Observations `V2: pip[...]`, `inspect
+  q=timeline` lists overlays, `watch` timeline labels `+pip`. Tests: `tests/overlays.rs` (frame
+  codes of a cutaway, its tone in the mix and muted, PiP pixels through the alpha fade and in a
+  range, V3 over V2, crop, lint, persistence), core/lang/media unit tests. Topic `overlays`,
+  decision D19. Schema 1,252 → 1,293 tokens. Original: overlay video tracks `V2+` with
+  positioned items (`place(clip, track="V2", at=)`), picture-in-picture via
+  `| transform(scale=, pos=, opacity=, crop=)`. Render: per-track composition, then `overlay`
+  chain in track order. Validation: positions inside frame or WARN.
 - [ ] **P4.2 Speed** `| speed(2)` / `| speed(0.5)` (setpts/atempo chain, atempo in 0.5–2 steps);
   timeline length = source length / speed; frame-accurate rounding rules documented.
 - [ ] **P4.3 Keyframes** for transform/volume (`volume(keys=[(0s,-20db),(2s,0db)])`), linear only first.

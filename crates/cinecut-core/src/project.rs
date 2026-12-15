@@ -11,6 +11,9 @@
 //! before the previous one ends, so the timeline gets d frames shorter). `A2`, present
 //! only while it has items, holds *positioned* audio items (music, ambience): each plays its
 //! clip's exact source range from timeline time `at`, sample-accurate and not frame-quantized.
+//! Overlay video tracks `V2`..`V9` (present only while they have items) hold positioned
+//! clips drawn over V1 in track order: each starts at the frame nearest to `at`, lasts the
+//! clip's frame count, and is placed by the clip's `Transform` (picture in picture).
 
 use crate::time::{Rate, Time};
 use serde::{Deserialize, Serialize};
@@ -206,6 +209,98 @@ pub struct Clip {
     pub fade_in: Time,
     #[serde(default)]
     pub fade_out: Time,
+    /// Size, position, opacity and crop on an overlay track (omitted when unset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform: Option<Transform>,
+}
+
+/// Where an overlay clip's picture goes. The source (after `crop`) is fitted into the frame
+/// keeping its aspect ratio, multiplied by `scale`, and centred at (`x`, `y`) fractions of
+/// the frame, so previews and exports show the same composition.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Transform {
+    /// Size relative to the source fitted into the frame (1 = fitted).
+    pub scale: f64,
+    /// Centre of the picture as fractions of the frame width and height.
+    pub x: f64,
+    pub y: f64,
+    /// 0 = invisible, 1 = opaque.
+    pub opacity: f64,
+    /// Fractions of the source cut from its left, top, right and bottom edges.
+    pub crop: [f64; 4],
+}
+
+impl Default for Transform {
+    fn default() -> Self {
+        Transform {
+            scale: 1.0,
+            x: 0.5,
+            y: 0.5,
+            opacity: 1.0,
+            crop: [0.0; 4],
+        }
+    }
+}
+
+/// An overlay picture in pixels: the crop rectangle in the source and the scaled picture's
+/// size and top-left position in the frame (may lie partly or wholly outside it). All values
+/// are even, so 4:2:0 chroma stays aligned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OverlayRect {
+    pub crop: (u32, u32, u32, u32),
+    pub w: u32,
+    pub h: u32,
+    pub x: i64,
+    pub y: i64,
+}
+
+impl OverlayRect {
+    /// True when at least part of the picture lies inside the frame.
+    pub fn visible_in(&self, (fw, fh): (u32, u32)) -> bool {
+        self.x < fw as i64
+            && self.y < fh as i64
+            && self.x + self.w as i64 > 0
+            && self.y + self.h as i64 > 0
+    }
+
+    /// True when the picture lies wholly inside the frame.
+    pub fn inside(&self, (fw, fh): (u32, u32)) -> bool {
+        self.x >= 0
+            && self.y >= 0
+            && self.x + self.w as i64 <= fw as i64
+            && self.y + self.h as i64 <= fh as i64
+    }
+}
+
+/// Round to the nearest even number (half away from zero).
+fn even(v: f64) -> i64 {
+    ((v / 2.0).round() * 2.0) as i64
+}
+
+impl Transform {
+    /// Pixel geometry for a source of display size `src` in a frame of size `frame`, or
+    /// `None` for an empty source or crop (validation reports invalid transforms).
+    pub fn rect(&self, (sw, sh): (u32, u32), (fw, fh): (u32, u32)) -> Option<OverlayRect> {
+        let [l, t, r, b] = self.crop;
+        if sw == 0 || sh == 0 || fw == 0 || fh == 0 || self.scale.is_nan() || self.scale <= 0.0 {
+            return None;
+        }
+        let (swf, shf) = (sw as f64, sh as f64);
+        let cx = even(swf * l).clamp(0, sw as i64 - 2);
+        let cy = even(shf * t).clamp(0, sh as i64 - 2);
+        let cw = even(swf * (1.0 - l - r)).clamp(2, sw as i64 - cx);
+        let ch = even(shf * (1.0 - t - b)).clamp(2, sh as i64 - cy);
+        let f = (fw as f64 / cw as f64).min(fh as f64 / ch as f64) * self.scale;
+        let w = even(cw as f64 * f).max(2);
+        let h = even(ch as f64 * f).max(2);
+        Some(OverlayRect {
+            crop: (cx as u32, cy as u32, cw as u32, ch as u32),
+            w: w as u32,
+            h: h as u32,
+            x: even(self.x * fw as f64 - w as f64 / 2.0),
+            y: even(self.y * fh as f64 - h as f64 / 2.0),
+        })
+    }
 }
 
 impl Clip {
@@ -224,6 +319,7 @@ impl Clip {
             mute: false,
             fade_in: Time::ZERO,
             fade_out: Time::ZERO,
+            transform: None,
         }
     }
 
@@ -250,6 +346,14 @@ pub enum TrackKind {
 
 /// Id of the music/ambience track (V1's linked source audio is A1).
 pub const AUDIO_TRACK: &str = "A2";
+/// Overlay video tracks are `V2` ..= `V{MAX_VIDEO_TRACK}`, drawn in that order over V1.
+pub const MAX_VIDEO_TRACK: u32 = 9;
+
+/// The number of an overlay video track id (`"V2"` -> 2), or `None` for V1 and other ids.
+pub fn overlay_track_number(id: &str) -> Option<u32> {
+    let n: u32 = id.strip_prefix('V')?.parse().ok()?;
+    (2..=MAX_VIDEO_TRACK).contains(&n).then_some(n)
+}
 /// Id of the title track.
 pub const TEXT_TRACK: &str = "T1";
 
@@ -286,7 +390,7 @@ pub enum Item {
     Gap {
         duration: Time,
     },
-    /// A clip positioned at timeline time `at` (audio tracks only).
+    /// A clip positioned at timeline time `at` (audio and overlay video tracks).
     Placed {
         clip: String,
         at: Time,
@@ -336,6 +440,25 @@ pub struct Title {
     pub fade_in: Time,
     #[serde(default)]
     pub fade_out: Time,
+}
+
+/// An overlay video item resolved to timeline frames: it shows the clip from `src_in` over
+/// `[start, start + frames)`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedOverlay {
+    pub track: String,
+    pub index: usize,
+    pub clip: String,
+    pub asset: String,
+    pub start: i64,
+    pub frames: i64,
+    pub src_in: Time,
+}
+
+impl PlacedOverlay {
+    pub fn end(&self) -> i64 {
+        self.start + self.frames
+    }
 }
 
 /// A title item resolved to timeline frames.
@@ -499,12 +622,83 @@ impl Project {
         &mut self.timeline.tracks[i]
     }
 
-    /// Remove audio tracks that have no items, so adding and removing music returns the
-    /// project to an identical state (and identical content id).
+    /// Remove tracks other than V1 that have no items, so adding and removing music, titles
+    /// or overlays returns the project to an identical state (and identical content id).
     pub fn prune_empty_tracks(&mut self) {
-        self.timeline
+        let mut i = 0;
+        self.timeline.tracks.retain(|t| {
+            i += 1;
+            i == 1 || !t.items.is_empty()
+        });
+    }
+
+    /// The overlay video track `id` (`V2`..`V9`), created on first use right after the video
+    /// tracks with lower numbers, so video tracks stay in drawing order.
+    pub fn overlay_track_mut(&mut self, id: &str) -> &mut Track {
+        let n = overlay_track_number(id).unwrap_or(2);
+        let tracks = &mut self.timeline.tracks;
+        let i = match tracks.iter().position(|t| t.id == id) {
+            Some(i) => i,
+            None => {
+                let at = 1 + tracks
+                    .iter()
+                    .skip(1)
+                    .take_while(|t| {
+                        t.kind == TrackKind::Video
+                            && overlay_track_number(&t.id).is_some_and(|m| m < n)
+                    })
+                    .count();
+                tracks.insert(
+                    at,
+                    Track {
+                        id: id.to_string(),
+                        kind: TrackKind::Video,
+                        items: Vec::new(),
+                    },
+                );
+                at
+            }
+        };
+        &mut tracks[i]
+    }
+
+    /// Overlay items resolved to frames (start at the frame nearest to `at`, the clip's frame
+    /// count), in drawing order: by track number, then position. Unknown clips are skipped.
+    pub fn overlay_layout(&self) -> Vec<PlacedOverlay> {
+        let fps = self.settings.fps;
+        let mut tracks: Vec<(u32, &Track)> = self
+            .timeline
             .tracks
-            .retain(|t| t.kind == TrackKind::Video || !t.items.is_empty());
+            .iter()
+            .skip(1)
+            .filter(|t| t.kind == TrackKind::Video)
+            .filter_map(|t| overlay_track_number(&t.id).map(|n| (n, t)))
+            .collect();
+        tracks.sort_by_key(|(n, _)| *n);
+        let mut out = Vec::new();
+        for (_, track) in tracks {
+            let mut items = Vec::new();
+            for (index, item) in track.items.iter().enumerate() {
+                let Item::Placed { clip, at } = item else {
+                    continue;
+                };
+                let Some(c) = self.clips.get(clip) else {
+                    continue;
+                };
+                items.push(PlacedOverlay {
+                    track: track.id.clone(),
+                    index,
+                    clip: c.id.clone(),
+                    asset: c.asset.clone(),
+                    start: fps.time_to_frames_round(*at),
+                    frames: c.frames(fps).max(0),
+                    src_in: c.src_in,
+                });
+            }
+            items.sort_by_key(|x| (x.start, x.index));
+            out.extend(items);
+        }
+        out
     }
 
     /// The title track, created on first use.
@@ -701,7 +895,7 @@ impl Project {
     }
 
     /// Remove every use of clip `id` from all tracks, together with the V1 transitions that
-    /// touched a removed use (a dissolve needs both neighbours). Empty audio tracks are
+    /// touched a removed use (a dissolve needs both neighbours). Empty tracks are
     /// dropped. Returns the number of clip uses removed.
     pub fn remove_clip_uses(&mut self, id: &str) -> usize {
         let v1 = &self.main_track().items;
@@ -1044,6 +1238,124 @@ mod tests {
                 Item::Clip { clip: "c3".into() }
             ]
         );
+    }
+
+    #[test]
+    fn overlay_tracks_layout_in_drawing_order() {
+        let mut p = Project::new("ov");
+        p.assets.insert("a".into(), asset("a", 60));
+        p.clips.insert(
+            "base".into(),
+            Clip::new("base", "a", Time::ZERO, Time::from_secs(10)),
+        );
+        p.main_track_mut().items.push(Item::Clip {
+            clip: "base".into(),
+        });
+        let empty = p.clone();
+        let mut pip = Clip::new(
+            "pip",
+            "a",
+            Time::from_secs(5),
+            Time::parse_secs("6.01").unwrap(),
+        );
+        pip.transform = Some(Transform {
+            scale: 0.4,
+            x: 0.75,
+            y: 0.25,
+            ..Transform::default()
+        });
+        p.clips.insert("pip".into(), pip);
+        p.clips.insert(
+            "logo".into(),
+            Clip::new("logo", "a", Time::ZERO, Time::from_secs(2)),
+        );
+        // V3 created first; V2 is inserted before it so tracks stay in drawing order.
+        p.overlay_track_mut("V3").items.push(Item::Placed {
+            clip: "logo".into(),
+            at: Time::ZERO,
+        });
+        p.audio_track_mut();
+        p.overlay_track_mut("V2").items.push(Item::Placed {
+            clip: "pip".into(),
+            // 1.01 s at 30 fps = frame 30.3 -> 30.
+            at: Time::parse_secs("1.01").unwrap(),
+        });
+        let ids: Vec<&str> = p.timeline.tracks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, vec!["V1", "V2", "V3", "A2"]);
+        let l = p.overlay_layout();
+        assert_eq!(
+            l.iter()
+                .map(|x| (x.track.as_str(), x.clip.as_str(), x.start, x.frames))
+                .collect::<Vec<_>>(),
+            vec![("V2", "pip", 30, 30), ("V3", "logo", 0, 60)],
+            "frame-quantized like V1; V2 draws below V3"
+        );
+        assert_eq!(l[0].src_in, Time::from_secs(5));
+        assert_eq!(
+            p.total_frames(),
+            300,
+            "overlays do not change the timeline length"
+        );
+        let text = p.to_json();
+        assert!(text.contains("\"transform\"") && text.contains("\"V3\""));
+        assert_eq!(Project::from_json(&text).unwrap(), p);
+        // Removing every use drops the empty tracks again.
+        p.remove_clip_uses("pip");
+        p.remove_clip_uses("logo");
+        p.clips.remove("pip");
+        p.clips.remove("logo");
+        assert_eq!(p, empty);
+        assert_eq!(overlay_track_number("V9"), Some(9));
+        assert_eq!(overlay_track_number("V1"), None);
+        assert_eq!(overlay_track_number("V10"), None);
+    }
+
+    #[test]
+    fn transform_geometry_is_even_and_frame_relative() {
+        let t = Transform {
+            scale: 0.4,
+            x: 0.75,
+            y: 0.25,
+            ..Transform::default()
+        };
+        // 16:9 source in a 16:9 frame: 40% of the frame, centred at (75%, 25%).
+        let r = t.rect((1920, 1080), (1920, 1080)).unwrap();
+        assert_eq!((r.w, r.h, r.x, r.y), (768, 432, 1056, 54));
+        assert_eq!(r.crop, (0, 0, 1920, 1080));
+        assert!(r.inside((1920, 1080)) && r.visible_in((1920, 1080)));
+        // The same composition at preview size.
+        let r = t.rect((1920, 1080), (640, 360)).unwrap();
+        assert_eq!((r.w, r.h, r.x, r.y), (256, 144, 352, 18));
+        // A 4:3 source is fitted by height; the default transform covers the frame height.
+        let full = Transform::default().rect((640, 480), (1280, 720)).unwrap();
+        assert_eq!((full.w, full.h, full.x, full.y), (960, 720, 160, 0));
+        // Crop the left and right quarters: the remaining 320x480 is fitted by height.
+        let c = Transform {
+            crop: [0.25, 0.0, 0.25, 0.0],
+            ..Transform::default()
+        };
+        let r = c.rect((640, 480), (1280, 720)).unwrap();
+        assert_eq!(r.crop, (160, 0, 320, 480));
+        assert_eq!((r.w, r.h, r.x, r.y), (480, 720, 400, 0));
+        // Odd results round to even numbers.
+        let odd = Transform {
+            scale: 0.5,
+            ..Transform::default()
+        };
+        let r = odd.rect((320, 180), (320, 180)).unwrap();
+        assert_eq!((r.w, r.h, r.x, r.y), (160, 90, 80, 46));
+        // Partly and wholly outside.
+        let off = Transform { x: 1.0, ..odd };
+        let r = off.rect((320, 180), (320, 180)).unwrap();
+        assert!(!r.inside((320, 180)) && r.visible_in((320, 180)));
+        let gone = Transform { x: 2.0, ..odd };
+        assert!(
+            !gone
+                .rect((320, 180), (320, 180))
+                .unwrap()
+                .visible_in((320, 180))
+        );
+        assert!(odd.rect((0, 0), (320, 180)).is_none());
     }
 
     #[test]

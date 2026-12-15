@@ -370,8 +370,15 @@ impl Engine {
                     analysis_note = Some("rendered a preview of the current revision".to_string());
                 }
                 let project: Project = (**self.session_project()).clone();
+                let overlays = project.overlay_layout();
                 for p in picks.iter_mut() {
                     let frame = fps.time_to_frames_floor(p.t);
+                    // Overlay clips drawn over this frame, bottom to top.
+                    let over: Vec<&str> = overlays
+                        .iter()
+                        .filter(|o| frame >= o.start && frame < o.end())
+                        .map(|o| o.clip.as_str())
+                        .collect();
                     let (item, src) = match project.locate(frame) {
                         Some((placed, src)) => match &placed.kind {
                             PlacedKind::Clip { clip, asset, .. } => (
@@ -393,7 +400,10 @@ impl Engine {
                         None => ("end".to_string(), Value::Null),
                     };
                     p.label = format!("T {}", p.t.clock_short());
-                    p.sub = Some(item);
+                    p.sub = Some(over.iter().fold(item, |s, o| format!("{s} +{o}")));
+                    if !over.is_empty() {
+                        merge(&mut p.meta, json!({ "overlays": over }));
+                    }
                     merge(
                         &mut p.meta,
                         json!({ "t": p.t.clock_short(), "t_s": p.t.as_secs_f64(), "frame": frame }),

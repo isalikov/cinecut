@@ -7,7 +7,10 @@
 //! count. Segments are concatenated. Positioned audio layers (music) are decoded from their
 //! item start, faded on their full length, cut to the plan range sample-exactly, delayed to
 //! their offset and mixed over the concatenated audio with `amix` (no normalization), cut to
-//! the plan's exact sample count. Output goes to a temporary file that is renamed into
+//! the plan's exact sample count. Overlay clips (V2+) are decoded from their item start,
+//! cropped, scaled to their transform's even pixel size, given alpha fades and opacity, cut
+//! to the range, shifted to their output frame and overlaid in track order; titles go on
+//! top. Output goes to a temporary file that is renamed into
 //! place only after the result has been verified, so a failed render never leaves a
 //! truncated file at the destination.
 
@@ -161,10 +164,11 @@ fn build(
     if plan.segments.is_empty() {
         return Err(MediaError::Unsupported("nothing to render".into()));
     }
-    let inputs = plan.segments.len() + plan.audio_layers.len() + titles.len();
+    let overlays = if video { plan.overlays.len() } else { 0 };
+    let inputs = plan.segments.len() + plan.audio_layers.len() + titles.len() + overlays;
     if inputs > MAX_RENDER_SEGMENTS {
         return Err(MediaError::Unsupported(format!(
-            "{inputs} segments and audio layers exceed {MAX_RENDER_SEGMENTS} per render; render the timeline in ranges"
+            "{inputs} inputs (segments, audio layers, overlays, titles) exceed {MAX_RENDER_SEGMENTS} per render; render the timeline in ranges"
         )));
     }
     let fps = plan.fps.ratio();
@@ -267,8 +271,8 @@ fn build(
     } else {
         "abed"
     };
-    // With titles, the joined picture is `[vbase]` and the overlays produce `[vout]`.
-    let vlabel = if video && !plan.titles.is_empty() {
+    // With overlays or titles, the joined picture is `[vbase]` and the overlays produce `[vout]`.
+    let vlabel = if video && (overlays > 0 || !plan.titles.is_empty()) {
         "vbase"
     } else {
         "vout"
@@ -371,8 +375,82 @@ fn build(
             plan.total_samples
         ));
     }
+    let mut base = "vbase".to_string();
+    for (j, o) in plan.overlays.iter().enumerate().filter(|_| video) {
+        let Some(r) = o.transform.rect(o.src_size, (w, h)) else {
+            return Err(MediaError::Unsupported(format!(
+                "overlay '{}' has an empty picture",
+                o.clip
+            )));
+        };
+        // Decode from the item start when a fade reaches into the shown part (fades are on
+        // the full length), otherwise from the first frame needed.
+        let mut skip = if o.fade_in_frames > o.head { 0 } else { o.head };
+        if o.fade_out_frames > 0 {
+            skip = skip.min(o.total_frames - o.fade_out_frames).max(0);
+        }
+        let needed = o.head - skip + o.frames;
+        args.extend(
+            ["-protocol_whitelist", "file", "-ss"]
+                .iter()
+                .map(OsString::from),
+        );
+        args.push(
+            o.src_in
+                .saturating_add(plan.fps.frames_to_time(skip))
+                .decimal_secs()
+                .into(),
+        );
+        args.push("-t".into());
+        args.push(
+            plan.fps
+                .frames_to_time(needed)
+                .saturating_add(Time::from_millis(500))
+                .decimal_secs()
+                .into(),
+        );
+        args.push("-i".into());
+        args.push(Backend::input(Path::new(&o.path)));
+        let k = input;
+        input += 1;
+        let (cx, cy, cw, ch) = r.crop;
+        let mut c = format!(
+            "[{k}:v:0]setpts=PTS-STARTPTS,fps={fps},crop={cw}:{ch}:{cx}:{cy},scale={}:{}:flags=bicubic,setsar=1,format=yuva420p,tpad=stop_mode=clone:stop=-1,trim=end_frame={needed}",
+            r.w, r.h
+        );
+        if o.fade_in_frames > 0 && skip == 0 {
+            c.push_str(&format!(",fade=t=in:s=0:n={}:alpha=1", o.fade_in_frames));
+        }
+        let fade_out_at = o.total_frames - o.fade_out_frames - skip;
+        if o.fade_out_frames > 0 && fade_out_at < needed {
+            c.push_str(&format!(
+                ",fade=t=out:s={fade_out_at}:n={}:alpha=1",
+                o.fade_out_frames
+            ));
+        }
+        if o.transform.opacity < 1.0 {
+            c.push_str(&format!(",lut=a=val*{:.4}", o.transform.opacity.max(0.0)));
+        }
+        if o.head > skip {
+            c.push_str(&format!(",trim=start_frame={}", o.head - skip));
+        }
+        c.push_str(&format!(
+            ",setpts=PTS-STARTPTS+{}/TB[o{j}]",
+            plan.fps.frames_to_time(o.offset).decimal_secs()
+        ));
+        graph.push(c);
+        let next = if j + 1 == plan.overlays.len() && plan.titles.is_empty() {
+            "vout".to_string()
+        } else {
+            format!("vo{j}")
+        };
+        graph.push(format!(
+            "[{base}][o{j}]overlay=x={}:y={}:eof_action=pass:format=auto[{next}]",
+            r.x, r.y
+        ));
+        base = next;
+    }
     if video && !plan.titles.is_empty() {
-        let mut base = "vbase".to_string();
         for (j, (t, img)) in plan.titles.iter().zip(titles).enumerate() {
             // The image loops for the title's full length; fades are on that length, then the
             // head (a range starting inside the title) is cut and the rest shifted to its
@@ -840,6 +918,7 @@ mod tests {
                 },
             ],
             audio_layers: Vec::new(),
+            overlays: Vec::new(),
             titles: Vec::new(),
             master: None,
             content_id: "x".into(),
@@ -1107,6 +1186,102 @@ mod tests {
             compile(&p, Profile::Final, "libx264", Path::new("/o.mp4"), &[]).is_err(),
             "one image per title"
         );
+    }
+
+    #[test]
+    fn overlays_are_cropped_scaled_faded_and_drawn_before_titles() {
+        use cinecut_core::plan::{PlannedOverlay, PlannedTitle};
+        use cinecut_core::project::{TitlePos, Transform};
+        let mut p = plan();
+        let o = |head, frames, offset, fade_in, fade_out| PlannedOverlay {
+            track: "V2".into(),
+            clip: "pip".into(),
+            path: "/m/b.mp4".into(),
+            src_in: Time::from_secs(2),
+            src_size: (1920, 1080),
+            transform: Transform {
+                scale: 0.5,
+                x: 0.75,
+                y: 0.25,
+                opacity: 0.5,
+                crop: [0.0, 0.0, 0.0, 0.5],
+            },
+            total_frames: 30,
+            head,
+            frames,
+            offset,
+            fade_in_frames: fade_in,
+            fade_out_frames: fade_out,
+        };
+        // Shown from its start, with a fade-in; and from frame 20 of 30 (fade-out at 24).
+        p.overlays = vec![o(0, 30, 15, 6, 0), o(20, 10, 0, 6, 6)];
+        let args = compile(&p, Profile::Final, "libx264", Path::new("/o.mp4"), &[]).unwrap();
+        let joined: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let inputs: Vec<(&str, &str)> = joined
+            .windows(4)
+            .filter(|w| w[0] == "-ss" && w[2] == "-t")
+            .map(|w| (w[1].as_str(), w[3].as_str()))
+            .collect();
+        assert_eq!(
+            &inputs[1..],
+            &[
+                ("2.000000000", "1.500000000"),
+                ("2.666666667", "0.833333333")
+            ],
+            "first from its start; second from frame 20 (no fade reaches the shown part)"
+        );
+        let g = graph_of(&args);
+        assert!(g.contains("concat=n=2:v=1:a=1[vbase][aout]"), "{g}");
+        // 1920x540 after the crop, fitted into 1280x720 (1280x360) and halved: 640x180.
+        assert!(g.contains("[1:v:0]setpts=PTS-STARTPTS,fps=30/1,crop=1920:540:0:0,scale=640:180:flags=bicubic,setsar=1,format=yuva420p,tpad=stop_mode=clone:stop=-1,trim=end_frame=30,fade=t=in:s=0:n=6:alpha=1,lut=a=val*0.5000,setpts=PTS-STARTPTS+0.500000000/TB[o0]"), "{g}");
+        // Seeked to frame 20: the fade-out (frames 24..30) starts at decoded frame 4.
+        assert!(g.contains("trim=end_frame=10,fade=t=out:s=4:n=6:alpha=1,lut=a=val*0.5000,setpts=PTS-STARTPTS+0.000000000/TB[o1]"), "{g}");
+        assert!(
+            g.contains("[vbase][o0]overlay=x=640:y=90:eof_action=pass:format=auto[vo0]"),
+            "{g}"
+        );
+        assert!(
+            g.ends_with("[vo0][o1]overlay=x=640:y=90:eof_action=pass:format=auto[vout]"),
+            "{g}"
+        );
+
+        // A range inside the fade-in decodes from the item start and cuts the head after it.
+        p.overlays = vec![o(3, 27, 0, 6, 0)];
+        p.titles = vec![PlannedTitle {
+            id: "t".into(),
+            text: "Hi".into(),
+            pos: TitlePos::Bottom,
+            size: 0.07,
+            color: [255; 4],
+            bg: None,
+            total_frames: 30,
+            head: 0,
+            frames: 30,
+            offset: 0,
+            fade_in_frames: 0,
+            fade_out_frames: 0,
+        }];
+        let img = TitleImage {
+            path: PathBuf::from("/tmp/t.png"),
+            x: 1,
+            y: 2,
+        };
+        let g =
+            graph_of(&compile(&p, Profile::Final, "libx264", Path::new("/o.mp4"), &[img]).unwrap());
+        assert!(g.contains("trim=end_frame=30,fade=t=in:s=0:n=6:alpha=1,lut=a=val*0.5000,trim=start_frame=3,setpts"), "{g}");
+        assert!(
+            g.contains("[vbase][o0]overlay=x=640:y=90:eof_action=pass:format=auto[vo0]"),
+            "{g}"
+        );
+        assert!(
+            g.contains("[vo0][t0]overlay=x=1:y=2"),
+            "titles draw over overlays: {g}"
+        );
+        // The sound-only graph has no overlay inputs.
+        assert!(!graph_of(&compile_mix(&p).unwrap()).contains("[o0]"));
     }
 
     #[test]
