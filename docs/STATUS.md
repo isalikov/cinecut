@@ -61,6 +61,7 @@ acceptance criteria is **[docs/PLAN.md](PLAN.md)** — start there.
 - P10.3: transitions — `dip` (black/white, symmetric linear fades), `wipe` and `slide` in four directions next to `dissolve`, same overlap, rules and ranges; OTIO keeps the kind, EDL/FCPXML write named dissolves. Decision D34.
 
 - P10.4: easing — keys take `"ease"`, `"ease_in"`, `"ease_out"`, `"hold"` (per key or `ease=` on the call) for volume, scale, position and opacity; splits keep eased curves exact; measured on rendered levels and overlay positions. Decision D35.
+- Fix: picture runs of a render are built without any sound branch; with the sound sent to a null output FFmpeg 9 occasionally hung under load (the intermittent `speed` test timeout). Measured: 3 of 36 hung before, 0 of 36 after; the speed test 24 of 24 in eight parallel copies.
 
 ## Next
 - P10.5 (segment render cache); P8.1 (agent benchmark against raw FFmpeg) needs properly licensed real footage with reference annotations from the user; everything before it in docs/PLAN.md is done.

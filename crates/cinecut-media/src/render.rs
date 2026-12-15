@@ -378,13 +378,15 @@ fn volume_keys(keys: &[Key], offset: f64) -> String {
     )
 }
 
-/// Inputs and filter graph of a plan. With `video == false` only the sound is built (for
-/// measuring the mix); `master` applies the plan's master stage when it has one; `titles`
-/// holds one image per plan title (video only). The graph ends in `[vout]` (with video) and
-/// `[aout]`.
+/// Inputs and filter graph of a plan: the picture when `video`, the sound when `sound` (a
+/// picture run builds no sound at all: with its sound sent to a null output, FFmpeg 9 hung
+/// in about one run in twelve under load); `master` applies the plan's master stage when it
+/// has one; `titles` holds one image per plan title (video only). The graph ends in `[vout]`
+/// (with video) and `[aout]` (with sound).
 fn build(
     plan: &RenderPlan,
     video: bool,
+    sound: bool,
     master: bool,
     (w, h): (u32, u32),
     titles: &[TitleImage],
@@ -524,10 +526,12 @@ fn build(
             graph.push(format!("{v}[v{i}]"));
             concat_in.push_str(&format!("[v{i}]"));
         }
-        graph.push(format!("{a}[a{i}]"));
-        concat_in.push_str(&format!("[a{i}]"));
+        if sound {
+            graph.push(format!("{a}[a{i}]"));
+            concat_in.push_str(&format!("[a{i}]"));
+        }
     }
-    let master = plan.master.filter(|_| master);
+    let master = plan.master.filter(|_| master && sound);
     // Label of the mix before the master stage.
     let premaster = if master.is_some() { "apre" } else { "aout" };
     let concat_audio = if plan.audio_layers.is_empty() {
@@ -551,12 +555,18 @@ fn build(
     let roll = plan.pre_roll > 0 || plan.post_roll > 0;
     if !dissolves && !roll {
         graph.push(format!(
-            "{concat_in}concat=n={}:v={}:a=1{vout}[{concat_audio}]",
+            "{concat_in}concat=n={}:v={}:a={}{vout}{}",
             plan.segments.len(),
-            u8::from(video)
+            u8::from(video),
+            u8::from(sound),
+            if sound {
+                format!("[{concat_audio}]")
+            } else {
+                String::new()
+            }
         ));
     } else {
-        let (v, a) = join_dissolves(plan, &mut graph, video);
+        let (v, a) = join_dissolves(plan, &mut graph, video, sound);
         if roll {
             let end = plan.pre_roll + plan.total_frames;
             let aend = plan.pre_roll_samples + plan.total_samples;
@@ -566,18 +576,22 @@ fn build(
                     plan.pre_roll
                 ));
             }
-            graph.push(format!(
-                "[{a}]apad=whole_len={aend},atrim=start_sample={}:end_sample={aend},asetpts=PTS-STARTPTS[{concat_audio}]",
-                plan.pre_roll_samples
-            ));
+            if sound {
+                graph.push(format!(
+                    "[{a}]apad=whole_len={aend},atrim=start_sample={}:end_sample={aend},asetpts=PTS-STARTPTS[{concat_audio}]",
+                    plan.pre_roll_samples
+                ));
+            }
         } else {
             if video {
                 graph.push(format!("[{v}]null[{vlabel}]"));
             }
-            graph.push(format!("[{a}]anull[{concat_audio}]"));
+            if sound {
+                graph.push(format!("[{a}]anull[{concat_audio}]"));
+            }
         }
     }
-    if !plan.audio_layers.is_empty() {
+    if sound && !plan.audio_layers.is_empty() {
         let mut mix_in = String::from("[abed]");
         for (j, layer) in plan.audio_layers.iter().enumerate() {
             // Decode from the item start so fades keep their shape when the range starts
@@ -875,7 +889,7 @@ pub fn compile(
 ) -> Result<Vec<OsString>, MediaError> {
     let fps = plan.fps.ratio();
     let sr = plan.sample_rate;
-    let mut args = graph_args(plan, profile, titles, &LookFiles::new())?;
+    let mut args = graph_args(plan, true, profile, titles, &LookFiles::new())?;
     args.extend(
         ["-map", "[vtag]", "-map", "[aout]"]
             .iter()
@@ -893,14 +907,23 @@ pub fn compile(
 }
 
 /// The common head of a render command: inputs and the filter graph, picture labelled
-/// `[vtag]` (SDR BT.709), sound `[aout]`.
+/// `[vtag]` (SDR BT.709), sound `[aout]` when `sound`.
 fn graph_args(
     plan: &RenderPlan,
+    sound: bool,
     profile: Profile,
     titles: &[TitleImage],
     looks: &LookFiles,
 ) -> Result<Vec<OsString>, MediaError> {
-    let (inputs, mut graph) = build(plan, true, true, output_size(plan, profile), titles, looks)?;
+    let (inputs, mut graph) = build(
+        plan,
+        true,
+        sound,
+        true,
+        output_size(plan, profile),
+        titles,
+        looks,
+    )?;
     // The frames carry their colour properties into the encoder: SDR BT.709, limited range.
     graph.push(format!("[vout]{SDR709}[vtag]"));
     let mut args: Vec<OsString> = ["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
@@ -954,7 +977,7 @@ fn aac_args(profile: Profile, sr: u32) -> Vec<OsString> {
 }
 
 /// The picture of one part of a render in parts, encoded as the final file's, to `video`
-/// (the graph's sound is discarded: `compile_part_sound` writes it).
+/// (a picture-only graph: `compile_part_sound` writes the sound).
 pub fn compile_part_picture(
     plan: &RenderPlan,
     profile: Profile,
@@ -964,16 +987,11 @@ pub fn compile_part_picture(
     looks: &LookFiles,
 ) -> Result<Vec<OsString>, MediaError> {
     let fps = plan.fps.ratio();
-    let mut args = graph_args(plan, profile, titles, looks)?;
+    let mut args = graph_args(plan, false, profile, titles, looks)?;
     args.extend(["-map", "[vtag]"].iter().map(OsString::from));
     args.extend(video_args(encoder, profile, &fps));
     args.extend(["-an", "-f", "mp4"].iter().map(OsString::from));
     args.push(video.as_os_str().to_os_string());
-    args.extend(
-        ["-map", "[aout]", "-f", "null", "-"]
-            .iter()
-            .map(OsString::from),
-    );
     Ok(args)
 }
 
@@ -984,6 +1002,7 @@ pub fn compile_part_sound(plan: &RenderPlan, audio: &Path) -> Result<Vec<OsStrin
     let (inputs, graph) = build(
         plan,
         false,
+        true,
         true,
         (plan.width, plan.height),
         &[],
@@ -1013,6 +1032,7 @@ pub fn compile_mix(plan: &RenderPlan) -> Result<Vec<OsString>, MediaError> {
     let (inputs, graph) = build(
         plan,
         false,
+        true,
         false,
         (plan.width, plan.height),
         &[],
@@ -1089,7 +1109,12 @@ pub fn measure_mix(
 /// Join the segment streams `[v{i}][a{i}]` (`[a{i}]` only without video): runs separated by
 /// hard cuts are concatenated, runs are joined by `xfade` (picture) and `acrossfade` (sound)
 /// over each dissolve. Returns the labels of the joined picture and sound.
-fn join_dissolves(plan: &RenderPlan, graph: &mut Vec<String>, video: bool) -> (String, String) {
+fn join_dissolves(
+    plan: &RenderPlan,
+    graph: &mut Vec<String>,
+    video: bool,
+    sound: bool,
+) -> (String, String) {
     let fps = plan.fps;
     // xfade needs equal time bases; concat outputs microseconds, segments 1/fps.
     let tb = format!("{}/{}", fps.den, fps.num);
@@ -1107,19 +1132,22 @@ fn join_dissolves(plan: &RenderPlan, graph: &mut Vec<String>, video: bool) -> (S
             (format!("v{lo}"), format!("a{lo}"))
         } else {
             let ins: String = (lo..hi)
-                .map(|i| {
-                    if video {
-                        format!("[v{i}][a{i}]")
-                    } else {
-                        format!("[a{i}]")
-                    }
+                .map(|i| match (video, sound) {
+                    (true, true) => format!("[v{i}][a{i}]"),
+                    (true, false) => format!("[v{i}]"),
+                    _ => format!("[a{i}]"),
                 })
                 .collect();
-            if video {
-                graph.push(format!("{ins}concat=n={}:v=1:a=1[rc{r}][ra{r}]", hi - lo));
-                graph.push(format!("[rc{r}]settb=expr={tb}[rv{r}]"));
-            } else {
-                graph.push(format!("{ins}concat=n={}:v=0:a=1[ra{r}]", hi - lo));
+            match (video, sound) {
+                (true, true) => {
+                    graph.push(format!("{ins}concat=n={}:v=1:a=1[rc{r}][ra{r}]", hi - lo));
+                    graph.push(format!("[rc{r}]settb=expr={tb}[rv{r}]"));
+                }
+                (true, false) => {
+                    graph.push(format!("{ins}concat=n={}:v=1:a=0[rc{r}]", hi - lo));
+                    graph.push(format!("[rc{r}]settb=expr={tb}[rv{r}]"));
+                }
+                _ => graph.push(format!("{ins}concat=n={}:v=0:a=1[ra{r}]", hi - lo)),
             }
             (format!("rv{r}"), format!("ra{r}"))
         };
@@ -1151,10 +1179,12 @@ fn join_dissolves(plan: &RenderPlan, graph: &mut Vec<String>, video: bool) -> (S
                         fps.frames_to_time(af - d).decimal_secs()
                     ));
                 }
-                graph.push(format!(
-                    "[{aa}][{a}]acrossfade=ns={}:c1=tri:c2=tri[xa{r}]",
-                    seg.dissolve_in_samples
-                ));
+                if sound {
+                    graph.push(format!(
+                        "[{aa}][{a}]acrossfade=ns={}:c1=tri:c2=tri[xa{r}]",
+                        seg.dissolve_in_samples
+                    ));
+                }
                 (format!("xv{r}"), format!("xa{r}"), af + frames - d)
             }
         });
