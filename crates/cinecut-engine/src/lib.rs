@@ -143,6 +143,8 @@ pub struct Engine {
 }
 
 const PROJECT_EXTS: &[&str] = &["cinecut", "json"];
+/// Sample-peak ceiling of loudness-normalized renders.
+pub const PEAK_LIMIT_DB: f64 = -1.0;
 
 impl Engine {
     pub fn new(cfg: Config) -> Result<Engine, String> {
@@ -553,8 +555,13 @@ impl Engine {
     fn summary_line(&self) -> String {
         let p = self.project();
         let music = p.audio_layout().len();
+        let loud = p
+            .settings
+            .loudness
+            .map(|l| format!(", loudness target {l} LUFS"))
+            .unwrap_or_default();
         format!(
-            "'{}' {}x{} @{}fps: {} assets, {} clips, {} timeline items ({}){}, {} annotations",
+            "'{}' {}x{} @{}fps{loud}: {} assets, {} clips, {} timeline items ({}){}, {} annotations",
             p.name,
             p.settings.width,
             p.settings.height,
@@ -675,15 +682,70 @@ impl Engine {
                 .collect();
             return Err(format!("timeline has errors:\n{}", lines.join("\n")));
         }
-        let plan = plan::plan(&snapshot, range).map_err(|d| {
+        let mut plan = plan::plan(&snapshot, range).map_err(|d| {
             d.iter()
                 .map(|x| x.to_string())
                 .collect::<Vec<_>>()
                 .join("\n")
         })?;
         let backend = self.need_backend()?;
-        let report =
+        // Loudness target: one gain from the measured mix of the whole timeline (so range
+        // renders get the same gain), then a -1 dBFS sample-peak limiter.
+        let target = snapshot.settings.loudness;
+        if let Some(t) = target {
+            if let Some(l) = self.mix_loudness(&snapshot, cancel)?.lufs {
+                plan.master = Some(plan::Master {
+                    gain_db: t - l as f64,
+                    limit_db: PEAK_LIMIT_DB,
+                });
+            }
+        }
+        let mut report =
             render::render(backend, &plan, profile, out, cancel).map_err(|e| e.to_string())?;
+        if let Some(t) = target {
+            let measure = |plan: &plan::RenderPlan| {
+                cinecut_media::decode::analyze_audio(
+                    backend,
+                    out,
+                    plan.sample_rate,
+                    2,
+                    plan.duration(),
+                    cancel,
+                )
+                .map_err(|e| format!("rendered, but measuring its loudness failed: {e}"))
+            };
+            let mut measured = measure(&plan)?;
+            // The mix is measured before encoding; a codec that drops energy (AAC cuts the
+            // highest frequencies, which K-weighting favours) can leave the export short.
+            // One corrective pass for a full final render, unless the limiter is the cause.
+            if let (Profile::Final, None, Some(l), Some(m)) =
+                (profile, range, measured.lufs, plan.master)
+            {
+                let off = t - l as f64;
+                if off.abs() > 0.5 && (measured.peak_db as f64) < PEAK_LIMIT_DB - 0.5 {
+                    plan.master = Some(plan::Master {
+                        gain_db: m.gain_db + off,
+                        ..m
+                    });
+                    report = render::render(backend, &plan, profile, out, cancel)
+                        .map_err(|e| e.to_string())?;
+                    measured = measure(&plan)?;
+                }
+            }
+            report.loudness = measured.lufs;
+            report.peak_db = Some(measured.peak_db);
+            report.gain_db = plan.master.map(|m| m.gain_db);
+            if range.is_none() {
+                self.cache.put_loudness(
+                    "render",
+                    &snapshot.content_id(),
+                    &cache::Loudness {
+                        lufs: measured.lufs,
+                        peak_db: measured.peak_db,
+                    },
+                )?;
+            }
+        }
         let art = Artifact {
             path: out.to_path_buf(),
             content_id: snapshot.content_id(),
@@ -697,6 +759,31 @@ impl Engine {
             }
         }
         Ok(report)
+    }
+
+    /// Loudness of the whole timeline's sound mix before the master stage, measured once per
+    /// mix (the cache key ignores the loudness target, so changing it re-uses the measure).
+    fn mix_loudness(&self, p: &Project, cancel: &CancelToken) -> Result<cache::Loudness, String> {
+        let mut keyed = p.clone();
+        keyed.settings.loudness = None;
+        let key = keyed.content_id();
+        if let Some(l) = self.cache.loudness("mix", &key) {
+            return Ok(l);
+        }
+        let plan = plan::plan(p, None).map_err(|d| {
+            d.iter()
+                .map(|x| x.to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })?;
+        let a = render::measure_mix(self.need_backend()?, &plan, cancel)
+            .map_err(|e| format!("measuring the mix failed: {e}"))?;
+        let l = cache::Loudness {
+            lufs: a.lufs,
+            peak_db: a.peak_db,
+        };
+        self.cache.put_loudness("mix", &key, &l)?;
+        Ok(l)
     }
 
     /// Ensure a preview of the current state (or of a frame range) exists; returns its path.
@@ -1302,8 +1389,17 @@ pub fn asset_line(a: &cinecut_core::Asset) -> String {
 }
 
 pub fn report_line(r: &RenderReport) -> String {
+    let loud = match (r.loudness, r.peak_db) {
+        (Some(l), Some(p)) => format!(
+            "\nloudness {l:.1} LUFS, peak {p:.1} dBFS ({})",
+            r.gain_db
+                .map(|g| format!("gain {g:+.1} dB, limit {PEAK_LIMIT_DB} dBFS"))
+                .unwrap_or_else(|| "silent mix, no gain".into())
+        ),
+        _ => String::new(),
+    };
     format!(
-        "rendered {} {}x{} {} frames {} audio {}Hz {:.1} MB in {} ms ({}) verified",
+        "rendered {} {}x{} {} frames {} audio {}Hz {:.1} MB in {} ms ({}) verified{loud}",
         r.path,
         r.width,
         r.height,

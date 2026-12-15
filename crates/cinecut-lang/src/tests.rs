@@ -553,3 +553,33 @@ append(dissolve(10f), c)
         "{codes:?}"
     );
 }
+
+#[test]
+fn loudness_target() {
+    let p = run("project(loudness=-14)").unwrap().project;
+    assert_eq!(p.settings.loudness, Some(-14.0));
+    assert!(
+        validate::validate(&p)
+            .iter()
+            .all(|d| d.code != "BAD_LOUDNESS")
+    );
+    let off = eval_source(&p, "project(loudness=false)", &mut FakeHost::new())
+        .unwrap()
+        .project;
+    assert_eq!(off.settings.loudness, None);
+    assert!(
+        !off.to_json().contains("loudness"),
+        "unset targets are not written"
+    );
+    let loud = run("project(loudness=0)").unwrap().project;
+    assert!(
+        validate::validate(&loud)
+            .iter()
+            .any(|d| d.code == "BAD_LOUDNESS")
+    );
+    assert!(
+        run("project(loudness=\"-14\")")
+            .unwrap_err()
+            .contains("loudness (LUFS")
+    );
+}

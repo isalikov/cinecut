@@ -589,7 +589,7 @@ impl Ev<'_> {
         let span = call.span;
         match call.name.as_str() {
             "project" => {
-                a.check(1, &["name", "fps", "size", "sample_rate"])?;
+                a.check(1, &["name", "fps", "size", "sample_rate", "loudness"])?;
                 if let Some((v, sp)) = a.get(0, "name") {
                     self.p.name = self.to_str(&v, sp, "name")?.to_string();
                 }
@@ -647,6 +647,13 @@ impl Ev<'_> {
                         ));
                     }
                     self.p.settings.sample_rate = n as u32;
+                }
+                if let Some((v, sp)) = a.kw("loudness") {
+                    // A target in LUFS (validated: BAD_LOUDNESS), or false to turn it off.
+                    self.p.settings.loudness = match &v {
+                        Val::Bool(false) => None,
+                        _ => Some(self.to_num(&v, sp, "loudness (LUFS, e.g. -14, or false)")?),
+                    };
                 }
                 Ok(Val::Unit)
             }

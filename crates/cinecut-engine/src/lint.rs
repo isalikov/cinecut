@@ -135,6 +135,24 @@ pub fn lint(p: &Project, cache: &Cache) -> Vec<Diagnostic> {
             }
         }
     }
+    if let Some(t) = p.settings.loudness {
+        if let Some(l) = cache
+            .loudness("render", &p.content_id())
+            .and_then(|r| r.lufs)
+        {
+            let off = l as f64 - t;
+            if off.abs() > 1.0 {
+                out.push(Diagnostic::new(
+                    Severity::Warn,
+                    "LOUDNESS_OFF_TARGET",
+                    "timeline",
+                    format!(
+                        "the last full render measured {l:.1} LUFS, {off:+.1} LU from the {t} LUFS target; the -1 dBFS peak limit caps loud mixes (lower the target or the loudest parts)"
+                    ),
+                ));
+            }
+        }
+    }
     validate::apply_policy(p, &mut out);
     out
 }

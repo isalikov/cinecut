@@ -38,6 +38,9 @@ pub struct RenderPlan {
     pub segments: Vec<Segment>,
     /// Audio mixed over the segments' audio, in track order then position.
     pub audio_layers: Vec<AudioLayer>,
+    /// Gain and peak limit applied to the final mix. `plan()` leaves it unset; the engine sets
+    /// it from a measurement of the mix when the project has a loudness target.
+    pub master: Option<Master>,
     /// Content id of the project state this plan was built from.
     pub content_id: String,
 }
@@ -71,6 +74,13 @@ pub enum SegmentSource {
     },
     /// Black video and silence.
     Gap,
+}
+
+/// Master stage of the mix: one gain, then a sample-peak limiter.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Master {
+    pub gain_db: f64,
+    pub limit_db: f64,
 }
 
 /// One positioned audio item, clipped to the plan range. The item's fades are defined on its
@@ -256,6 +266,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
         pre_roll_samples: pos(from),
         segments,
         audio_layers,
+        master: None,
         content_id: project.content_id(),
     })
 }

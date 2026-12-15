@@ -14,13 +14,14 @@ acceptance criteria is **[docs/PLAN.md](PLAN.md)** — start there.
 - P0.1: the process runner kills the whole process group and never blocks on pipes held by grandchildren (Linux CI failure: dash forks the last command of `sh -c`).
 - P0.2: minimum supported FFmpeg is 6.0 (README); `cinecut doctor` / `inspect q=doctor` warn below it and note development builds that cannot be checked.
 - P1.1: music/ambience bed on track A2 — `music(source, at=, volume=-18db, fade_in=, fade_out=)`, `remove_music()`; positioned, sample-accurate, mixed under V1 with `amix` (no normalization); fades keep their shape in range renders. Integration tests measure the tones of the rendered mix (Goertzel). MCP schema 1,089 o200k tokens (`benchmarks/schema_tokens.py`). On FFmpeg 6.1 `amix duration=first` truncated the mix, so the graph uses `duration=longest` + `atrim`.
-- P1.2: `dissolve(d)` between V1 clips — the clips overlap by d (timeline d shorter), picture `xfade`, sound `acrossfade`, both exact; range renders never cut a dissolve (whole dissolve rendered, then trimmed). Rules `BAD_TRANSITION`, `TRANSITION_TOO_LONG` (no handles needed in the overlap model, D12). MCP schema 1,110 o200k tokens. 104 tests green locally (FFmpeg 9.0.2) and in `scripts/ci_linux.sh` (Ubuntu 24.04, FFmpeg 6.1).
+- P1.2: `dissolve(d)` between V1 clips — the clips overlap by d (timeline d shorter), picture `xfade`, sound `acrossfade`, both exact; range renders never cut a dissolve (whole dissolve rendered, then trimmed). Rules `BAD_TRANSITION`, `TRANSITION_TOO_LONG` (no handles needed in the overlap model, D12). MCP schema 1,110 o200k tokens.
+- P1.3: `project(loudness=-14)` — one gain from the measured mix of the whole timeline (cached), `alimiter` at −1 dBFS, applied to every render; exports are measured and reported (FFmpeg `ebur128` agrees within ±0.5 LU); one corrective pass when the encode misses without limiting; `LOUDNESS_OFF_TARGET` when the limiter caps the mix. MCP schema 1,115 o200k tokens. 110 tests green locally (FFmpeg 9.0.2) and in `scripts/ci_linux.sh` (Ubuntu 24.04, FFmpeg 6.1).
 
 ## Next
-- Continue with docs/PLAN.md from P1.3 (loudness target), then P2 (speech).
+- P1 is complete. Continue with docs/PLAN.md from P2.1 (optional transcription backend), then P2.2.
 
 ## Known limitations
-- Single video track with linked audio plus one music track (A2: no overlapping beds, no ducking, the summed mix is not limited yet); dissolves only (no other transitions); no speed, overlays, text.
+- Single video track with linked audio plus one music track (A2: no overlapping beds, no ducking; the summed mix is limited only when a loudness target is set); dissolves only (no other transitions); no speed, overlays, text.
 - No color management (pixel values pass through; HDR sources are not tone-mapped).
 - Anamorphic (non-square pixel) sources are scaled by storage size, not display aspect.
 - Undo history and checkpoints are per session (the project file and revision number persist).

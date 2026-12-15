@@ -74,6 +74,8 @@ impl fmt::Display for Diagnostic {
 /// Hard limits that keep evaluation and rendering bounded.
 pub const MAX_TIMELINE_ITEMS: usize = 2_000;
 pub const MAX_ASSETS: usize = 500;
+/// Accepted loudness targets in LUFS (EBU R128 broadcast is -23, streaming platforms -14..-16).
+pub const LOUDNESS_RANGE: (f64, f64) = (-50.0, -5.0);
 
 /// Structural errors plus analysis-free warnings and infos, with the lint policy applied.
 pub fn validate(p: &Project) -> Vec<Diagnostic> {
@@ -113,6 +115,19 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
             "settings",
             format!("sample rate {} must be within 8000..192000", s.sample_rate),
         ));
+    }
+    if let Some(l) = s.loudness {
+        if !l.is_finite() || !(LOUDNESS_RANGE.0..=LOUDNESS_RANGE.1).contains(&l) {
+            out.push(Diagnostic::new(
+                Severity::Error,
+                "BAD_LOUDNESS",
+                "settings",
+                format!(
+                    "loudness target {l} LUFS must be within {}..{}",
+                    LOUDNESS_RANGE.0, LOUDNESS_RANGE.1
+                ),
+            ));
+        }
     }
     if p.assets.len() > MAX_ASSETS {
         out.push(Diagnostic::new(

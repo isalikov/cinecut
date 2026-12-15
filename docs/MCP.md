@@ -15,7 +15,7 @@ Protocol: `initialize` with versions 2024-11-05, 2025-03-26, 2025-06-18, 2025-11
 
 Requests run one at a time. `notifications/cancelled` with the request id stops a running render or analysis (the FFmpeg process is killed, temporary files are removed, and the destination file is left untouched).
 
-## Tools (1,110 o200k tokens in total)
+## Tools (1,115 o200k tokens in total)
 
 ### eval `{code, strict?=true, preview?=false}`
 Runs Cine-Pipe atomically. Reply:
@@ -43,7 +43,7 @@ Returns standard image content blocks (`{"type":"image","data":<base64>,"mimeTyp
 `checkpoint` / `rollback` (name) · `undo` · `redo` · `save` / `open` (path) · `new` · `status`. Rollback restores project state only; files already exported are not touched.
 
 ### export `{kind?=final, out?, from?, to?}`
-`final` (requires `out`, project resolution, quality encode), `preview` (640 px, fast; default path in the cache), `project` (writes the `.cinecut` file). Every render is verified; the reply includes frames, duration, audio rate, size and time.
+`final` (requires `out`, project resolution, quality encode), `preview` (640 px, fast; default path in the cache), `project` (writes the `.cinecut` file). Every render is verified; the reply includes frames, duration, audio rate, size and time. With `project(loudness=...)` it also reports the measured loudness, sample peak and applied gain (`loudness -14.0 LUFS, peak -7.6 dBFS (gain +7.5 dB, limit -1 dBFS)`; `structuredContent` has `loudness`, `peak_db`, `gain_db`).
 
 ## Example session
 

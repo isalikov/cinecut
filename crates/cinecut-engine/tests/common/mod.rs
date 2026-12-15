@@ -201,3 +201,25 @@ pub fn decode_audio(path: &Path, from: f64, dur: f64) -> Vec<f32> {
         .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
         .collect()
 }
+
+/// Integrated loudness (LUFS) and sample peak (dBFS) of a file, measured by FFmpeg's own
+/// `ebur128` filter (independent of Cinecut's analyzer).
+pub fn ebur128(path: &Path) -> (f64, f64) {
+    let out = Command::new("ffmpeg")
+        .args(["-nostdin", "-nostats", "-hide_banner", "-i"])
+        .arg(path)
+        .args(["-filter_complex", "ebur128=peak=sample", "-f", "null", "-"])
+        .output()
+        .expect("run ebur128");
+    let text = String::from_utf8_lossy(&out.stderr);
+    let summary = text.rsplit("Summary:").next().unwrap_or("");
+    let value = |key: &str| -> f64 {
+        summary
+            .lines()
+            .find_map(|l| l.trim().strip_prefix(key))
+            .and_then(|v| v.split_whitespace().next())
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_else(|| panic!("no '{key}' in ebur128 output:\n{text}"))
+    };
+    (value("I:"), value("Peak:"))
+}

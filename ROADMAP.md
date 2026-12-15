@@ -39,7 +39,8 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 ## Milestone 4 — Professional workflow ⬜
 - ⬜ Proxy media, segment render cache
 - ⬜ Color adjustments and color management (currently SDR passthrough, no conversion)
-- ⬜ Keyframes, loudness normalization targets, beat/music timing
+- ✅ Loudness normalization targets (`project(loudness=-14)`: measured mix, one gain, −1 dBFS limiter, verified export)
+- ⬜ Keyframes, beat/music timing
 - ⬜ OpenTimelineIO export, SRT/WebVTT, EDL
 - ⬜ Agent benchmark against raw FFmpeg on licensed real footage
 

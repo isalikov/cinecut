@@ -17,6 +17,7 @@ use crate::probe;
 use crate::process::{self, CancelToken, Limits};
 use cinecut_core::plan::{RenderPlan, SegmentSource};
 use cinecut_core::time::Time;
+use cinecut_perception::audio::{AudioAnalysis, AudioAnalyzer, AudioParams};
 use serde::Serialize;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -51,6 +52,11 @@ pub struct RenderReport {
     pub elapsed_ms: u64,
     /// Verification problems; empty when the output matches the plan.
     pub problems: Vec<String>,
+    /// Measured integrated loudness (LUFS) and sample peak (dBFS) of the output, and the
+    /// master gain applied; filled by the engine when the project has a loudness target.
+    pub loudness: Option<f32>,
+    pub peak_db: Option<f32>,
+    pub gain_db: Option<f64>,
 }
 
 impl RenderReport {
@@ -106,13 +112,15 @@ fn encoder_args(encoder: &str, profile: Profile) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()
 }
 
-/// Build the FFmpeg argument vector (without the leading program).
-pub fn compile(
+/// Inputs and filter graph of a plan. With `video == false` only the sound is built (for
+/// measuring the mix); `master` applies the plan's master stage when it has one. The graph
+/// ends in `[vout]` (with video) and `[aout]`.
+fn build(
     plan: &RenderPlan,
-    profile: Profile,
-    encoder: &str,
-    out: &Path,
-) -> Result<Vec<OsString>, MediaError> {
+    video: bool,
+    master: bool,
+    (w, h): (u32, u32),
+) -> Result<(Vec<OsString>, Vec<String>), MediaError> {
     if plan.segments.is_empty() {
         return Err(MediaError::Unsupported("nothing to render".into()));
     }
@@ -122,13 +130,9 @@ pub fn compile(
             "{inputs} segments and audio layers exceed {MAX_RENDER_SEGMENTS} per render; render the timeline in ranges"
         )));
     }
-    let (w, h) = output_size(plan, profile);
     let fps = plan.fps.ratio();
     let sr = plan.sample_rate;
-    let mut args: Vec<OsString> = ["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
-        .iter()
-        .map(OsString::from)
-        .collect();
+    let mut args: Vec<OsString> = Vec::new();
     let mut graph: Vec<String> = Vec::new();
     let mut input = 0usize;
     let mut concat_in = String::new();
@@ -142,24 +146,29 @@ pub fn compile(
                 has_audio,
                 ..
             } => {
-                let seg_len = plan.fps.frames_to_time(n);
-                args.extend(
-                    ["-protocol_whitelist", "file", "-ss"]
-                        .iter()
-                        .map(OsString::from),
-                );
-                args.push(src_in.decimal_secs().into());
-                args.push("-t".into());
-                args.push(
-                    seg_len
-                        .saturating_add(Time::from_millis(500))
-                        .decimal_secs()
-                        .into(),
-                );
-                args.push("-i".into());
-                args.push(Backend::input(Path::new(path)));
-                let k = input;
-                input += 1;
+                // Without video, a source without audio needs no input at all.
+                let k = if video || *has_audio {
+                    let seg_len = plan.fps.frames_to_time(n);
+                    args.extend(
+                        ["-protocol_whitelist", "file", "-ss"]
+                            .iter()
+                            .map(OsString::from),
+                    );
+                    args.push(src_in.decimal_secs().into());
+                    args.push("-t".into());
+                    args.push(
+                        seg_len
+                            .saturating_add(Time::from_millis(500))
+                            .decimal_secs()
+                            .into(),
+                    );
+                    args.push("-i".into());
+                    args.push(Backend::input(Path::new(path)));
+                    input += 1;
+                    input - 1
+                } else {
+                    usize::MAX
+                };
                 let v = format!(
                     "[{k}:v:0]setpts=PTS-STARTPTS,fps={fps},scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bicubic,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop=-1,trim=end_frame={n},setpts=PTS-STARTPTS"
                 );
@@ -206,37 +215,49 @@ pub fn compile(
         } else if seg.gain_db != 0.0 {
             a.push_str(&format!(",volume={:.3}dB", seg.gain_db));
         }
-        graph.push(format!("{v}[v{i}]"));
+        if video {
+            graph.push(format!("{v}[v{i}]"));
+            concat_in.push_str(&format!("[v{i}]"));
+        }
         graph.push(format!("{a}[a{i}]"));
-        concat_in.push_str(&format!("[v{i}][a{i}]"));
+        concat_in.push_str(&format!("[a{i}]"));
     }
+    let master = plan.master.filter(|_| master);
+    // Label of the mix before the master stage.
+    let premaster = if master.is_some() { "apre" } else { "aout" };
     let concat_audio = if plan.audio_layers.is_empty() {
-        "aout"
+        premaster
     } else {
         "abed"
     };
+    let vout = if video { "[vout]" } else { "" };
     let dissolves = plan.segments.iter().any(|s| s.dissolve_in > 0);
     let roll = plan.pre_roll > 0 || plan.post_roll > 0;
     if !dissolves && !roll {
         graph.push(format!(
-            "{concat_in}concat=n={}:v=1:a=1[vout][{concat_audio}]",
-            plan.segments.len()
+            "{concat_in}concat=n={}:v={}:a=1{vout}[{concat_audio}]",
+            plan.segments.len(),
+            u8::from(video)
         ));
     } else {
-        let (v, a) = join_dissolves(plan, &mut graph);
+        let (v, a) = join_dissolves(plan, &mut graph, video);
         if roll {
             let end = plan.pre_roll + plan.total_frames;
             let aend = plan.pre_roll_samples + plan.total_samples;
-            graph.push(format!(
-                "[{v}]trim=start_frame={}:end_frame={end},setpts=PTS-STARTPTS[vout]",
-                plan.pre_roll
-            ));
+            if video {
+                graph.push(format!(
+                    "[{v}]trim=start_frame={}:end_frame={end},setpts=PTS-STARTPTS[vout]",
+                    plan.pre_roll
+                ));
+            }
             graph.push(format!(
                 "[{a}]apad=whole_len={aend},atrim=start_sample={}:end_sample={aend},asetpts=PTS-STARTPTS[{concat_audio}]",
                 plan.pre_roll_samples
             ));
         } else {
-            graph.push(format!("[{v}]null[vout]"));
+            if video {
+                graph.push(format!("[{v}]null[vout]"));
+            }
             graph.push(format!("[{a}]anull[{concat_audio}]"));
         }
     }
@@ -298,11 +319,39 @@ pub fn compile(
         // extend past the plan, so the longest input is the concatenated audio and `atrim`
         // pins the exact sample count.
         graph.push(format!(
-            "{mix_in}amix=inputs={}:normalize=0:duration=longest,atrim=end_sample={}[aout]",
+            "{mix_in}amix=inputs={}:normalize=0:duration=longest,atrim=end_sample={}[{premaster}]",
             plan.audio_layers.len() + 1,
             plan.total_samples
         ));
     }
+    if let Some(m) = master {
+        // One gain, then a sample-peak limiter with its lookahead delay compensated
+        // (`latency=1`) and auto-level off; apad/atrim pin the exact length.
+        let t = plan.total_samples;
+        graph.push(format!(
+            "[apre]volume={:.3}dB,alimiter=limit={:.6}:level=0:latency=1,apad=whole_len={t},atrim=end_sample={t}[aout]",
+            m.gain_db,
+            10f64.powf(m.limit_db / 20.0).clamp(0.0625, 1.0)
+        ));
+    }
+    Ok((args, graph))
+}
+
+/// Build the FFmpeg argument vector (without the leading program).
+pub fn compile(
+    plan: &RenderPlan,
+    profile: Profile,
+    encoder: &str,
+    out: &Path,
+) -> Result<Vec<OsString>, MediaError> {
+    let fps = plan.fps.ratio();
+    let sr = plan.sample_rate;
+    let (inputs, graph) = build(plan, true, true, output_size(plan, profile))?;
+    let mut args: Vec<OsString> = ["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
+        .iter()
+        .map(OsString::from)
+        .collect();
+    args.extend(inputs);
     args.push("-filter_complex".into());
     args.push(graph.join(";").into());
     args.extend(
@@ -337,10 +386,75 @@ pub fn compile(
     Ok(args)
 }
 
-/// Join the segment streams `[v{i}][a{i}]`: runs separated by hard cuts are concatenated,
-/// runs are joined by `xfade` (picture) and `acrossfade` (sound) over each dissolve. Returns
-/// the labels of the joined picture and sound.
-fn join_dissolves(plan: &RenderPlan, graph: &mut Vec<String>) -> (String, String) {
+/// Arguments that write the plan's sound mix, before the master stage, as interleaved stereo
+/// f32 PCM to stdout. Video is not decoded.
+pub fn compile_mix(plan: &RenderPlan) -> Result<Vec<OsString>, MediaError> {
+    let (inputs, graph) = build(plan, false, false, (plan.width, plan.height))?;
+    let mut args: Vec<OsString> = ["-nostdin", "-hide_banner", "-loglevel", "error"]
+        .iter()
+        .map(OsString::from)
+        .collect();
+    args.extend(inputs);
+    args.push("-filter_complex".into());
+    args.push(graph.join(";").into());
+    args.extend(
+        [
+            "-map",
+            "[aout]",
+            "-c:a",
+            "pcm_f32le",
+            "-f",
+            "f32le",
+            "-ac",
+            "2",
+            "-ar",
+        ]
+        .iter()
+        .map(OsString::from),
+    );
+    args.push(plan.sample_rate.to_string().into());
+    args.push("pipe:1".into());
+    Ok(args)
+}
+
+/// Measure the plan's sound mix (before the master stage): decode it to PCM with FFmpeg and
+/// analyse it in Rust (sample peak, BS.1770 integrated loudness).
+pub fn measure_mix(
+    backend: &Backend,
+    plan: &RenderPlan,
+    cancel: &CancelToken,
+) -> Result<AudioAnalysis, MediaError> {
+    let args = compile_mix(plan)?;
+    let mut an = AudioAnalyzer::new(plan.sample_rate, 2, AudioParams::default());
+    let mut samples: Vec<f32> = Vec::with_capacity(8192);
+    let fin = process::run_stream(
+        &backend.ffmpeg,
+        &args,
+        Limits {
+            timeout: render_timeout(plan, Profile::Preview),
+            max_stdout: usize::MAX,
+        },
+        cancel,
+        4096 * 8,
+        |_| None,
+        &mut |buf| {
+            samples.clear();
+            samples.extend(
+                buf.chunks_exact(4)
+                    .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+            );
+            an.push(&samples);
+            true
+        },
+    )?;
+    process::check(&fin, "mix measurement")?;
+    Ok(an.finish())
+}
+
+/// Join the segment streams `[v{i}][a{i}]` (`[a{i}]` only without video): runs separated by
+/// hard cuts are concatenated, runs are joined by `xfade` (picture) and `acrossfade` (sound)
+/// over each dissolve. Returns the labels of the joined picture and sound.
+fn join_dissolves(plan: &RenderPlan, graph: &mut Vec<String>, video: bool) -> (String, String) {
     let fps = plan.fps;
     // xfade needs equal time bases; concat outputs microseconds, segments 1/fps.
     let tb = format!("{}/{}", fps.den, fps.num);
@@ -357,9 +471,21 @@ fn join_dissolves(plan: &RenderPlan, graph: &mut Vec<String>) -> (String, String
         let (v, a) = if hi - lo == 1 {
             (format!("v{lo}"), format!("a{lo}"))
         } else {
-            let ins: String = (lo..hi).map(|i| format!("[v{i}][a{i}]")).collect();
-            graph.push(format!("{ins}concat=n={}:v=1:a=1[rc{r}][ra{r}]", hi - lo));
-            graph.push(format!("[rc{r}]settb=expr={tb}[rv{r}]"));
+            let ins: String = (lo..hi)
+                .map(|i| {
+                    if video {
+                        format!("[v{i}][a{i}]")
+                    } else {
+                        format!("[a{i}]")
+                    }
+                })
+                .collect();
+            if video {
+                graph.push(format!("{ins}concat=n={}:v=1:a=1[rc{r}][ra{r}]", hi - lo));
+                graph.push(format!("[rc{r}]settb=expr={tb}[rv{r}]"));
+            } else {
+                graph.push(format!("{ins}concat=n={}:v=0:a=1[ra{r}]", hi - lo));
+            }
             (format!("rv{r}"), format!("ra{r}"))
         };
         acc = Some(match acc {
@@ -367,11 +493,13 @@ fn join_dissolves(plan: &RenderPlan, graph: &mut Vec<String>) -> (String, String
             Some((av, aa, af)) => {
                 let seg = &plan.segments[lo];
                 let d = seg.dissolve_in;
-                graph.push(format!(
-                    "[{av}][{v}]xfade=transition=fade:duration={}:offset={}[xv{r}]",
-                    fps.frames_to_time(d).decimal_secs(),
-                    fps.frames_to_time(af - d).decimal_secs()
-                ));
+                if video {
+                    graph.push(format!(
+                        "[{av}][{v}]xfade=transition=fade:duration={}:offset={}[xv{r}]",
+                        fps.frames_to_time(d).decimal_secs(),
+                        fps.frames_to_time(af - d).decimal_secs()
+                    ));
+                }
                 graph.push(format!(
                     "[{aa}][{a}]acrossfade=ns={}:c1=tri:c2=tri[xa{r}]",
                     seg.dissolve_in_samples
@@ -543,6 +671,9 @@ pub fn verify(
         encoder: encoder.to_string(),
         elapsed_ms,
         problems,
+        loudness: None,
+        peak_db: None,
+        gain_db: None,
     };
     if report.ok() {
         Ok(report)
@@ -608,6 +739,7 @@ mod tests {
                 },
             ],
             audio_layers: Vec::new(),
+            master: None,
             content_id: "x".into(),
         }
     }
@@ -750,6 +882,58 @@ mod tests {
             graph.ends_with("[xv1]trim=start_frame=5:end_frame=132,setpts=PTS-STARTPTS[vout];[xa1]apad=whole_len=211200,atrim=start_sample=8000:end_sample=211200,asetpts=PTS-STARTPTS[aout]"),
             "{graph}"
         );
+    }
+
+    fn graph_of(args: &[OsString]) -> String {
+        let joined: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        joined[joined.iter().position(|a| a == "-filter_complex").unwrap() + 1].clone()
+    }
+
+    #[test]
+    fn master_gain_and_limiter_end_the_mix() {
+        let mut p = plan();
+        p.master = Some(cinecut_core::plan::Master {
+            gain_db: 7.5,
+            limit_db: -1.0,
+        });
+        let g = graph_of(&compile(&p, Profile::Final, "libx264", Path::new("/o.mp4")).unwrap());
+        assert!(g.contains("concat=n=2:v=1:a=1[vout][apre]"), "{g}");
+        assert!(
+            g.ends_with("[apre]volume=7.500dB,alimiter=limit=0.891251:level=0:latency=1,apad=whole_len=144000,atrim=end_sample=144000[aout]"),
+            "{g}"
+        );
+    }
+
+    #[test]
+    fn mix_measurement_builds_sound_only() {
+        let mut p = plan();
+        p.master = Some(cinecut_core::plan::Master {
+            gain_db: 7.5,
+            limit_db: -1.0,
+        });
+        let args = compile_mix(&p).unwrap();
+        let joined: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let g = graph_of(&args);
+        assert!(!g.contains(":v:0") && !g.contains("color="), "{g}");
+        assert!(
+            g.ends_with("[a0][a1]concat=n=2:v=0:a=1[aout]"),
+            "measured before the master: {g}"
+        );
+        assert!(joined.ends_with(&["-ar".into(), "48000".into(), "pipe:1".into()]));
+        assert!(joined.contains(&"pcm_f32le".to_string()));
+        // A segment without audio needs no input when only the sound is built.
+        if let SegmentSource::Media { has_audio, .. } = &mut p.segments[0].source {
+            *has_audio = false;
+        }
+        let args = compile_mix(&p).unwrap();
+        assert!(!args.iter().any(|a| a == "-i"));
+        assert!(graph_of(&args).starts_with("anullsrc=r=48000"));
     }
 
     #[test]

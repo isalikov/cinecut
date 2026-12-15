@@ -41,7 +41,7 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 
 | function | effect |
 |---|---|
-| `project(name?, fps=, size=(w,h), sample_rate=)` | timeline settings (`fps` accepts `30`, `29.97`, `"30000/1001"`) |
+| `project(name?, fps=, size=(w,h), sample_rate=, loudness=)` | timeline settings (`fps` accepts `30`, `29.97`, `"30000/1001"`; `loudness` is a target in LUFS or `false`, see [Loudness](#loudness-target)) |
 | `load(path)` | import a media file (relative to the project file / working dir; must be inside `--root`) |
 | `timeline(items...)` | replace V1 with items in order; items are clips, assets (whole file), `gap(d)`, `dissolve(d)` or lists |
 | `append(items...)` | add to the end |
@@ -110,6 +110,17 @@ remove_music(bed)                                                      # off A2;
 - Rules (validated): items on A2 must not overlap (`AUDIO_OVERLAP`); the source needs an audio stream (`NO_AUDIO_STREAM`); `at` must not be negative; audio past the timeline end is cut (`AUDIO_PAST_END`, info).
 - Bound to a name, re-running `bed = music(...)` updates the clip and its position. Options go inside `music()`; piping `music(...)` into another operation is an error. The empty A2 track disappears, so adding and removing music returns the project to the identical state.
 - Observations show the track as `A2: bed[00:02.000+45s -18.0dB, fade_in 1s, fade_out 3s]`.
+
+## Loudness target
+
+```python
+project(loudness=-14)      # LUFS; loudness=false turns normalization off
+```
+
+- Every render — preview, export and range renders — gets **one gain** computed from the measured integrated loudness (BS.1770, Cinecut's analyzer) of the whole timeline's mix, followed by a sample-peak limiter at −1 dBFS (`alimiter`, delay-compensated). Range renders use the whole timeline's gain, so a range sounds exactly like that part of the export.
+- The mix measurement is cached per mix, independently of the target, so changing the target does not re-measure.
+- After a full render the output is measured; the export reply reports `loudness -14.0 LUFS, peak -7.6 dBFS (gain +7.5 dB, limit -1 dBFS)`. A final export that misses the target by more than 0.5 LU while its peaks stay below the limiter is re-rendered once with the corrected gain (the mix is measured before encoding, and AAC drops the highest frequencies, which K-weighting favours).
+- When the limiter caps a very dynamic or noisy mix, the export stays below the target and lint reports `LOUDNESS_OFF_TARGET` (WARN, more than 1 LU off, for the state that was rendered). Targets must lie within −50..−5 LUFS (`BAD_LOUDNESS`).
 
 ## Errors
 

@@ -51,6 +51,10 @@ pub struct Settings {
     pub sample_rate: u32,
     #[serde(default)]
     pub lint: LintPolicy,
+    /// Integrated loudness target of renders in LUFS (`None`: no normalization). Omitted from
+    /// the file when unset, so projects without a target keep their content id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loudness: Option<f64>,
 }
 
 impl Default for Settings {
@@ -61,6 +65,7 @@ impl Default for Settings {
             height: 1080,
             sample_rate: 48_000,
             lint: LintPolicy::default(),
+            loudness: None,
         }
     }
 }

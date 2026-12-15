@@ -29,7 +29,7 @@ when an item lands.
   (`FUNCTIONS`/`PIPE_OPS`, `Ev::call`/`Ev::pipe`), the GBNF if syntax changes
   (`grammar/cine_pipe.gbnf`), `docs/LANGUAGE.md`, and either `SPEC` or a topic in
   `cinecut-lang/src/lib.rs`. Keep `SPEC` under ~1.7 KB (test `spec_is_compact`); put detail in topics.
-- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1, 1,089 after P1.1 and is 1,110 after P1.2
+- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1, 1,089 after P1.1, 1,110 after P1.2 and is 1,115 after P1.3
   (measure with `benchmarks/schema_tokens.py`); do not grow it by more than ~150 tokens per
   milestone. Prefer new `watch` modes / `inspect` queries / language functions over new tools.
 - **Verification is mandatory**: renders are probed against the plan (`media/render.rs::verify`).
@@ -128,7 +128,17 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
     `xfade` where transitions exist (keep `concat` when none, for speed).
   - Tests: red→blue dissolve; frame at the midpoint is a blend (R and B both ≈ half); total frame
     count = sum − overlap; audio continuous.
-- [ ] **P1.3 Loudness target.** `project(loudness=-14)` (LUFS). Final render measures the
+- [x] **P1.3 Loudness target.** Done: `Settings.loudness` (omitted when unset), `project(loudness=…|false)`,
+  `BAD_LOUDNESS` (−50..−5). `media::render::measure_mix` builds the plan's graph without video
+  and analyses the PCM in Rust; the engine caches it per mix (`Cache::loudness("mix", …)`, key
+  ignores the target), sets `RenderPlan.master` (gain + `alimiter=limit=…:level=0:latency=1`,
+  then exact length) for every render incl. ranges, measures the output and reports it
+  (`RenderReport.loudness/peak_db/gain_db`). Beyond the original design: a full final export
+  that misses by > 0.5 LU without hitting the limiter is re-rendered once with the corrected
+  gain (AAC's lowpass makes noise-like mixes measure ~1 LU lower after encoding).
+  `LOUDNESS_OFF_TARGET` (WARN) from the last full render of the current state. Tests:
+  `tests/loudness.rs` (FFmpeg `ebur128` within ±0.5 LU, same gain for ranges, −1 dBFS peaks,
+  unreachable target warned). Decision D13. Original design: `project(loudness=-14)` (LUFS). Final render measures the
   planned mix (render preview audio → `AudioAnalyzer`) and applies a single gain so the export
   lands within ±0.5 LU; peaks limited to −1 dBFS (`alimiter`). Lint `LOUDNESS_OFF_TARGET` (WARN)
   when the last measured mix differs by > 1 LU. Test: export measured by FFmpeg `ebur128` within ±0.5 LU.

@@ -6,6 +6,8 @@
 //! <cache>/v1/media/<fingerprint>/audio-a<N>-ff<M>.json   audio analysis
 //! <cache>/v1/media/<fingerprint>/frames/<t>_<w>x<h>.ppm  extracted frames
 //! <cache>/v1/previews/<content_id>.mp4                   timeline previews by project state
+//! <cache>/v1/loudness/<kind>-<key>-a<N>-ff<M>.json        mix loudness (before the master
+//!                                                        stage) / loudness of a full render
 //! ```
 //! Analysis keys include the source fingerprint, the analysis algorithm version and the FFmpeg
 //! major version, so a changed file, algorithm or decoder never reuses stale results.
@@ -19,6 +21,13 @@ use cinecut_perception::video::{ANALYSIS_VERSION, VideoAnalysis};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
+
+/// Integrated loudness (`None` when silent or too short) and sample peak of a sound mix.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Loudness {
+    pub lufs: Option<f32>,
+    pub peak_db: f32,
+}
 
 #[derive(Debug, Clone)]
 pub struct Cache {
@@ -167,6 +176,24 @@ impl Cache {
 
     pub fn put_audio(&self, fp: &str, a: &AudioAnalysis) -> Result<(), String> {
         Self::write_json(&self.audio_path(fp), a)
+    }
+
+    fn loudness_path(&self, kind: &str, key: &str) -> PathBuf {
+        let safe: String = key.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        self.root.join("loudness").join(format!(
+            "{kind}-{safe}-a{AUDIO_ANALYSIS_VERSION}-{}.json",
+            self.backend_tag
+        ))
+    }
+
+    /// `kind` is `mix` (keyed by the content id without the loudness target) or `render`
+    /// (a full render of a project state, keyed by its content id).
+    pub fn loudness(&self, kind: &str, key: &str) -> Option<Loudness> {
+        Self::read_json(&self.loudness_path(kind, key))
+    }
+
+    pub fn put_loudness(&self, kind: &str, key: &str, l: &Loudness) -> Result<(), String> {
+        Self::write_json(&self.loudness_path(kind, key), l)
     }
 
     fn frame_path(&self, fp: &str, t: Time, w: u32, h: u32) -> PathBuf {
