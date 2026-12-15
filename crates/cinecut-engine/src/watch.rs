@@ -1,0 +1,646 @@
+//! `watch`: actual images (and audio views) of source footage, clips and the rendered timeline.
+//!
+//! Every frame carries a burned-in caption (tile number, asset/clip id, exact time) and the
+//! text reply repeats the same mapping, so an agent can paste times straight into `trim()`.
+//! Timeline views are taken from a real preview render of the current state, so they show
+//! the composition (fit/letterbox, fades, gaps) rather than the sources.
+
+use crate::{Engine, ImageOut, Reply};
+use cinecut_core::project::{PlacedKind, Project};
+use cinecut_core::time::{Rate, Time};
+use cinecut_media::CancelToken;
+use cinecut_media::decode::{self, fit_size};
+use cinecut_perception::encode::{self, Format};
+use cinecut_perception::image::{ACCENT, Image};
+use cinecut_perception::sheet::{Tile, auto_cols, contact_sheet};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+pub const MAX_SHEET_FRAMES: u32 = 48;
+pub const MAX_FRAMES_IMAGES: usize = 8;
+const SHEET_MAX_W: u32 = 1600;
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct WatchReq {
+    /// Asset id, clip id, or "timeline".
+    pub target: String,
+    /// sheet (default) | shots | frames | audio
+    pub mode: Option<String>,
+    pub from: Option<Value>,
+    pub to: Option<Value>,
+    /// Frames per sheet (1..48).
+    pub n: Option<u32>,
+    /// Frame width in pixels.
+    pub size: Option<u32>,
+    /// Explicit times for mode=frames.
+    pub times: Option<Vec<Value>>,
+    /// jpeg (default) | png
+    pub format: Option<String>,
+}
+
+/// A JSON number (seconds) or a string such as "12.4s", "500ms", "48f", "01:15.5".
+pub fn time_arg(v: &Value, fps: Rate) -> Result<Time, String> {
+    match v {
+        Value::Number(n) => {
+            let text = n.to_string();
+            Time::parse_secs(&text).map_err(|e| e.0)
+        }
+        Value::String(s) => cinecut_lang::parse_time(s, fps),
+        other => Err(format!(
+            "expected a time like \"12.4s\" or 12.4, got {other}"
+        )),
+    }
+}
+
+/// What a watch request looks at.
+enum Subject {
+    /// Source footage: `[from, to)` in source time.
+    Source {
+        id: String,
+        label: String,
+        path: PathBuf,
+        fingerprint: String,
+        rate: Rate,
+        dw: u32,
+        dh: u32,
+        origin: Time,
+        len: Time,
+    },
+    Timeline,
+}
+
+struct Shot {
+    t: Time,
+    label: String,
+    sub: Option<String>,
+    meta: Value,
+}
+
+impl Engine {
+    pub fn watch(&mut self, req: &WatchReq, cancel: &CancelToken) -> Reply {
+        match self.watch_inner(req, cancel) {
+            Ok(r) => r,
+            Err(e) => Reply::err(format!("ERR {e}")),
+        }
+    }
+
+    fn subject(&self, target: &str) -> Result<Subject, String> {
+        let p = self.project();
+        if target == "timeline" {
+            return Ok(Subject::Timeline);
+        }
+        let source =
+            |asset_id: &str, label: &str, from: Time, to: Time| -> Result<Subject, String> {
+                let a = &p.assets[asset_id];
+                let v = a.media.video.as_ref();
+                Ok(Subject::Source {
+                    id: asset_id.to_string(),
+                    label: label.to_string(),
+                    path: PathBuf::from(&a.path),
+                    fingerprint: a.fingerprint.clone(),
+                    rate: v.map(|v| v.rate).unwrap_or(Rate::fps(30)),
+                    dw: v.map(|v| v.display_width).unwrap_or(0),
+                    dh: v.map(|v| v.display_height).unwrap_or(0),
+                    origin: from,
+                    len: to.saturating_sub(from),
+                })
+            };
+        if p.assets.contains_key(target) {
+            let len = p.assets[target].media.duration;
+            return source(target, target, Time::ZERO, len);
+        }
+        if let Some(c) = p.clips.get(target) {
+            return source(&c.asset, &c.id, c.src_in, c.src_out);
+        }
+        let mut known: Vec<&str> = vec!["timeline"];
+        known.extend(p.assets.keys().map(|s| s.as_str()));
+        known.extend(p.clips.keys().map(|s| s.as_str()));
+        Err(format!(
+            "unknown target '{target}' (targets: {})",
+            known.join(", ")
+        ))
+    }
+
+    fn watch_inner(&mut self, req: &WatchReq, cancel: &CancelToken) -> Result<Reply, String> {
+        let mode = req.mode.as_deref().unwrap_or("sheet");
+        let fmt = match req.format.as_deref() {
+            None | Some("jpeg") | Some("jpg") => Format::Jpeg,
+            Some("png") => Format::Png,
+            Some(o) => return Err(format!("unknown format '{o}' (jpeg, png)")),
+        };
+        let subject = self.subject(&req.target)?;
+        let fps = self.project().settings.fps;
+        // Range within the subject: source time for sources (relative to a clip's in point
+        // for clips), timeline time for the timeline.
+        let (len, rate) = match &subject {
+            Subject::Source { len, rate, .. } => (*len, *rate),
+            Subject::Timeline => (self.project().duration(), fps),
+        };
+        if len.0 <= 0 {
+            return Err("nothing to watch: the range is empty (is the timeline empty?)".into());
+        }
+        let from = req
+            .from
+            .as_ref()
+            .map(|v| time_arg(v, fps))
+            .transpose()?
+            .unwrap_or(Time::ZERO)
+            .max(Time::ZERO);
+        let to = req
+            .to
+            .as_ref()
+            .map(|v| time_arg(v, fps))
+            .transpose()?
+            .unwrap_or(len)
+            .min(len);
+        if to <= from {
+            return Err(format!(
+                "empty range {}..{} (length is {})",
+                from.clock_short(),
+                to.clock_short(),
+                len.clock_short()
+            ));
+        }
+        match mode {
+            "sheet" | "shots" | "frames" => {
+                self.watch_frames(req, mode, &subject, from, to, rate, fmt, cancel)
+            }
+            "audio" => self.watch_audio(req, &subject, from, to, fmt, cancel),
+            other => Err(format!(
+                "unknown mode '{other}' (sheet, shots, frames, audio)"
+            )),
+        }
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal dispatch with already-validated parts"
+    )]
+    fn watch_frames(
+        &mut self,
+        req: &WatchReq,
+        mode: &str,
+        subject: &Subject,
+        from: Time,
+        to: Time,
+        rate: Rate,
+        fmt: Format,
+        cancel: &CancelToken,
+    ) -> Result<Reply, String> {
+        let fps = self.project().settings.fps;
+        let snap_floor = |t: Time| rate.frames_to_time(rate.time_to_frames_floor(t));
+        // 1. Decide sample times (relative to the subject range start).
+        let mut picks: Vec<Shot> = Vec::new();
+        let mut header_extra = String::new();
+        let mut analysis_note = None;
+        match (mode, subject) {
+            ("frames", _) => {
+                let times = req.times.as_ref().ok_or("mode=frames needs times=[...]")?;
+                if times.is_empty() || times.len() > MAX_FRAMES_IMAGES {
+                    return Err(format!("times must list 1..{MAX_FRAMES_IMAGES} times"));
+                }
+                for v in times {
+                    let t = time_arg(v, fps)?;
+                    picks.push(Shot {
+                        t: snap_floor(t),
+                        label: String::new(),
+                        sub: None,
+                        meta: Value::Null,
+                    });
+                }
+            }
+            (
+                "shots",
+                Subject::Source {
+                    id,
+                    fingerprint,
+                    origin,
+                    len,
+                    ..
+                },
+            ) => {
+                let asset_id = id.clone();
+                if self.cache().video(fingerprint).is_none() {
+                    analysis_note = Some(self.analyze(&asset_id, cancel)?);
+                }
+                let v = self
+                    .cache()
+                    .video(fingerprint)
+                    .ok_or("video analysis unavailable")?;
+                let in_range: Vec<_> = v
+                    .shots
+                    .iter()
+                    .filter(|s| {
+                        s.end > origin.saturating_add(from) && s.start < origin.saturating_add(to)
+                    })
+                    .filter(|s| s.start < origin.saturating_add(*len))
+                    .collect();
+                let max = req.n.unwrap_or(MAX_SHEET_FRAMES).clamp(1, MAX_SHEET_FRAMES) as usize;
+                let step = in_range.len().div_ceil(max).max(1);
+                if step > 1 {
+                    header_extra = format!(" (every {step}th of {} shots)", in_range.len());
+                }
+                for s in in_range.iter().step_by(step) {
+                    let rep = s.rep.max(*origin).min(
+                        origin
+                            .saturating_add(*len)
+                            .saturating_sub(rate.frame_duration()),
+                    );
+                    picks.push(Shot {
+                        t: rep.saturating_sub(*origin),
+                        label: String::new(),
+                        sub: Some(format!("shot {} {}-{}", s.n, s.start.clock_short(), s.end.clock_short())),
+                        meta: json!({ "shot": s.n, "shot_start": s.start.clock_short(), "shot_end": s.end.clock_short(), "motion": s.motion, "luma": s.luma }),
+                    });
+                }
+            }
+            ("shots", Subject::Timeline) => {
+                // Storyboard: the middle frame of every timeline item in range.
+                let layout = self.project().layout();
+                let max = req.n.unwrap_or(MAX_SHEET_FRAMES).clamp(1, MAX_SHEET_FRAMES) as usize;
+                let items: Vec<_> = layout
+                    .iter()
+                    .filter(|x| {
+                        fps.frames_to_time(x.end()) > from && fps.frames_to_time(x.start) < to
+                    })
+                    .collect();
+                let step = items.len().div_ceil(max).max(1);
+                for x in items.iter().step_by(step) {
+                    let mid = fps.frames_to_time(x.start + x.frames / 2);
+                    picks.push(Shot {
+                        t: mid,
+                        label: String::new(),
+                        sub: None,
+                        meta: json!({ "item": x.index + 1 }),
+                    });
+                }
+            }
+            _ => {
+                let n = req.n.unwrap_or(12).clamp(1, MAX_SHEET_FRAMES) as i64;
+                let span = to.saturating_sub(from);
+                for i in 0..n {
+                    let t = Time(
+                        from.0 + ((span.0 as i128 * (2 * i as i128 + 1)) / (2 * n as i128)) as i64,
+                    );
+                    picks.push(Shot {
+                        t: snap_floor(t),
+                        label: String::new(),
+                        sub: None,
+                        meta: Value::Null,
+                    });
+                }
+                picks.dedup_by(|a, b| a.t == b.t);
+            }
+        }
+        if picks.is_empty() {
+            return Err("no frames in the requested range".into());
+        }
+        // 2. Resolve the file to decode and the label of every pick.
+        let (file, dw, dh, origin, fingerprint, title) = match subject {
+            Subject::Source {
+                id,
+                label,
+                path,
+                fingerprint,
+                dw,
+                dh,
+                origin,
+                ..
+            } => {
+                let shots = self.cache().video(fingerprint);
+                for p in picks.iter_mut() {
+                    let src = origin.saturating_add(p.t);
+                    let shot_n = shots.as_ref().and_then(|v| {
+                        v.shots
+                            .iter()
+                            .find(|s| src >= s.start && src < s.end)
+                            .map(|s| s.n)
+                    });
+                    p.label = if label == id {
+                        format!("{id} {}", src.clock_short())
+                    } else {
+                        format!("{label} +{}", p.t.clock_short())
+                    };
+                    if p.sub.is_none() {
+                        p.sub = if label == id {
+                            shot_n.map(|n| format!("shot {n}"))
+                        } else {
+                            Some(format!(
+                                "{id} {}{}",
+                                src.clock_short(),
+                                shot_n.map(|n| format!(" shot {n}")).unwrap_or_default()
+                            ))
+                        };
+                    }
+                    let mut m = json!({ "source": id, "src": src.clock_short(), "src_s": src.as_secs_f64() });
+                    if label != id {
+                        m["clip"] = json!(label);
+                        m["clip_offset"] = json!(p.t.clock_short());
+                    }
+                    if let Some(n) = shot_n {
+                        m["shot"] = json!(n);
+                    }
+                    merge(&mut p.meta, m);
+                }
+                if *dw == 0 {
+                    return Err(format!("'{id}' has no video stream; use mode=\"audio\""));
+                }
+                let name = Path::new(path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let title = format!(
+                    "{label} ({name}) {}-{} {mode}{header_extra}",
+                    origin.saturating_add(from).clock_short(),
+                    origin.saturating_add(to).clock_short()
+                );
+                (
+                    path.clone(),
+                    *dw,
+                    *dh,
+                    *origin,
+                    Some(fingerprint.clone()),
+                    title,
+                )
+            }
+            Subject::Timeline => {
+                let (path, rendered) = self.ensure_preview(None, cancel)?;
+                if rendered {
+                    analysis_note = Some("rendered a preview of the current revision".to_string());
+                }
+                let project: Project = (**self.session_project()).clone();
+                for p in picks.iter_mut() {
+                    let frame = fps.time_to_frames_floor(p.t);
+                    let (item, src) = match project.locate(frame) {
+                        Some((placed, src)) => match &placed.kind {
+                            PlacedKind::Clip { clip, asset, .. } => (
+                                format!(
+                                    "{clip}@{}",
+                                    src.map(|s| s.clock_short()).unwrap_or_default()
+                                ),
+                                json!({ "clip": clip, "asset": asset, "src": src.map(|s| s.clock_short()), "item": placed.index + 1 }),
+                            ),
+                            PlacedKind::Gap => (
+                                "gap".to_string(),
+                                json!({ "gap": true, "item": placed.index + 1 }),
+                            ),
+                        },
+                        None => ("end".to_string(), Value::Null),
+                    };
+                    p.label = format!("T {}", p.t.clock_short());
+                    p.sub = Some(item);
+                    merge(
+                        &mut p.meta,
+                        json!({ "t": p.t.clock_short(), "t_s": p.t.as_secs_f64(), "frame": frame }),
+                    );
+                    merge(&mut p.meta, src);
+                }
+                let (pw, ph) = fit_size(project.settings.width, project.settings.height, 640, 640);
+                let title = format!(
+                    "timeline rev {} {}-{} {mode}",
+                    self.rev(),
+                    from.clock_short(),
+                    to.clock_short()
+                );
+                (path, pw, ph, Time::ZERO, None, title)
+            }
+        };
+        // 3. Extract (cached per source frame) and compose.
+        let single = mode == "frames";
+        let n = picks.len() as u32;
+        let default_w = if single {
+            960
+        } else if n <= 6 {
+            400
+        } else if n <= 12 {
+            320
+        } else if n <= 24 {
+            240
+        } else {
+            160
+        };
+        let max_w = if single { 1280 } else { 640 };
+        let want = req.size.unwrap_or(default_w).clamp(96, max_w);
+        let (w, h) = fit_size(dw, dh, want, want);
+        let times: Vec<Time> = picks.iter().map(|p| origin.saturating_add(p.t)).collect();
+        let mut frames: Vec<Option<Image>> = times
+            .iter()
+            .map(|t| {
+                fingerprint
+                    .as_ref()
+                    .and_then(|fp| self.cache().frame(fp, *t, w, h))
+            })
+            .collect();
+        let missing: Vec<usize> = (0..frames.len()).filter(|i| frames[*i].is_none()).collect();
+        if !missing.is_empty() {
+            let backend = self.backend().ok_or("media backend unavailable")?.clone();
+            let want_times: Vec<Time> = missing.iter().map(|i| times[*i]).collect();
+            let got = decode::extract_frames(&backend, &file, &want_times, w, h, cancel);
+            for (k, r) in missing.iter().zip(got) {
+                match r {
+                    Ok(img) => {
+                        if let Some(fp) = &fingerprint {
+                            self.cache().put_frame(fp, times[*k], &img);
+                        }
+                        frames[*k] = Some(img);
+                    }
+                    Err(e) => return Err(format!("frame at {}: {e}", times[*k].clock_short())),
+                }
+            }
+        }
+        let mut lines = vec![title.clone()];
+        let mut meta = Vec::new();
+        let mut images = Vec::new();
+        let mut tiles: Vec<Tile> = Vec::new();
+        for (i, (p, img)) in picks.iter().zip(frames).enumerate() {
+            let Some(img) = img else { continue };
+            let label = format!("#{} {}", i + 1, p.label);
+            lines.push(format!(
+                "{label}{}",
+                p.sub
+                    .as_ref()
+                    .map(|s| format!(" | {s}"))
+                    .unwrap_or_default()
+            ));
+            let mut m = p.meta.clone();
+            merge(&mut m, json!({ "i": i + 1 }));
+            meta.push(m);
+            if single {
+                let mut big = img;
+                let caption = format!(
+                    "{label}{}",
+                    p.sub.as_ref().map(|s| format!(" {s}")).unwrap_or_default()
+                );
+                big.label(6, 6, &caption, 2, ACCENT, [0, 0, 0]);
+                images.push(encode_image(&big, fmt)?);
+            } else {
+                tiles.push(Tile {
+                    image: img,
+                    label,
+                    sub: p.sub.clone(),
+                    accent: None,
+                });
+            }
+        }
+        if !single {
+            let cols = auto_cols(tiles.len(), w, h, SHEET_MAX_W);
+            let sheet = contact_sheet(&title, &tiles, cols);
+            images.push(encode_image(&sheet, fmt)?);
+        }
+        if let Some(note) = analysis_note {
+            lines.push(note);
+        }
+        let data = json!({ "target": req.target, "mode": mode, "frames": meta });
+        Ok(Reply {
+            ok: true,
+            text: lines.join("\n"),
+            images,
+            data,
+        })
+    }
+
+    fn watch_audio(
+        &mut self,
+        req: &WatchReq,
+        subject: &Subject,
+        from: Time,
+        to: Time,
+        fmt: Format,
+        cancel: &CancelToken,
+    ) -> Result<Reply, String> {
+        let (analysis, origin, title, note) = match subject {
+            Subject::Source {
+                id,
+                label,
+                fingerprint,
+                origin,
+                ..
+            } => {
+                let mut note = None;
+                if self.cache().audio(fingerprint).is_none() {
+                    let has_audio = self.project().assets[id].media.audio.is_some();
+                    if !has_audio {
+                        return Err(format!("'{id}' has no audio stream"));
+                    }
+                    note = Some(self.analyze(id, cancel)?);
+                }
+                let a = self
+                    .cache()
+                    .audio(fingerprint)
+                    .ok_or("audio analysis unavailable")?;
+                (a, *origin, format!("{label} audio"), note)
+            }
+            Subject::Timeline => {
+                let (path, rendered) = self.ensure_preview(None, cancel)?;
+                let fp = cinecut_media::probe::fingerprint(&path).map_err(|e| e.to_string())?;
+                let a = match self.cache().audio(&fp) {
+                    Some(a) => a,
+                    None => {
+                        let backend = self.backend().ok_or("media backend unavailable")?.clone();
+                        let p = self.project();
+                        let a = decode::analyze_audio(
+                            &backend,
+                            &path,
+                            p.settings.sample_rate,
+                            2,
+                            p.duration(),
+                            cancel,
+                        )
+                        .map_err(|e| e.to_string())?;
+                        self.cache().put_audio(&fp, &a)?;
+                        a
+                    }
+                };
+                (
+                    a,
+                    Time::ZERO,
+                    format!("timeline rev {} audio (rendered mix)", self.rev()),
+                    rendered.then(|| "rendered a preview of the current revision".to_string()),
+                )
+            }
+        };
+        let a0 = origin.saturating_add(from);
+        let a1 = origin.saturating_add(to);
+        let width = req.size.unwrap_or(1200).clamp(320, 1600);
+        let img = cinecut_perception::audio::waveform(
+            &analysis,
+            a0,
+            a1,
+            width,
+            260,
+            &format!("{title} {}-{}", a0.clock_short(), a1.clock_short()),
+        );
+        let (peak, rms, clipped) = analysis.range_levels(a0, a1);
+        let silences = analysis.silence_in(a0, a1);
+        let mut t = format!(
+            "{title} {}-{}: peak {peak:.1} dBFS, mean rms {rms:.1} dBFS, file loudness {}{}",
+            a0.clock_short(),
+            a1.clock_short(),
+            analysis
+                .lufs
+                .map(|l| format!("{l:.1} LUFS"))
+                .unwrap_or_else(|| "n/a".into()),
+            if clipped > 0 {
+                format!(", {clipped} clipped windows")
+            } else {
+                String::new()
+            }
+        );
+        if silences.is_empty() {
+            t.push_str("\nsilence (< -45 dBFS, >= 0.4s): none");
+        } else {
+            let list: Vec<String> = silences
+                .iter()
+                .take(20)
+                .map(|(s, e)| format!("{}-{}", s.clock_short(), e.clock_short()))
+                .collect();
+            t.push_str(&format!(
+                "\nsilence (< -45 dBFS, >= 0.4s): {}{}",
+                list.join(" "),
+                if silences.len() > 20 { " …" } else { "" }
+            ));
+        }
+        t.push_str("\ntranscript: no transcription backend configured (planned: optional local whisper.cpp)");
+        if let Some(n) = note {
+            t.push_str(&format!("\n{n}"));
+        }
+        let data = json!({
+            "target": req.target, "mode": "audio", "peak_db": peak, "rms_db": rms, "lufs": analysis.lufs, "clipped_windows": clipped,
+            "silence": silences.iter().map(|(s, e)| json!([s.as_secs_f64(), e.as_secs_f64()])).collect::<Vec<_>>()
+        });
+        let img = encode_image(&img, fmt)?;
+        Ok(Reply {
+            ok: true,
+            text: t,
+            images: vec![img],
+            data,
+        })
+    }
+
+    pub(crate) fn session_project(&self) -> &std::sync::Arc<Project> {
+        self.session.project()
+    }
+}
+
+fn merge(dst: &mut Value, src: Value) {
+    match (dst, src) {
+        (Value::Object(d), Value::Object(s)) => {
+            for (k, v) in s {
+                d.insert(k, v);
+            }
+        }
+        (d, s) if !s.is_null() => *d = s,
+        _ => {}
+    }
+}
+
+fn encode_image(img: &Image, fmt: Format) -> Result<ImageOut, String> {
+    let data = encode::encode(img, fmt, 82)?;
+    Ok(ImageOut {
+        mime: fmt.mime(),
+        data,
+        width: img.w,
+        height: img.h,
+    })
+}

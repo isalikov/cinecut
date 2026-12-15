@@ -1,0 +1,50 @@
+# Project format and time semantics
+
+## File
+
+A project is one UTF-8 JSON file (`.cinecut`), written atomically. It references media by absolute canonical path and content fingerprint; media is never copied or modified.
+
+```json
+{
+  "format": "cinecut-project",
+  "version": 1,
+  "name": "Demo",
+  "settings": { "fps": { "num": 30, "den": 1 }, "width": 1280, "height": 720, "sample_rate": 48000,
+                "lint": { "min_clip": 352800000, "ignore": [] } },
+  "assets": { "alpha": { "id": "alpha", "path": "/abs/media/alpha.mp4", "fingerprint": "e3b0c442…-1b9a3c1",
+                         "media": { "container": "mov,mp4,m4a,3gp,3g2,mj2", "duration": 14112000000, "start": 0, "...": "..." } } },
+  "clips": { "open": { "id": "open", "asset": "alpha", "src_in": 2540160000, "src_out": 5362560000,
+                       "gain_db": 0.0, "mute": false, "fade_in": 352800000, "fade_out": 0 } },
+  "timeline": { "tracks": [ { "id": "V1", "kind": "video", "items": [ { "type": "clip", "clip": "open" }, { "type": "gap", "duration": 705600000 } ] } ] },
+  "annotations": { "n3": { "id": "n3", "asset": "alpha", "start": 2540160000, "end": 5362560000, "text": "...", "tags": ["hero"],
+                           "confidence": null, "method": "agent", "model": null, "evidence": [2587200000] } },
+  "values": { "t0": { "type": "time", "value": 8749440000 } },
+  "counters": { "clip": 0, "asset": 0, "annotation": 8 },
+  "saved_rev": 12
+}
+```
+
+All times are integers in **flicks**. Readers reject a different `format` and any `version` newer than they support; unknown fields are ignored.
+
+## Time
+
+- 1 s = 705,600,000 flicks. Exact for 24, 25, 30, 48, 50, 60, 120, 24000/1001, 30000/1001, 60000/1001 fps and 8–192 kHz audio. Other rates round to the nearest flick, ties to even.
+- Decimal literals convert with integer arithmetic (no floats).
+- Frame rates are rationals `num/den` (`29.97` parses to 30000/1001).
+
+## Ranges
+
+- All ranges are half-open `[start, end)`.
+- Source time 0 is the container start (FFmpeg `-ss` semantics); `media.start` keeps the raw offset.
+- A clip's timeline length is `frames = round((src_out - src_in) * fps)`, ties to even, at least 1. Its effective source out point is `src_in + frames / fps`; that is what renders. Validation allows the effective out point to pass the end of the source by at most half a timeline frame (the renderer repeats the last frame).
+- Timeline frame k of a clip shows the source frame at `src_in + k / fps` (FFmpeg `fps` filter, nearest timestamp, when rates differ).
+- Audio sample counts derive from cumulative frame positions: `samples(k) = round(k * sample_rate * den / num)`; a segment from frame a to b has `samples(b) − samples(a)` samples, so the total stays within one sample of the video at any length.
+- Fades are frame-exact for video and sample-exact for audio and stay at their timeline positions when a range render cuts into a clip.
+
+## Invariants (validated)
+
+Errors (`ERROR`, block strict evaluation and rendering): clip range reversed or before 0; effective out point beyond the source (+½ frame); clip shorter than one frame; missing asset; missing or changed source file; unknown clip on the timeline; gap shorter than a frame; fades longer than the clip; gain outside −100..40 dB; V1 clip from an asset without video; invalid size/fps/sample rate; too many items/assets. See `inspect q=spec topic=lint` for warnings and infos.
+
+## Revisions
+
+`saved_rev` stores the session revision at save time so revision numbers continue across sessions. It is excluded from the content id used for preview/export staleness. Undo history is not stored in the file.

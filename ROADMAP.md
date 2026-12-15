@@ -1,0 +1,47 @@
+# Roadmap
+
+Status legend: ✅ done · 🟡 partial · ⬜ planned
+
+## Milestone 0 — Foundation ✅
+- ✅ Workspace (7 crates, acyclic), lints (`clippy -D warnings`, `unsafe_code = forbid`), rustfmt, CI workflow
+- ✅ Exact time (flicks), rational frame rates, range/rounding rules
+- ✅ Architecture, decisions, plan, status documents
+
+## Milestone 1 — Minimum complete agent editing loop ✅
+- ✅ Import any number of sources with real metadata (ffprobe) and fingerprints
+- ✅ Representative frames, timestamped contact sheets, actual images over MCP
+- ✅ Source ranges, sequential timeline, trims, gaps, source audio (or silence)
+- ✅ Save/load project (versioned JSON, autosave)
+- ✅ Low-res preview render; watch the rendered timeline over MCP
+- ✅ Revise, roll back invalid edits (atomic eval, strict mode), undo/redo/checkpoints
+- ✅ Verified MP4 export (frames, duration, streams probed after encoding)
+- ✅ Recorded agent session ([docs/DEMO.md](docs/DEMO.md))
+
+## Milestone 2 — Perception and intelligence 🟡
+- ✅ Shot (hard cut) detection, black, freeze, motion, exposure per shot
+- ✅ Scene-aware sheets (one frame per shot), hierarchical inspection (shots → range → frames)
+- ✅ Persistent content-addressed analysis cache (analyses, frames, previews)
+- ✅ Waveforms, silence detection, sample peak, clipping, BS.1770 integrated loudness
+- ✅ Agent-authored annotations; tag/text queries
+- ⬜ Optional transcription backend (whisper.cpp), word timestamps, `CUT_IN_SPEECH` lint
+- ⬜ Dissolve/fade detection, blur metric
+- ⬜ Cross-project annotation library keyed by fingerprint; SQLite index when needed
+
+## Milestone 3 — Nonlinear editing ⬜
+- ⬜ Multiple video/audio tracks, overlays, music bed, audio mixing and ducking
+- ⬜ Transitions (crossfade), speed changes, crop/scale/position, text and subtitles (rendered by Cinecut, not `drawtext`)
+- ⬜ Ripple/roll/slip edits, markers, nested sequences
+- ⬜ Revision-aware incremental render planning
+
+## Milestone 4 — Professional workflow ⬜
+- ⬜ Proxy media, segment render cache
+- ⬜ Color adjustments and color management (currently SDR passthrough, no conversion)
+- ⬜ Keyframes, loudness normalization targets, beat/music timing
+- ⬜ OpenTimelineIO export, SRT/WebVTT, EDL
+- ⬜ Agent benchmark against raw FFmpeg on licensed real footage
+
+## Milestone 5 — Performance and distribution ⬜
+- ⬜ Profiling; hardware decode for analysis; native bindings evaluation
+- ⬜ Release binaries and install scripts (macOS, Linux, Windows)
+- ⬜ MCP 2026-07-28 (`server/discover`) support; persistent checkpoints
+- ⬜ Stable API and project schema

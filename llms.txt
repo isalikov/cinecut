@@ -1,0 +1,23 @@
+# Cinecut
+
+> Headless, agent-native video editing engine in Rust: perception (labelled frames, shot detection, waveforms, loudness), a frame-accurate non-destructive timeline edited with the Cine-Pipe language, transactional state, verified FFmpeg rendering, an MCP server and a CLI.
+
+## Start here
+- [SKILL.md](SKILL.md): how an agent edits video with Cinecut, in one page
+- [README.md](README.md): overview, install, quickstart, measured benchmarks
+- [AGENTS.md](AGENTS.md): MCP registration and development rules
+
+## Reference
+- [docs/LANGUAGE.md](docs/LANGUAGE.md): Cine-Pipe syntax, builtins, errors, grammar
+- [grammar/cine_pipe.gbnf](grammar/cine_pipe.gbnf): GBNF grammar for constrained decoding
+- [docs/MCP.md](docs/MCP.md): tools, arguments, replies, images, cancellation
+- [docs/PERCEPTION.md](docs/PERCEPTION.md): watch modes, sampling, analysis, annotations
+- [docs/PROJECT_FORMAT.md](docs/PROJECT_FORMAT.md): project file and time semantics
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): crates and boundaries
+- [docs/DECISIONS.md](docs/DECISIONS.md): design decisions and trade-offs
+
+## Status
+- [ROADMAP.md](ROADMAP.md): milestones and feature status
+- [docs/STATUS.md](docs/STATUS.md): what is done, what is next, how to resume
+- [docs/DEMO.md](docs/DEMO.md): recorded agent editing session over MCP
+- [benchmarks/README.md](benchmarks/README.md): benchmark method and results

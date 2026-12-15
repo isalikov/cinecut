@@ -1,0 +1,18 @@
+//! cinecut-media: the replaceable media backend (FFmpeg/FFprobe subprocesses).
+//!
+//! Cinecut owns timeline semantics, validation and render planning (`cinecut-core`); this
+//! crate only executes: probing (`probe`), frame and sample decoding for perception
+//! (`decode`), and compiling/executing/verifying render plans (`render`). All processes run
+//! through `process`, which never uses a shell and enforces timeouts and cancellation.
+
+pub mod backend;
+pub mod decode;
+pub mod error;
+pub mod probe;
+pub mod process;
+pub mod render;
+
+pub use backend::{Backend, Capabilities};
+pub use error::MediaError;
+pub use process::CancelToken;
+pub use render::{Profile, RenderReport};

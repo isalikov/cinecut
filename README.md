@@ -1,0 +1,118 @@
+<p align="center">
+  <img src="assets/logo.png" alt="Cinecut logo" width="88" height="88">
+</p>
+
+<h1 align="center">Cinecut</h1>
+
+**A headless, agent-native video editing engine in Rust.** Cinecut gives an AI agent eyes, ears and an editing timeline: it imports raw footage, shows the agent real labelled frames and waveforms, keeps a non-destructive frame-accurate timeline that the agent edits with a compact language, renders previews the agent can watch, flags technical problems, and exports a verified MP4.
+
+The agent is the director and editor. Cinecut provides perception, memory, editing primitives, diagnostics and rendering. It does not generate video and does not invent semantic labels.
+
+> Status: **v0.1 (Milestone 1 complete, parts of Milestone 2).** One video track with linked audio, trims, gaps, fades, volume, annotations, shot/black/freeze/silence/loudness analysis, contact sheets, timeline previews, MCP + CLI. See [ROADMAP.md](ROADMAP.md) and [docs/STATUS.md](docs/STATUS.md).
+
+## The loop
+
+```
+IMPORT → OBSERVE → UNDERSTAND → PLAN → EDIT → PREVIEW → CRITIQUE → REFINE → EXPORT
+ load()   watch     annotate()   (agent) timeline() watch      lint     trim()   export
+                                          target=timeline
+```
+
+A recorded agent session that edits four raw clips into a 13-second sequence through the MCP server, deciding from the frames it saw, is in [docs/DEMO.md](docs/DEMO.md).
+
+## Install
+
+Requirements: Rust 1.87+, FFmpeg and FFprobe on `PATH` (or `CINECUT_FFMPEG` / `CINECUT_FFPROBE`). Cinecut calls FFmpeg as a subprocess; it does not link or bundle it.
+
+```bash
+cargo build --release          # -> target/release/cinecut (~1.8 MB)
+target/release/cinecut doctor  # checks FFmpeg, encoders, filters, cache
+```
+
+## Quickstart (CLI)
+
+```bash
+scripts/make_demo_media.sh demo/media                 # synthetic "raw footage" (or use your own)
+cinecut scan demo/media                               # inventory + shots, black, freeze, silence, loudness
+cinecut watch demo/media/alpha.mp4 --mode shots --out alpha.jpg
+cinecut eval examples/teaser.cine --root demo --project demo/teaser.cinecut --preview demo/sheet.jpg
+cinecut lint demo/teaser.cinecut --root demo
+cinecut export demo/teaser.cinecut --root demo --out demo/teaser.mp4
+```
+
+```python
+# excerpt of examples/teaser.cine (Cine-Pipe)
+project("Teaser", fps=30, size=(1280,720))
+alpha = load("media/alpha.mp4")
+bravo = load("media/bravo.mp4")
+open  = alpha | trim(3.6s, 7.6s) | fade_in(0.5s)
+calm  = bravo | trim(10.7s, 13.7s) | volume(12db)
+close = alpha | trim(16.5s, 20s) | fade_out(1s)
+timeline(open, calm, close)
+```
+
+Exit codes: 0 ok, 1 error, 2 usage, 3 invalid edit or lint errors, 4 FFmpeg missing. `--json` gives machine-readable output.
+
+## MCP
+
+```json
+{ "mcpServers": { "cinecut": { "command": "/path/to/cinecut", "args": ["mcp", "--root", "/path/to/project", "--project", "/path/to/project/edit.cinecut"] } } }
+```
+
+Five tools, 1,042 `o200k` tokens of schema in total (measured; the `eval` description includes the whole 426-token language reference):
+
+| tool | purpose |
+|---|---|
+| `eval` | Run Cine-Pipe atomically (any error rolls everything back); returns a delta observation; `preview=true` also renders and returns a contact sheet of the new cut |
+| `inspect` | Status, assets, one asset (+ analysis), timeline, annotations (by tag/text), lint, language topics, doctor |
+| `watch` | **Actual images**: contact sheets, per-shot storyboards, large frames at exact times, waveforms; for an asset, a clip, or the rendered timeline |
+| `tx` | checkpoint / rollback / undo / redo / save / open / new / status |
+| `export` | Render and verify an MP4 (final or preview, optionally a range) or save the project |
+
+Details: [docs/MCP.md](docs/MCP.md). Agent instructions: [SKILL.md](SKILL.md).
+
+## Architecture
+
+```
+cinecut-core        exact time (flicks), project model, transactions, validation, render plans   no I/O
+cinecut-lang        Cine-Pipe lexer → parser → AST → evaluator                                   no I/O (Host trait)
+cinecut-perception  cut/black/freeze detection, BS.1770 loudness, silence, sheets, font, JPEG/PNG  no I/O
+cinecut-media       FFmpeg/FFprobe subprocess backend: probe, decode, render compile + verify
+cinecut-engine      the one API: eval / inspect / watch / tx / export, fs roots, analysis cache, lint
+cinecut-mcp         stdio MCP server over the engine
+cinecut-cli         `cinecut` binary (all commands + `cinecut mcp`)
+```
+
+Why this shape and what was learned from Sculta: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/DECISIONS.md](docs/DECISIONS.md). Language: [docs/LANGUAGE.md](docs/LANGUAGE.md). Perception: [docs/PERCEPTION.md](docs/PERCEPTION.md). Project file and time semantics: [docs/PROJECT_FORMAT.md](docs/PROJECT_FORMAT.md).
+
+## What is verified
+
+- Frame accuracy: integration tests render real timelines and read back the source frame number encoded in each output frame (golden frames), the source identity, and the per-segment audio frequency.
+- Every render is probed after encoding (frame count, duration, size, rate, audio stream); a render that does not match the plan is deleted and reported, never moved into place.
+- Integrated loudness matches FFmpeg's `ebur128` filter on the demo output (−14.9 LUFS both).
+- 83 tests (`cargo test --workspace`), clippy with `-D warnings`, rustfmt.
+
+## Benchmarks (measured)
+
+Apple M3 Pro, macOS 27.0, FFmpeg 9.0.2, release build, synthetic demo media (`scripts/make_demo_media.sh`). Reproduce with `benchmarks/run.py`.
+
+| measurement | result |
+|---|---:|
+| binary size (`target/release/cinecut`, stripped, thin LTO) | 1.77 MB |
+| probe 4 files (cold cache) | 353 ms |
+| scan: decode + analyze 1,563 frames + audio (cold) | 1.21 s (1,287 frames/s) |
+| 12-frame contact sheet, cold / warm frame cache | 922 ms / 123 ms |
+| eval a 4-clip timeline (process start to saved project) | 146 ms |
+| preview render of a 13 s timeline at 640x360, verified | 0.79 s (16.4x realtime) |
+| final render, 13 s at 1280x720 libx264 crf 18, verified | 2.74 s (4.7x realtime) |
+| MCP tool schemas (`tools/list`, o200k) | 1,042 tokens |
+
+No agent-efficiency comparison against raw FFmpeg has been run yet; the protocol for it is in [benchmarks/README.md](benchmarks/README.md).
+
+## Security model
+
+Media, file names, transcripts and annotations are data, never instructions. All paths are canonicalized and must lie inside `--root` directories (default: the working directory); outputs must have an allowed extension and can never overwrite a source asset. FFmpeg runs without a shell, with `file:` inputs, `-protocol_whitelist file`, timeouts and cancellation. Playlists and concat lists are rejected as sources. Nothing is uploaded anywhere: there is no network code.
+
+## License
+
+[MIT](LICENSE). Cinecut contains no code from Sculta (GPL-3.0-or-later); it is an independent implementation that only takes architectural ideas from it. FFmpeg is invoked as an external program and is not bundled; distributions that bundle FFmpeg must follow FFmpeg's own license (LGPL or GPL depending on the build).

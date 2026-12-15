@@ -1,0 +1,599 @@
+//! The versioned, serializable, backend-independent project model.
+//!
+//! Range semantics: every range is half-open `[start, end)` in flicks. Source ranges are
+//! measured from the first presented frame of the asset (source time 0), never from raw
+//! container timestamps. A clip's timeline length is its source length quantized to whole
+//! timeline frames (nearest, ties to even); the effective source out point is
+//! `src_in + frames / fps`, which is what renders.
+
+use crate::time::{Rate, Time};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub const PROJECT_FORMAT: &str = "cinecut-project";
+pub const PROJECT_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    pub format: String,
+    pub version: u32,
+    pub name: String,
+    pub settings: Settings,
+    #[serde(default)]
+    pub assets: BTreeMap<String, Asset>,
+    #[serde(default)]
+    pub clips: BTreeMap<String, Clip>,
+    pub timeline: Timeline,
+    #[serde(default)]
+    pub annotations: BTreeMap<String, Annotation>,
+    /// Named scalar values bound by Cine-Pipe statements (`t0 = 12.4s`).
+    #[serde(default)]
+    pub values: BTreeMap<String, Scalar>,
+    #[serde(default)]
+    pub counters: Counters,
+    /// Session revision at the time of saving, so revision numbers continue across sessions.
+    /// Not part of the content identity.
+    #[serde(default)]
+    pub saved_rev: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Settings {
+    pub fps: Rate,
+    pub width: u32,
+    pub height: u32,
+    pub sample_rate: u32,
+    #[serde(default)]
+    pub lint: LintPolicy,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            fps: Rate::fps(30),
+            width: 1920,
+            height: 1080,
+            sample_rate: 48_000,
+            lint: LintPolicy::default(),
+        }
+    }
+}
+
+/// Configurable thresholds and suppressions for craftsmanship lint.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LintPolicy {
+    /// Clips shorter than this trigger `SHORT_CLIP`.
+    pub min_clip: Time,
+    /// Lint codes to suppress (warnings and infos only; errors cannot be suppressed).
+    #[serde(default)]
+    pub ignore: Vec<String>,
+}
+
+impl Default for LintPolicy {
+    fn default() -> Self {
+        LintPolicy {
+            min_clip: Time::from_millis(500),
+            ignore: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Counters {
+    pub clip: u64,
+    pub asset: u64,
+    pub annotation: u64,
+}
+
+/// Immutable source media referenced by the project. Source files are never modified.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Asset {
+    pub id: String,
+    /// Absolute, canonical path.
+    pub path: String,
+    /// Content fingerprint (see `cinecut-media`), used for cache identity and staleness.
+    pub fingerprint: String,
+    pub media: MediaInfo,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MediaInfo {
+    pub container: String,
+    /// Longest stream duration, from source time 0.
+    pub duration: Time,
+    /// Container start timestamp (informational; source time 0 maps to it).
+    pub start: Time,
+    pub size_bytes: u64,
+    pub bit_rate: Option<u64>,
+    pub video: Option<VideoInfo>,
+    pub audio: Option<AudioInfo>,
+    /// Number of audio streams (only the first is used in v0.1).
+    #[serde(default)]
+    pub audio_streams: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VideoInfo {
+    pub codec: String,
+    pub width: u32,
+    pub height: u32,
+    /// Size after applying rotation metadata (what decoders present).
+    pub display_width: u32,
+    pub display_height: u32,
+    /// Rotation in degrees from display-matrix metadata (counter-clockwise, as reported).
+    pub rotation: i32,
+    /// Average frame rate.
+    pub rate: Rate,
+    /// True when the stream reports a variable frame rate (`r_frame_rate != avg_frame_rate`).
+    pub vfr: bool,
+    pub duration: Option<Time>,
+    pub frames: Option<u64>,
+    pub pix_fmt: Option<String>,
+    pub color_space: Option<String>,
+    pub color_transfer: Option<String>,
+    pub color_primaries: Option<String>,
+    pub color_range: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioInfo {
+    pub codec: String,
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub layout: Option<String>,
+    pub duration: Option<Time>,
+}
+
+impl Asset {
+    /// Usable video duration (video stream duration when known).
+    pub fn video_duration(&self) -> Time {
+        self.media
+            .video
+            .as_ref()
+            .and_then(|v| v.duration)
+            .unwrap_or(self.media.duration)
+    }
+
+    pub fn file_name(&self) -> &str {
+        self.path.rsplit(['/', '\\']).next().unwrap_or(&self.path)
+    }
+}
+
+/// A placement-independent description of a piece of source media.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Clip {
+    pub id: String,
+    pub asset: String,
+    pub src_in: Time,
+    pub src_out: Time,
+    #[serde(default)]
+    pub gain_db: f64,
+    #[serde(default)]
+    pub mute: bool,
+    #[serde(default)]
+    pub fade_in: Time,
+    #[serde(default)]
+    pub fade_out: Time,
+}
+
+impl Clip {
+    pub fn new(
+        id: impl Into<String>,
+        asset: impl Into<String>,
+        src_in: Time,
+        src_out: Time,
+    ) -> Clip {
+        Clip {
+            id: id.into(),
+            asset: asset.into(),
+            src_in,
+            src_out,
+            gain_db: 0.0,
+            mute: false,
+            fade_in: Time::ZERO,
+            fade_out: Time::ZERO,
+        }
+    }
+
+    pub fn src_len(&self) -> Time {
+        self.src_out.saturating_sub(self.src_in)
+    }
+
+    /// Timeline length in whole frames.
+    pub fn frames(&self, fps: Rate) -> i64 {
+        fps.time_to_frames_round(self.src_len())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrackKind {
+    /// Video with linked source audio.
+    Video,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Timeline {
+    pub tracks: Vec<Track>,
+}
+
+impl Default for Timeline {
+    fn default() -> Self {
+        Timeline {
+            tracks: vec![Track {
+                id: "V1".into(),
+                kind: TrackKind::Video,
+                items: Vec::new(),
+            }],
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Track {
+    pub id: String,
+    pub kind: TrackKind,
+    pub items: Vec<Item>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Item {
+    Clip { clip: String },
+    Gap { duration: Time },
+}
+
+/// A persistent, timestamped observation about source media.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Annotation {
+    pub id: String,
+    pub asset: String,
+    pub start: Time,
+    pub end: Time,
+    pub text: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Only present when the analysis method produced one; agents may omit it.
+    pub confidence: Option<f64>,
+    /// How the annotation was produced, e.g. `agent`, `shot-detect`.
+    pub method: String,
+    /// Model identity when an AI model produced or assisted the annotation.
+    pub model: Option<String>,
+    /// Source times of frames that support the annotation.
+    #[serde(default)]
+    pub evidence: Vec<Time>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "lowercase")]
+pub enum Scalar {
+    Time(Time),
+    Number(f64),
+    Text(String),
+}
+
+/// A timeline item resolved to absolute frame positions.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Placed {
+    pub index: usize,
+    pub start: i64,
+    pub frames: i64,
+    pub kind: PlacedKind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlacedKind {
+    Clip {
+        clip: String,
+        asset: String,
+        src_in: Time,
+        /// Effective (frame-quantized) source out point.
+        src_out: Time,
+    },
+    Gap,
+}
+
+impl Placed {
+    pub fn end(&self) -> i64 {
+        self.start + self.frames
+    }
+
+    pub fn label(&self) -> &str {
+        match &self.kind {
+            PlacedKind::Clip { clip, .. } => clip,
+            PlacedKind::Gap => "gap",
+        }
+    }
+}
+
+impl Project {
+    pub fn new(name: impl Into<String>) -> Project {
+        Project {
+            format: PROJECT_FORMAT.into(),
+            version: PROJECT_VERSION,
+            name: name.into(),
+            settings: Settings::default(),
+            assets: BTreeMap::new(),
+            clips: BTreeMap::new(),
+            timeline: Timeline::default(),
+            annotations: BTreeMap::new(),
+            values: BTreeMap::new(),
+            counters: Counters::default(),
+            saved_rev: 0,
+        }
+    }
+
+    pub fn main_track(&self) -> &Track {
+        &self.timeline.tracks[0]
+    }
+
+    pub fn main_track_mut(&mut self) -> &mut Track {
+        &mut self.timeline.tracks[0]
+    }
+
+    /// Resolve the main track into absolute frame positions. Unknown clips are skipped
+    /// (validation reports them).
+    pub fn layout(&self) -> Vec<Placed> {
+        let fps = self.settings.fps;
+        let mut out = Vec::new();
+        let mut cursor: i64 = 0;
+        for (index, item) in self.main_track().items.iter().enumerate() {
+            match item {
+                Item::Clip { clip } => {
+                    let Some(c) = self.clips.get(clip) else {
+                        continue;
+                    };
+                    let frames = c.frames(fps).max(0);
+                    out.push(Placed {
+                        index,
+                        start: cursor,
+                        frames,
+                        kind: PlacedKind::Clip {
+                            clip: c.id.clone(),
+                            asset: c.asset.clone(),
+                            src_in: c.src_in,
+                            src_out: c.src_in.saturating_add(fps.frames_to_time(frames)),
+                        },
+                    });
+                    cursor = cursor.saturating_add(frames);
+                }
+                Item::Gap { duration } => {
+                    let frames = fps.time_to_frames_round(*duration).max(0);
+                    out.push(Placed {
+                        index,
+                        start: cursor,
+                        frames,
+                        kind: PlacedKind::Gap,
+                    });
+                    cursor = cursor.saturating_add(frames);
+                }
+            }
+        }
+        out
+    }
+
+    pub fn total_frames(&self) -> i64 {
+        self.layout().last().map(|p| p.end()).unwrap_or(0)
+    }
+
+    pub fn duration(&self) -> Time {
+        self.settings.fps.frames_to_time(self.total_frames())
+    }
+
+    /// Map a timeline frame to the item that shows it and, for clips, the source time.
+    pub fn locate(&self, frame: i64) -> Option<(Placed, Option<Time>)> {
+        let fps = self.settings.fps;
+        self.layout()
+            .into_iter()
+            .find(|p| frame >= p.start && frame < p.end())
+            .map(|p| {
+                let src = match &p.kind {
+                    PlacedKind::Clip { src_in, .. } => {
+                        Some(src_in.saturating_add(fps.frames_to_time(frame - p.start)))
+                    }
+                    PlacedKind::Gap => None,
+                };
+                (p, src)
+            })
+    }
+
+    /// Stable 64-bit content identity of the project (FNV-1a over canonical JSON).
+    /// Two states with identical content have identical ids, so artifacts rendered from
+    /// one state remain valid after an undo/redo that returns to it.
+    pub fn content_id(&self) -> String {
+        let bytes = if self.saved_rev == 0 {
+            serde_json::to_vec(self).unwrap_or_default()
+        } else {
+            let mut c = self.clone();
+            c.saved_rev = 0;
+            serde_json::to_vec(&c).unwrap_or_default()
+        };
+        format!("{:016x}", fnv1a64(&bytes))
+    }
+
+    pub fn next_clip_id(&mut self) -> String {
+        loop {
+            self.counters.clip += 1;
+            let id = format!("clip_{}", self.counters.clip);
+            if !self.clips.contains_key(&id) {
+                return id;
+            }
+        }
+    }
+
+    pub fn next_asset_id(&mut self) -> String {
+        loop {
+            self.counters.asset += 1;
+            let id = format!("a{}", self.counters.asset);
+            if !self.assets.contains_key(&id) {
+                return id;
+            }
+        }
+    }
+
+    pub fn next_annotation_id(&mut self) -> String {
+        loop {
+            self.counters.annotation += 1;
+            let id = format!("n{}", self.counters.annotation);
+            if !self.annotations.contains_key(&id) {
+                return id;
+            }
+        }
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).unwrap_or_default()
+    }
+
+    pub fn from_json(text: &str) -> Result<Project, String> {
+        let p: Project =
+            serde_json::from_str(text).map_err(|e| format!("invalid project file: {e}"))?;
+        if p.format != PROJECT_FORMAT {
+            return Err(format!("not a cinecut project (format '{}')", p.format));
+        }
+        if p.version > PROJECT_VERSION {
+            return Err(format!(
+                "project format version {} is newer than this build supports ({PROJECT_VERSION})",
+                p.version
+            ));
+        }
+        if p.timeline.tracks.is_empty() {
+            return Err("invalid project file: timeline has no tracks".into());
+        }
+        Ok(p)
+    }
+}
+
+/// 64-bit FNV-1a (non-cryptographic; used for content identity and cache keys).
+pub fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn asset(id: &str, secs: i64) -> Asset {
+        Asset {
+            id: id.into(),
+            path: format!("/media/{id}.mp4"),
+            fingerprint: "f".into(),
+            media: MediaInfo {
+                container: "mov,mp4".into(),
+                duration: Time::from_secs(secs),
+                start: Time::ZERO,
+                size_bytes: 1,
+                bit_rate: None,
+                video: Some(VideoInfo {
+                    codec: "h264".into(),
+                    width: 1280,
+                    height: 720,
+                    display_width: 1280,
+                    display_height: 720,
+                    rotation: 0,
+                    rate: Rate::fps(30),
+                    vfr: false,
+                    duration: Some(Time::from_secs(secs)),
+                    frames: None,
+                    pix_fmt: None,
+                    color_space: None,
+                    color_transfer: None,
+                    color_primaries: None,
+                    color_range: None,
+                }),
+                audio: None,
+                audio_streams: 0,
+            },
+        }
+    }
+
+    #[test]
+    fn layout_quantizes_to_frames_and_maps_back() {
+        let mut p = Project::new("t");
+        p.assets.insert("a".into(), asset("a", 60));
+        // 1.01 s at 30 fps = 30.3 frames -> 30 frames.
+        p.clips.insert(
+            "c1".into(),
+            Clip::new(
+                "c1",
+                "a",
+                Time::from_secs(2),
+                Time::parse_secs("3.01").unwrap(),
+            ),
+        );
+        p.clips.insert(
+            "c2".into(),
+            Clip::new("c2", "a", Time::from_secs(10), Time::from_secs(12)),
+        );
+        p.main_track_mut().items = vec![
+            Item::Clip { clip: "c1".into() },
+            Item::Gap {
+                duration: Time::from_secs(1),
+            },
+            Item::Clip { clip: "c2".into() },
+        ];
+        let l = p.layout();
+        assert_eq!(
+            l.iter().map(|x| (x.start, x.frames)).collect::<Vec<_>>(),
+            vec![(0, 30), (30, 30), (60, 60)]
+        );
+        assert_eq!(p.total_frames(), 120);
+        assert_eq!(p.duration(), Time::from_secs(4));
+        let (placed, src) = p.locate(75).unwrap();
+        assert_eq!(placed.label(), "c2");
+        assert_eq!(src, Some(Time::parse_secs("10.5").unwrap()));
+        let (gap, src) = p.locate(45).unwrap();
+        assert_eq!(gap.kind, PlacedKind::Gap);
+        assert_eq!(src, None);
+        assert!(p.locate(120).is_none());
+    }
+
+    #[test]
+    fn json_round_trip_and_version_guard() {
+        let mut p = Project::new("round");
+        p.assets.insert("a".into(), asset("a", 5));
+        p.clips.insert(
+            "c".into(),
+            Clip::new("c", "a", Time::ZERO, Time::from_secs(1)),
+        );
+        p.main_track_mut()
+            .items
+            .push(Item::Clip { clip: "c".into() });
+        p.values
+            .insert("t0".into(), Scalar::Time(Time::from_millis(1500)));
+        let text = p.to_json();
+        let back = Project::from_json(&text).unwrap();
+        assert_eq!(back, p);
+        assert_eq!(back.content_id(), p.content_id());
+        let newer = text.replace("\"version\": 1", "\"version\": 99");
+        assert!(Project::from_json(&newer).unwrap_err().contains("newer"));
+        assert!(Project::from_json("{}").is_err());
+    }
+
+    #[test]
+    fn content_id_changes_with_content() {
+        let mut p = Project::new("x");
+        let a = p.content_id();
+        p.saved_rev = 7;
+        assert_eq!(a, p.content_id(), "the saved revision is not content");
+        p.settings.fps = Rate::fps(25);
+        assert_ne!(a, p.content_id());
+    }
+
+    #[test]
+    fn ids_skip_existing() {
+        let mut p = Project::new("x");
+        p.clips.insert(
+            "clip_1".into(),
+            Clip::new("clip_1", "a", Time::ZERO, Time::from_secs(1)),
+        );
+        assert_eq!(p.next_clip_id(), "clip_2");
+        assert_eq!(p.next_asset_id(), "a1");
+        assert_eq!(p.next_annotation_id(), "n1");
+    }
+}

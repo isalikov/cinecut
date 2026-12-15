@@ -1,0 +1,20 @@
+# The 13 s teaser from docs/DEMO.md. Media paths are relative to the project file's directory.
+#   scripts/make_demo_media.sh demo/media
+#   cinecut eval examples/teaser.cine --root demo --project demo/teaser.cinecut --preview demo/sheet.jpg
+#   cinecut export demo/teaser.cinecut --root demo --out demo/teaser.mp4
+project("Teaser", fps=30, size=(1280,720))
+
+alpha = load("media/alpha.mp4")      # black 0-1.5s, colour-bar slate 1.5-3.5s, fractal zoom after
+bravo = load("media/bravo.mp4")      # calm gradient; ambience drops out 6.05-8s
+charlie = load("media/charlie.mp4")  # cellular automaton; tone jumps to near full scale at 8s
+
+annotate(alpha, 1.5s, 3.5s, "colour-bar slate", tags=["slate", "unusable"])
+
+open    = alpha | trim(3.6s, 7.6s) | fade_in(0.5s)
+calm    = bravo | trim(10.7s, 13.7s) | volume(12db)
+texture = charlie | trim(1s, 3.5s) | volume(-10db)
+close   = alpha
+  | trim(16.5s, 20s)
+  | fade_out(1s)
+
+timeline(open, calm, texture, close)

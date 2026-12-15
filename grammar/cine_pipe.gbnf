@@ -1,0 +1,28 @@
+# Cine-Pipe v0.1 — GBNF grammar (llama.cpp / XGrammar / vLLM constrained decoding)
+# Mirrors crates/cinecut-lang/src/parser.rs. Pipe continuation lines start with optional
+# whitespace followed by "|".
+
+root      ::= (ws-nl stmt ws comment? nl)* ws-nl
+stmt      ::= ident ws "=" ws expr | expr
+expr      ::= sum (cont "|" ws ident ws args?)*
+cont      ::= ws | ws nl ws
+sum       ::= term (ws ("+" | "-") ws term)*
+term      ::= unary (ws ("*" | "/") ws unary)*
+unary     ::= "-" ws unary | atom
+atom      ::= clock | number | string | "true" | "false" | call | ident | list | tuple
+call      ::= ident ws args
+args      ::= "(" ws-in (arg (ws-in "," ws-in arg)* (ws-in ",")?)? ws-in ")"
+arg       ::= (ident ws "=" ws)? expr
+list      ::= "[" ws-in (expr (ws-in "," ws-in expr)* (ws-in ",")?)? ws-in "]"
+tuple     ::= "(" ws-in expr (ws-in "," ws-in expr)* (ws-in ",")? ws-in ")"
+number    ::= digits ("." digits)? unit? | "." digits unit?
+unit      ::= "s" | "ms" | "f" | "min" | "db" | "dB" | "%"
+clock     ::= digits ":" digits ("." digits)? (":" digits ("." digits)?)?
+digits    ::= [0-9]+
+string    ::= "\"" ([^"\\\n] | "\\" ["\\nt'])* "\"" | "'" ([^'\\\n] | "\\" ["\\nt'])* "'"
+ident     ::= [A-Za-z_] [A-Za-z0-9_]*
+comment   ::= "#" [^\n]*
+ws        ::= [ \t]*
+ws-in     ::= ([ \t\n] | comment)*
+ws-nl     ::= ([ \t\n] | comment)*
+nl        ::= "\n"

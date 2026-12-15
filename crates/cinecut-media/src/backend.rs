@@ -1,0 +1,161 @@
+//! FFmpeg/FFprobe discovery and capability detection.
+
+use crate::error::MediaError;
+use crate::process::{self, CancelToken, Limits};
+use serde::Serialize;
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+/// Filters the render planner and analyzers rely on.
+pub const REQUIRED_FILTERS: &[&str] = &[
+    "fps",
+    "scale",
+    "pad",
+    "setsar",
+    "format",
+    "trim",
+    "atrim",
+    "tpad",
+    "apad",
+    "aresample",
+    "aformat",
+    "concat",
+    "fade",
+    "afade",
+    "volume",
+    "color",
+    "anullsrc",
+    "setpts",
+    "asetpts",
+    "showinfo",
+];
+
+/// H.264 encoders in order of preference, then a universally available fallback.
+pub const VIDEO_ENCODERS: &[&str] = &[
+    "libx264",
+    "h264_videotoolbox",
+    "libopenh264",
+    "h264_mf",
+    "mpeg4",
+];
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Capabilities {
+    pub ffmpeg: String,
+    pub ffprobe: String,
+    pub version: String,
+    pub video_encoder: Option<String>,
+    pub aac: bool,
+    pub missing_filters: Vec<String>,
+}
+
+impl Capabilities {
+    pub fn can_render(&self) -> bool {
+        self.video_encoder.is_some() && self.aac && self.missing_filters.is_empty()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Backend {
+    pub ffmpeg: PathBuf,
+    pub ffprobe: PathBuf,
+    pub caps: Capabilities,
+}
+
+fn exe_name(base: &str) -> String {
+    if cfg!(windows) {
+        format!("{base}.exe")
+    } else {
+        base.to_string()
+    }
+}
+
+/// Locate an executable: explicit env override (`CINECUT_FFMPEG` / `CINECUT_FFPROBE`), then
+/// `PATH`.
+pub fn find_tool(base: &str, env_var: &str) -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os(env_var) {
+        let p = PathBuf::from(p);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let name = exe_name(base);
+    std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|d| d.join(&name))
+            .find(|p| p.is_file())
+    })
+}
+
+fn args(list: &[&str]) -> Vec<OsString> {
+    list.iter().map(OsString::from).collect()
+}
+
+fn text_of(program: &Path, list: &[&str]) -> Result<String, MediaError> {
+    let (out, fin) = process::run(program, &args(list), Limits::secs(20), &CancelToken::new())?;
+    process::check(&fin, &format!("{} {}", program.display(), list.join(" ")))?;
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+impl Backend {
+    pub fn detect() -> Result<Backend, MediaError> {
+        let ffmpeg = find_tool("ffmpeg", "CINECUT_FFMPEG").ok_or_else(|| {
+            MediaError::Missing(
+                "ffmpeg not found on PATH (install FFmpeg or set CINECUT_FFMPEG)".into(),
+            )
+        })?;
+        let ffprobe = find_tool("ffprobe", "CINECUT_FFPROBE").ok_or_else(|| {
+            MediaError::Missing(
+                "ffprobe not found on PATH (install FFmpeg or set CINECUT_FFPROBE)".into(),
+            )
+        })?;
+        let version_text = text_of(&ffmpeg, &["-hide_banner", "-version"])?;
+        let version = version_text
+            .lines()
+            .next()
+            .and_then(|l| l.strip_prefix("ffmpeg version "))
+            .map(|v| v.split_whitespace().next().unwrap_or(v).to_string())
+            .unwrap_or_else(|| "unknown".into());
+        let encoders = text_of(&ffmpeg, &["-hide_banner", "-encoders"])?;
+        let enc_names: BTreeSet<&str> = encoders
+            .lines()
+            .filter_map(|l| l.split_whitespace().nth(1))
+            .collect();
+        let filters = text_of(&ffmpeg, &["-hide_banner", "-filters"])?;
+        let filter_names: BTreeSet<&str> = filters
+            .lines()
+            .filter_map(|l| l.split_whitespace().nth(1))
+            .collect();
+        let video_encoder = VIDEO_ENCODERS
+            .iter()
+            .find(|e| enc_names.contains(**e))
+            .map(|s| s.to_string());
+        let missing_filters = REQUIRED_FILTERS
+            .iter()
+            .filter(|f| !filter_names.contains(**f))
+            .map(|s| s.to_string())
+            .collect();
+        let caps = Capabilities {
+            ffmpeg: ffmpeg.display().to_string(),
+            ffprobe: ffprobe.display().to_string(),
+            version,
+            video_encoder,
+            aac: enc_names.contains("aac"),
+            missing_filters,
+        };
+        Ok(Backend {
+            ffmpeg,
+            ffprobe,
+            caps,
+        })
+    }
+
+    /// Input argument for a local file. The `file:` protocol prefix stops FFmpeg from
+    /// interpreting names such as `http://...`, `concat:...` or `-x` as URLs or options.
+    pub fn input(path: &Path) -> OsString {
+        let mut s = OsString::from("file:");
+        s.push(path.as_os_str());
+        s
+    }
+}

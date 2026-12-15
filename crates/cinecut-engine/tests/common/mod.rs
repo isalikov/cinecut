@@ -1,0 +1,173 @@
+//! Synthetic, reproducible media fixtures generated with FFmpeg test sources.
+//!
+//! - `red.mp4` / `blue.mp4`: 320x180, 30 fps, 4 s. The top half encodes the source frame
+//!   number as 8 black/white blocks (bit 0 on the left); the bottom half is a solid color that
+//!   identifies the file. Audio: a 440 Hz (red) or 880 Hz (blue) sine at 48 kHz.
+//! - `shots.mp4`: 320x180, 30 fps, 8 s with hard cuts at 2 s, 3 s and 5 s: moving test
+//!   pattern [0,2), black [2,3), static bars [3,5), zooming fractal [5,8). Audio: 440 Hz,
+//!   silence [2,3), 660 Hz.
+//! - `pal43.mp4`: 640x480 (4:3), 25 fps, 3 s, no audio.
+
+#![allow(
+    dead_code,
+    reason = "each integration test binary uses a different subset"
+)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+
+pub fn ffmpeg_available() -> bool {
+    let ok = Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+        && Command::new("ffprobe")
+            .arg("-version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+    if !ok && std::env::var("CINECUT_REQUIRE_FFMPEG").is_ok() {
+        panic!("CINECUT_REQUIRE_FFMPEG is set but ffmpeg/ffprobe are not available");
+    }
+    if !ok {
+        eprintln!(
+            "SKIPPED: ffmpeg/ffprobe not found (set CINECUT_REQUIRE_FFMPEG=1 to fail instead)"
+        );
+    }
+    ok
+}
+
+fn run(args: &[&str]) {
+    let out = Command::new("ffmpeg")
+        .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"])
+        .args(args)
+        .output()
+        .expect("spawn ffmpeg");
+    assert!(
+        out.status.success(),
+        "ffmpeg {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn framecode(color: &str) -> String {
+    format!(
+        "color=c={color}:s=320x180:r=30:d=4,format=yuv444p,geq=lum='if(lt(Y,H/2),255*mod(floor(N/pow(2,floor(X*8/W))),2),lum(X,Y))':cb='if(lt(Y,H/2),128,cb(X,Y))':cr='if(lt(Y,H/2),128,cr(X,Y))'"
+    )
+}
+
+pub fn fixtures() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("cinecut-fixtures-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("fixture dir");
+        let enc = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k"];
+        for (name, color, freq) in [("red", "red", 440), ("blue", "blue", 880)] {
+            let out = dir.join(format!("{name}.mp4"));
+            let mut args: Vec<String> = vec!["-f".into(), "lavfi".into(), "-i".into(), framecode(color), "-f".into(), "lavfi".into(), "-i".into()];
+            args.push(format!("sine=f={freq}:sample_rate=48000:d=4"));
+            args.extend(enc.iter().map(|s| s.to_string()));
+            args.extend(["-shortest".into(), out.to_string_lossy().into_owned()]);
+            run(&args.iter().map(|s| s.as_str()).collect::<Vec<_>>());
+        }
+        let shots = dir.join("shots.mp4");
+        let graph = "[0:v][1:v][2:v][3:v]concat=n=4:v=1:a=0,format=yuv420p[v];[4:a][5:a][6:a]concat=n=3:v=0:a=1[a]";
+        let mut args: Vec<String> = Vec::new();
+        for src in [
+            "testsrc2=s=320x180:r=30:d=2",
+            "color=c=black:s=320x180:r=30:d=1",
+            "smptebars=s=320x180:r=30:d=2",
+        ] {
+            args.extend(["-f".into(), "lavfi".into(), "-i".into(), src.into()]);
+        }
+        args.extend(["-f".into(), "lavfi".into(), "-t".into(), "3".into(), "-i".into(), "mandelbrot=s=320x180:r=30".into()]);
+        for src in ["sine=f=440:sample_rate=48000:d=2", "anullsrc=r=48000:cl=mono:d=1", "sine=f=660:sample_rate=48000:d=5"] {
+            args.extend(["-f".into(), "lavfi".into(), "-i".into(), src.into()]);
+        }
+        args.extend(["-filter_complex".into(), graph.into(), "-map".into(), "[v]".into(), "-map".into(), "[a]".into()]);
+        args.extend(enc.iter().map(|s| s.to_string()));
+        args.push(shots.to_string_lossy().into_owned());
+        run(&args.iter().map(|s| s.as_str()).collect::<Vec<_>>());
+        let pal = dir.join("pal43.mp4");
+        run(&["-f", "lavfi", "-i", "testsrc=s=640x480:r=25:d=3", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", &pal.to_string_lossy()]);
+        dir
+    })
+}
+
+/// A fresh working directory containing copies of (links to) the fixtures.
+pub fn workdir(tag: &str) -> PathBuf {
+    let src = fixtures();
+    let dir = std::env::temp_dir().join(format!("cinecut-it-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("workdir");
+    for f in ["red.mp4", "blue.mp4", "shots.mp4", "pal43.mp4"] {
+        std::fs::copy(src.join(f), dir.join(f)).expect("copy fixture");
+    }
+    dir.canonicalize().expect("canonical workdir")
+}
+
+/// Decode the frame code (top-half bit blocks) from an RGB frame.
+pub fn read_framecode(img: &cinecut_perception::Image) -> u32 {
+    let y = img.h / 4;
+    let mut n = 0;
+    for b in 0..8 {
+        let x = img.w * (2 * b + 1) / 16;
+        let [r, g, bl] = img.get(x, y);
+        let luma = (r as u32 * 299 + g as u32 * 587 + bl as u32 * 114) / 1000;
+        if luma > 128 {
+            n |= 1 << b;
+        }
+    }
+    n
+}
+
+/// "red", "blue" or "black" from the bottom-half color.
+pub fn read_color(img: &cinecut_perception::Image) -> &'static str {
+    let [r, g, b] = img.get(img.w / 2, img.h * 3 / 4);
+    if r > 150 && g < 90 && b < 90 {
+        "red"
+    } else if b > 150 && r < 90 && g < 90 {
+        "blue"
+    } else if r < 40 && g < 40 && b < 40 {
+        "black"
+    } else {
+        "other"
+    }
+}
+
+/// Dominant frequency estimate from zero crossings of mono f32 samples.
+pub fn zero_cross_hz(samples: &[f32], rate: u32) -> f64 {
+    let crossings = samples
+        .windows(2)
+        .filter(|w| (w[0] <= 0.0) != (w[1] <= 0.0))
+        .count();
+    crossings as f64 / 2.0 / (samples.len() as f64 / rate as f64)
+}
+
+/// Decode mono f32 audio of `[from, from+dur)` seconds from a file.
+pub fn decode_audio(path: &Path, from: f64, dur: f64) -> Vec<f32> {
+    let out = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            &format!("{from}"),
+            "-t",
+            &format!("{dur}"),
+            "-i",
+        ])
+        .arg(path)
+        .args(["-ac", "1", "-ar", "48000", "-f", "f32le", "pipe:1"])
+        .output()
+        .expect("decode audio");
+    out.stdout
+        .chunks_exact(4)
+        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .collect()
+}

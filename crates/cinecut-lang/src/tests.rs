@@ -1,0 +1,341 @@
+use super::*;
+use cinecut_core::project::{Asset, AudioInfo, Item, MediaInfo, Scalar, VideoInfo};
+use cinecut_core::time::{Rate, Time};
+use cinecut_core::validate;
+
+struct FakeHost {
+    imports: usize,
+    analyzed: bool,
+}
+
+impl FakeHost {
+    fn new() -> Self {
+        FakeHost {
+            imports: 0,
+            analyzed: true,
+        }
+    }
+}
+
+fn media(secs: i64) -> MediaInfo {
+    MediaInfo {
+        container: "mp4".into(),
+        duration: Time::from_secs(secs),
+        start: Time::ZERO,
+        size_bytes: 10,
+        bit_rate: None,
+        video: Some(VideoInfo {
+            codec: "h264".into(),
+            width: 1280,
+            height: 720,
+            display_width: 1280,
+            display_height: 720,
+            rotation: 0,
+            rate: Rate::fps(30),
+            vfr: false,
+            duration: Some(Time::from_secs(secs)),
+            frames: Some(secs as u64 * 30),
+            pix_fmt: None,
+            color_space: None,
+            color_transfer: None,
+            color_primaries: None,
+            color_range: None,
+        }),
+        audio: Some(AudioInfo {
+            codec: "aac".into(),
+            sample_rate: 48000,
+            channels: 2,
+            layout: None,
+            duration: None,
+        }),
+        audio_streams: 1,
+    }
+}
+
+impl Host for FakeHost {
+    fn import(&mut self, path: &str) -> Result<Asset, String> {
+        if path.contains("missing") {
+            return Err(format!("cannot open '{path}': no such file"));
+        }
+        self.imports += 1;
+        let secs = if path.contains("long") { 120 } else { 20 };
+        Ok(Asset {
+            id: String::new(),
+            path: format!("/media/{path}"),
+            fingerprint: format!("fp-{path}"),
+            media: media(secs),
+        })
+    }
+
+    fn shots(&mut self, _asset: &Asset) -> Option<Vec<(Time, Time)>> {
+        self.analyzed.then(|| {
+            vec![
+                (Time::ZERO, Time::from_secs(4)),
+                (Time::from_secs(4), Time::parse_secs("9.5").unwrap()),
+                (Time::parse_secs("9.5").unwrap(), Time::from_secs(20)),
+            ]
+        })
+    }
+}
+
+fn run(src: &str) -> Result<Outcome, String> {
+    eval_source(&Project::new("t"), src, &mut FakeHost::new())
+}
+
+const TRAVEL: &str = r#"
+project("Travel", fps=30, size=(1280,720))
+city = load("city.mp4")
+sea = load("sea.mp4")
+intro = city
+  | trim(12.4s, 17.4s)
+  | fade_in(0.5s)
+outro = sea | trim(8s, dur=8s) | fade_out(1.5s) | volume(-3db)
+timeline(intro, gap(1s), outro)
+"#;
+
+#[test]
+fn travel_example_builds_a_timeline() {
+    let out = run(TRAVEL).unwrap();
+    let p = &out.project;
+    assert_eq!(p.name, "Travel");
+    assert_eq!((p.settings.width, p.settings.height), (1280, 720));
+    assert_eq!(p.assets.len(), 2);
+    let intro = &p.clips["intro"];
+    assert_eq!(intro.src_in, Time::parse_secs("12.4").unwrap());
+    assert_eq!(intro.src_out, Time::parse_secs("17.4").unwrap());
+    assert_eq!(intro.fade_in, Time::from_millis(500));
+    let outro = &p.clips["outro"];
+    assert_eq!(
+        (outro.src_in, outro.src_out),
+        (Time::from_secs(8), Time::from_secs(16))
+    );
+    assert_eq!(outro.gain_db, -3.0);
+    assert_eq!(p.total_frames(), 150 + 30 + 240);
+    assert!(!validate::has_errors(&validate::validate(p)));
+}
+
+#[test]
+fn reassignment_updates_clip_in_place() {
+    let base = run(TRAVEL).unwrap().project;
+    let out = eval_source(&base, "intro = city | trim(13s, 16s)", &mut FakeHost::new()).unwrap();
+    let p = out.project;
+    assert_eq!(p.clips["intro"].src_in, Time::from_secs(13));
+    assert_eq!(
+        p.main_track().items[0],
+        Item::Clip {
+            clip: "intro".into()
+        },
+        "timeline keeps the stable id"
+    );
+    assert_eq!(p.total_frames(), 90 + 30 + 240);
+    let d = cinecut_core::diff::diff(&base, &p);
+    assert_eq!(d, vec!["~intro"]);
+}
+
+#[test]
+fn rerunning_a_script_is_idempotent() {
+    let first = run(TRAVEL).unwrap().project;
+    let mut host = FakeHost::new();
+    let second = eval_source(&first, TRAVEL, &mut host).unwrap().project;
+    assert_eq!(first, second);
+}
+
+#[test]
+fn clip_relative_trim_and_inline_clips() {
+    let out = run("a = load(\"a.mp4\")\nc = a | trim(2s, 10s)\nd = c | trim(1s, 3s)\ntimeline(d, a | trim(0, 1) | mute, a)").unwrap();
+    let p = out.project;
+    assert_eq!(
+        (p.clips["d"].src_in, p.clips["d"].src_out),
+        (Time::from_secs(3), Time::from_secs(5))
+    );
+    let items = &p.main_track().items;
+    assert_eq!(items.len(), 3);
+    let Item::Clip { clip } = &items[1] else {
+        panic!()
+    };
+    assert!(clip.starts_with("clip_"));
+    assert!(p.clips[clip].mute);
+    let Item::Clip { clip: whole } = &items[2] else {
+        panic!()
+    };
+    assert_eq!(p.clips[whole].src_out, Time::from_secs(20));
+}
+
+#[test]
+fn clock_frames_and_arithmetic() {
+    let out = run("a = load(\"a.mp4\")\nt0 = 00:12.5\nc = a | trim(t0, t0 + 45f)\nd = a | trim(1:00:00 - 59:50, dur=2 * 500ms)").unwrap();
+    let p = out.project;
+    assert_eq!(p.clips["c"].src_in, Time::parse_secs("12.5").unwrap());
+    assert_eq!(p.clips["c"].src_out, Time::parse_secs("14").unwrap());
+    assert_eq!(p.clips["d"].src_in, Time::from_secs(10));
+    assert_eq!(p.clips["d"].src_out, Time::from_secs(11));
+    assert_eq!(
+        p.values["t0"],
+        Scalar::Time(Time::parse_secs("12.5").unwrap())
+    );
+}
+
+#[test]
+fn edits_insert_remove_append() {
+    let base = run(TRAVEL).unwrap().project;
+    let src = "mid = city | trim(1s, 2s)\ninsert(mid, after=intro)\nremove(outro)\nappend(gap(2s))\nremove(2)";
+    let p = eval_source(&base, src, &mut FakeHost::new())
+        .unwrap()
+        .project;
+    let ids: Vec<String> = p
+        .main_track()
+        .items
+        .iter()
+        .map(|i| match i {
+            Item::Clip { clip } => clip.clone(),
+            Item::Gap { duration } => format!("gap {duration}"),
+        })
+        .collect();
+    assert_eq!(ids, vec!["intro", "gap 1s", "gap 2s"]);
+    assert!(
+        p.clips.contains_key("outro"),
+        "remove keeps the clip in the library"
+    );
+    let p2 = eval_source(&p, "del(intro)", &mut FakeHost::new())
+        .unwrap()
+        .project;
+    assert!(!p2.clips.contains_key("intro"));
+    assert_eq!(p2.main_track().items.len(), 2);
+}
+
+#[test]
+fn shots_select_indexed_ranges() {
+    let out = run("a = load(\"a.mp4\")\nc = a | shot(2)\nshots(a)").unwrap();
+    let c = &out.project.clips["c"];
+    assert_eq!(
+        (c.src_in, c.src_out),
+        (Time::from_secs(4), Time::parse_secs("9.5").unwrap())
+    );
+    assert!(
+        out.notes[0].starts_with("shots(a) = 3 [#1 00:00.000-00:04.000"),
+        "{:?}",
+        out.notes
+    );
+    let mut host = FakeHost {
+        imports: 0,
+        analyzed: false,
+    };
+    let err = eval_source(
+        &Project::new("t"),
+        "a = load(\"a.mp4\")\nc = a | shot(1)",
+        &mut host,
+    )
+    .unwrap_err();
+    assert!(err.contains("no shot index yet"), "{err}");
+    let err = run("a = load(\"a.mp4\")\nc = a | shot(9)").unwrap_err();
+    assert!(err.contains("has 3 shots"), "{err}");
+}
+
+#[test]
+fn annotations() {
+    let out = run("a = load(\"a.mp4\")\nbest = annotate(a, 2s, 5s, \"subject enters\", tags=[\"Action\"], confidence=0.9, evidence=[3s])\nc = a | trim(6s, 8s)\nannotate(c, \"b-roll\")").unwrap();
+    let p = out.project;
+    let best = &p.annotations["best"];
+    assert_eq!(
+        (best.start, best.end),
+        (Time::from_secs(2), Time::from_secs(5))
+    );
+    assert_eq!(best.tags, vec!["action"]);
+    assert_eq!(best.method, "agent");
+    assert_eq!(best.confidence, Some(0.9));
+    let other = p.annotations.values().find(|n| n.id != "best").unwrap();
+    assert_eq!(
+        (other.start, other.end),
+        (Time::from_secs(6), Time::from_secs(8))
+    );
+    assert!(
+        run("a = load(\"a.mp4\")\nannotate(a, 2s, 50s, \"x\")")
+            .unwrap_err()
+            .contains("must lie within")
+    );
+    assert!(
+        run("a = load(\"a.mp4\")\nannotate(a, 2s, 3s, \"x\", confidence=2)")
+            .unwrap_err()
+            .contains("0..1")
+    );
+}
+
+#[test]
+fn helpful_errors() {
+    let e = run("a = load(\"a.mp4\")\nc = a | trimm(1s, 2s)").unwrap_err();
+    assert!(
+        e.contains("line 2:9") && e.contains("did you mean 'trim'"),
+        "{e}"
+    );
+    let e = run("a = load(\"a.mp4\")\nc = a | trim(1s, 2s, foo=1)").unwrap_err();
+    assert!(e.contains("no argument 'foo'"), "{e}");
+    let e = run("a = load(\"a.mp4\")\nc = a | trim(5s, 30s)").unwrap_err();
+    assert!(e.contains("outside the source"), "{e}");
+    let e = run("a = load(\"a.mp4\")\nc = a | trim(5s, 3s)").unwrap_err();
+    assert!(e.contains("must be after"), "{e}");
+    let e = run("c = ctiy | trim(1s, 2s)\n").unwrap_err();
+    assert!(e.contains("unknown name 'ctiy'"), "{e}");
+    let e = run("x = load(\"missing.mp4\")").unwrap_err();
+    assert!(e.contains("no such file") && e.contains("line 1:10"), "{e}");
+    let e = run("trim = 3").unwrap_err();
+    assert!(e.contains("built-in"), "{e}");
+    let e = run("a = load(\"a.mp4\")\nc = a | trim(1.5f, 3s)").unwrap_err();
+    assert!(e.contains("whole numbers"), "{e}");
+    let e = run("a = load(\"a.mp4\")\nc = a | trim(1q, 3s)").unwrap_err();
+    assert!(e.contains("unknown unit 'q'"), "{e}");
+    let e = run("timeline(1s)").unwrap_err();
+    assert!(e.contains("timeline items must be"), "{e}");
+    let e = run("a = load(\"a.mp4\")\nb = a").unwrap_err();
+    assert!(e.contains("already has a name"), "{e}");
+    let e = run("x = 1s / 0").unwrap_err();
+    assert!(e.contains("division by zero"), "{e}");
+}
+
+#[test]
+fn dedupes_imports_by_path() {
+    let mut host = FakeHost::new();
+    let out = eval_source(
+        &Project::new("t"),
+        "a = load(\"a.mp4\")\ntimeline(load(\"a.mp4\"))",
+        &mut host,
+    )
+    .unwrap();
+    assert_eq!(out.project.assets.len(), 1);
+}
+
+#[test]
+fn notes_for_queries() {
+    let out = run("a = load(\"long.mp4\")\ndur(a)\ndur()").unwrap();
+    assert_eq!(out.notes, vec!["dur = 120s", "dur = 0s"]);
+}
+
+#[test]
+fn spec_is_compact() {
+    // Keep the always-on reference small; detail lives in topics.
+    assert!(SPEC.len() < 1700, "SPEC is {} bytes", SPEC.len());
+    for t in TOPICS {
+        assert!(topic(t).is_some());
+    }
+}
+
+#[test]
+fn parse_time_arguments() {
+    let fps = Rate::fps(25);
+    assert_eq!(
+        parse_time("12.4s", fps).unwrap(),
+        Time::parse_secs("12.4").unwrap()
+    );
+    assert_eq!(
+        parse_time("12.4", fps).unwrap(),
+        Time::parse_secs("12.4").unwrap()
+    );
+    assert_eq!(parse_time("250ms", fps).unwrap(), Time::from_millis(250));
+    assert_eq!(parse_time("50f", fps).unwrap(), Time::from_secs(2));
+    assert_eq!(parse_time("1.5min", fps).unwrap(), Time::from_secs(90));
+    assert_eq!(
+        parse_time("01:15.500", fps).unwrap(),
+        Time::parse_secs("75.5").unwrap()
+    );
+    assert!(parse_time("1.5f", fps).is_err());
+    assert!(parse_time("3q", fps).is_err());
+}

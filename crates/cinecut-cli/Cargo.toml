@@ -1,0 +1,26 @@
+[package]
+name = "cinecut-cli"
+description = "cinecut: command-line interface and MCP server entry point"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "cinecut"
+path = "src/main.rs"
+
+[dependencies]
+cinecut-engine.workspace = true
+cinecut-lang.workspace = true
+cinecut-mcp.workspace = true
+cinecut-media.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+cinecut-perception.workspace = true
+cinecut-core.workspace = true

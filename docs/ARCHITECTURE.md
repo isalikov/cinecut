@@ -1,0 +1,54 @@
+# Architecture
+
+## Crates and dependency graph
+
+```
+                 cinecut-cli ──────────┐
+                     │                 │
+                 cinecut-mcp           │
+                     │                 │
+                cinecut-engine ◄───────┘
+               ╱      │       ╲
+     cinecut-lang  cinecut-media  ╲
+          │          │    ╲        ╲
+          │          │  cinecut-perception
+          ╰──────────┴──────┴──► cinecut-core
+```
+
+| crate | owns | may not |
+|---|---|---|
+| `cinecut-core` | `Time` (flicks), `Rate`, the `Project` model, layout (frame quantization), `Session` (undo/redo/checkpoints), `validate` (structural errors + analysis-free lint), `diff`, `plan` (render plans) | do I/O, spawn processes, know about FFmpeg |
+| `cinecut-lang` | Cine-Pipe lexer, parser, AST, evaluator, `SPEC`/topics, `parse_time` | touch files or media (imports go through `Host`) |
+| `cinecut-perception` | frame statistics → cuts/black/freeze/motion/exposure; PCM → peak/RMS/silence/BS.1770 loudness; raster + 5x7 font; contact sheets; waveforms; JPEG/PNG/base64 | decode media |
+| `cinecut-media` | FFmpeg/FFprobe discovery and capabilities, `process` (no shell, deadline, cancel, bounded stderr), probe + fingerprint, frame extraction, analysis decodes, render compile/execute/verify | define editing semantics |
+| `cinecut-engine` | the session API (`eval`, `inspect`, `watch`, `tx`, `export`), `FsPolicy`, content-addressed `Cache`, media-aware lint, preview/export artifacts and staleness | contain interface-specific code |
+| `cinecut-mcp` | stdio JSON-RPC, tool schemas, image content blocks, cancellation, journal | contain business logic |
+| `cinecut-cli` | argument parsing, exit codes, image files | contain business logic |
+
+## Data flow of one edit
+
+```
+eval(code) ──► parse (AST, line:col errors)
+           ──► evaluate against a clone of the current Project (Host: FsPolicy → probe cache → ffprobe)
+           ──► lint = validate(core) + media checks (missing/changed files) + analysis checks
+           ──► strict && errors?  drop the clone (rollback)  :  Session::commit (rev+1, undo snapshot)
+           ──► autosave project file (atomic) ──► delta observation (diff, timeline line, lint, sync)
+```
+
+## Rendering
+
+`plan::plan(project, range)` turns a validated project into segments with exact frame counts and **cumulative** audio sample counts (so A/V never drift). `media::render::compile` emits one FFmpeg command: per segment an input seeked with `-ss` (frame-accurate when transcoding), `fps` resample, fit + letterbox, `tpad` clone + `trim=end_frame=N`, `aresample`/`apad`/`atrim=end_sample=S`, frame- and sample-exact fades, then `concat`. Output goes to a hidden temporary sibling, is probed and compared with the plan (frames, duration, size, rate, audio), and only then renamed into place. Preview and final renders use the same plan and graph; only the output size and encoder settings differ.
+
+## Perception
+
+Analysis decodes every frame at 64x36 luma (with `showinfo` presentation times) and all audio as f32 PCM, streaming, in one pass each; results are cached by content fingerprint + algorithm version + FFmpeg major version. `watch` extracts frames with parallel seeks (cached per fingerprint/time/size as PPM), composes labelled sheets in Rust, and encodes JPEG/PNG. Timeline views come from a real preview render cached by project content id.
+
+## State, identity and staleness
+
+- `Session` holds `Arc<Project>` snapshots; a snapshot is a pointer copy, a transaction clones once.
+- `rev` is monotonic per session and persisted in the project file (`saved_rev`).
+- `content_id` (FNV-1a over canonical JSON, excluding `saved_rev`) identifies content: previews/exports are fresh when their content id equals the current one, so undo back to a rendered state makes its preview fresh again.
+
+## Limits (bounded resources)
+
+Script 256 KiB, 10,000 statements, nesting 64, 200,000 evaluation steps; 2,000 timeline items; 500 assets; 300 segments per render (render longer timelines in ranges); 48 frames per sheet, 8 large frames per call; analysis/render timeouts scale with duration; cancellation via `notifications/cancelled`.

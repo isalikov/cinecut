@@ -1,0 +1,22 @@
+//! cinecut-core: the timeline kernel.
+//!
+//! Exact time (`time`), the versioned project model (`project`), transactional history
+//! (`history`), structural validation and analysis-free lint (`validate`), state diffs
+//! (`diff`) and backend-independent render planning (`plan`). No I/O, no processes, no
+//! media backend: everything here is deterministic and unit-testable.
+
+pub mod diff;
+pub mod history;
+pub mod plan;
+pub mod project;
+pub mod time;
+pub mod validate;
+
+pub use history::Session;
+pub use plan::{RenderPlan, Segment, SegmentSource};
+pub use project::{
+    Annotation, Asset, AudioInfo, Clip, Item, MediaInfo, Placed, PlacedKind, Project, Scalar,
+    Settings, VideoInfo,
+};
+pub use time::{FLICKS, Rate, Time};
+pub use validate::{Diagnostic, Severity};

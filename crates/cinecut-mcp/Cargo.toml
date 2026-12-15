@@ -1,0 +1,18 @@
+[package]
+name = "cinecut-mcp"
+description = "Cinecut MCP server (stdio JSON-RPC 2.0): eval, inspect, watch, tx, export"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cinecut-engine.workspace = true
+cinecut-lang.workspace = true
+cinecut-media.workspace = true
+cinecut-perception.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

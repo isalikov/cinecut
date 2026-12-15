@@ -1,0 +1,50 @@
+# MCP interface
+
+`cinecut mcp` serves the Model Context Protocol over stdio (newline-delimited JSON-RPC 2.0).
+
+```
+cinecut mcp [--root DIR]... [--project FILE.cinecut] [--cache DIR] [--save-images DIR] [--log FILE.jsonl]
+```
+
+- `--root` (repeatable) — the only directories the server may read media from or write to. Default: the working directory. `--root /` disables the boundary.
+- `--project` — open or create a project file; every change is autosaved to it atomically.
+- `--save-images` — also write every returned image to a directory and mention the path (for clients that cannot display image content).
+- `--log` — append one JSON line per tool call (tool, args, ok, ms, text/image bytes) for evaluation.
+
+Protocol: `initialize` with versions 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25 (the client's version is echoed when supported; otherwise 2025-11-25). `server/discover` (2026-07-28 era) returns method-not-found so clients fall back to `initialize`. `ping`, `tools/list`, `tools/call`, empty `resources/list` and `prompts/list` are supported. Tool failures are results with `isError: true` (so the model can read and fix them); unknown tools and malformed arguments are JSON-RPC errors (-32602); invalid JSON gets -32700. `structuredContent` is included for protocol ≥ 2025-06-18.
+
+Requests run one at a time. `notifications/cancelled` with the request id stops a running render or analysis (the FFmpeg process is killed, temporary files are removed, and the destination file is left untouched).
+
+## Tools (1,042 o200k tokens in total)
+
+### eval `{code, strict?=true, preview?=false}`
+Runs Cine-Pipe atomically. Reply:
+
+```
+OK rev=7 dur=00:13.000 (390f @30fps 1280x720) V1: 4 clips
+diff: ~calm ~texture
+V1: open[00:00.000+120f] calm[00:04.000+90f] texture[00:07.000+75f] close[00:09.500+105f]
+lint: clean (2 info)
+preview: stale (rev 6) | export: none
+```
+
+With `preview: true` the reply also contains a rendered contact sheet of the new cut (8 frames) — edit and look in one call. Errors: `ERR line L:C: ...` plus `rolled back: rev=N unchanged`.
+
+### inspect `{q, id?, tag?, text?, topic?, analyze?, limit?, offset?}`
+`status` · `assets` · `asset` (`id`; `analyze=true` runs shot/audio analysis) · `timeline` · `annotations` (`id`=asset, `tag`, `text`) · `lint` · `spec` (`topic`: time, lint, watch, annotations) · `doctor`. Lists paginate with `limit`/`offset`.
+
+### watch `{target, mode?, from?, to?, n?, size?, times?, format?}`
+Returns standard image content blocks (`{"type":"image","data":<base64>,"mimeType":"image/jpeg"}`) plus a text mapping and `structuredContent.frames[]` (`i`, source/clip/timeline times, shot, item).
+- `target`: asset id, clip id, or `"timeline"` (uses a real preview render of the current state, rendered on demand and cached by content).
+- `mode`: `sheet` (n frames, default 12, max 48), `shots` (asset: one frame per detected shot, analyzing on first use; timeline: one frame per item), `frames` (`times`, up to 8 separate large frames, `size` up to 1280), `audio` (waveform image + peak/RMS/LUFS/silences; on the timeline it analyzes the rendered mix).
+- Times are strings (`"12.4s"`, `"01:15.5"`, `"48f"`) or numbers (seconds).
+
+### tx `{action, name?, path?}`
+`checkpoint` / `rollback` (name) · `undo` · `redo` · `save` / `open` (path) · `new` · `status`. Rollback restores project state only; files already exported are not touched.
+
+### export `{kind?=final, out?, from?, to?}`
+`final` (requires `out`, project resolution, quality encode), `preview` (640 px, fast; default path in the cache), `project` (writes the `.cinecut` file). Every render is verified; the reply includes frames, duration, audio rate, size and time.
+
+## Example session
+
+See [DEMO.md](DEMO.md) and `scripts/mcp_call.py`.

@@ -1,0 +1,1387 @@
+//! Evaluation of a parsed `Program` against a working copy of a `Project`.
+//!
+//! Evaluation never touches media directly: importing a file and looking up indexed analysis
+//! go through the `Host` trait, implemented by the engine. Evaluation is all-or-nothing: the
+//! caller commits the returned project only when evaluation (and validation) succeed.
+
+use crate::ast::{Arg, BinOp, Call, Expr, ExprKind, Program, Span, StmtKind};
+use crate::error::{LangError, suggest};
+use cinecut_core::project::{Annotation, Asset, Clip, Item, Project, Scalar};
+use cinecut_core::time::{Rate, Time, div_round};
+
+/// Services the evaluator needs from the engine.
+pub trait Host {
+    /// Probe and fingerprint a media file. Returns an `Asset` whose `id` is ignored.
+    fn import(&mut self, path: &str) -> Result<Asset, String>;
+    /// Indexed shot ranges for an asset, or `None` when it has not been analyzed yet.
+    fn shots(&mut self, asset: &Asset) -> Option<Vec<(Time, Time)>>;
+}
+
+#[derive(Debug, Clone)]
+pub struct Outcome {
+    pub project: Project,
+    /// Query results and informational messages produced by the script.
+    pub notes: Vec<String>,
+}
+
+pub const FUNCTIONS: &[&str] = &[
+    "project",
+    "load",
+    "gap",
+    "timeline",
+    "append",
+    "insert",
+    "remove",
+    "del",
+    "annotate",
+    "lint_policy",
+    "dur",
+    "shot",
+    "shots",
+];
+pub const PIPE_OPS: &[&str] = &[
+    "trim", "shot", "mute", "volume", "fade_in", "fade_out", "fade",
+];
+const UNITS: &str = "s, ms, f (timeline frames), min, db, %";
+const MAX_STEPS: usize = 200_000;
+const MAX_LIST: usize = 2_000;
+
+#[derive(Debug, Clone)]
+struct ClipVal {
+    /// The stored clip this value came from, if any.
+    id: Option<String>,
+    clip: Clip,
+}
+
+#[derive(Debug, Clone)]
+enum Val {
+    Time(Time),
+    /// A plain number; `exact` keeps the exact time when it came from a unitless literal.
+    Num(f64, Option<Time>),
+    Str(String),
+    Bool(bool),
+    List(Vec<Val>),
+    Asset(String),
+    Clip(ClipVal),
+    Gap(Time),
+    Ann(String),
+    Unit,
+}
+
+impl Val {
+    fn kind(&self) -> &'static str {
+        match self {
+            Val::Time(_) => "time",
+            Val::Num(..) => "number",
+            Val::Str(_) => "string",
+            Val::Bool(_) => "boolean",
+            Val::List(_) => "list",
+            Val::Asset(_) => "asset",
+            Val::Clip(_) => "clip",
+            Val::Gap(_) => "gap",
+            Val::Ann(_) => "annotation",
+            Val::Unit => "nothing",
+        }
+    }
+}
+
+pub fn eval_program(
+    base: &Project,
+    program: &Program,
+    host: &mut dyn Host,
+) -> Result<Outcome, LangError> {
+    let mut ev = Ev {
+        p: base.clone(),
+        host,
+        notes: Vec::new(),
+        steps: 0,
+    };
+    for stmt in &program.stmts {
+        match &stmt.kind {
+            StmtKind::Assign { name, expr } => {
+                ev.check_bindable(name, stmt.span)?;
+                let v = ev.expr(expr, Some(name))?;
+                ev.bind(name, v, expr.span)?;
+            }
+            StmtKind::Expr(expr) => {
+                let v = ev.expr(expr, None)?;
+                if let Some(note) = ev.describe_result(&v, expr) {
+                    ev.notes.push(note);
+                }
+            }
+        }
+    }
+    Ok(Outcome {
+        project: ev.p,
+        notes: ev.notes,
+    })
+}
+
+struct Ev<'h> {
+    p: Project,
+    host: &'h mut dyn Host,
+    notes: Vec<String>,
+    steps: usize,
+}
+
+struct Args {
+    fname: String,
+    span: Span,
+    pos: Vec<(Val, Span)>,
+    kw: Vec<(String, Val, Span)>,
+}
+
+impl Args {
+    fn check(&self, max_pos: usize, allowed: &[&str]) -> Result<(), LangError> {
+        if self.pos.len() > max_pos {
+            let (_, sp) = &self.pos[max_pos];
+            return Err(LangError::new(
+                *sp,
+                format!(
+                    "{}() takes at most {max_pos} positional argument(s), got {}",
+                    self.fname,
+                    self.pos.len()
+                ),
+            ));
+        }
+        for (k, _, sp) in &self.kw {
+            if !allowed.contains(&k.as_str()) {
+                let hint = suggest(k, allowed.iter().copied());
+                let list = if allowed.is_empty() {
+                    "none".to_string()
+                } else {
+                    allowed.join(", ")
+                };
+                return Err(LangError::new(
+                    *sp,
+                    format!(
+                        "{}() has no argument '{k}'{hint}; accepted: {list}",
+                        self.fname
+                    ),
+                ));
+            }
+        }
+        for (i, name) in allowed.iter().enumerate() {
+            if i < self.pos.len() {
+                if let Some((_, _, sp)) = self.kw.iter().find(|(k, _, _)| k == name) {
+                    return Err(LangError::new(
+                        *sp,
+                        format!(
+                            "{}(): '{name}' given both by position and by name",
+                            self.fname
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Positional `idx` or keyword `name` (positional order follows `allowed`).
+    fn get(&self, idx: usize, name: &str) -> Option<(Val, Span)> {
+        if let Some((v, s)) = self.pos.get(idx) {
+            return Some((v.clone(), *s));
+        }
+        self.kw
+            .iter()
+            .find(|(k, _, _)| k == name)
+            .map(|(_, v, s)| (v.clone(), *s))
+    }
+
+    fn req(&self, idx: usize, name: &str) -> Result<(Val, Span), LangError> {
+        self.get(idx, name).ok_or_else(|| {
+            LangError::new(
+                self.span,
+                format!("{}() is missing argument '{name}'", self.fname),
+            )
+        })
+    }
+
+    fn kw(&self, name: &str) -> Option<(Val, Span)> {
+        self.kw
+            .iter()
+            .find(|(k, _, _)| k == name)
+            .map(|(_, v, s)| (v.clone(), *s))
+    }
+}
+
+impl Ev<'_> {
+    fn step(&mut self, span: Span) -> Result<(), LangError> {
+        self.steps += 1;
+        if self.steps > MAX_STEPS {
+            return Err(LangError::new(
+                span,
+                format!("evaluation exceeded {MAX_STEPS} steps"),
+            ));
+        }
+        Ok(())
+    }
+
+    fn fps(&self) -> Rate {
+        self.p.settings.fps
+    }
+
+    fn taken(&self, name: &str) -> bool {
+        self.p.clips.contains_key(name)
+            || self.p.assets.contains_key(name)
+            || self.p.annotations.contains_key(name)
+            || self.p.values.contains_key(name)
+    }
+
+    fn fresh(&mut self, kind: &str) -> String {
+        loop {
+            let id = match kind {
+                "clip" => self.p.next_clip_id(),
+                "asset" => self.p.next_asset_id(),
+                _ => self.p.next_annotation_id(),
+            };
+            if !self.taken(&id) {
+                return id;
+            }
+        }
+    }
+
+    fn check_bindable(&self, name: &str, span: Span) -> Result<(), LangError> {
+        if FUNCTIONS.contains(&name) || PIPE_OPS.contains(&name) || matches!(name, "true" | "false")
+        {
+            return Err(LangError::new(
+                span,
+                format!("'{name}' is a built-in name and cannot be assigned"),
+            ));
+        }
+        if name.len() > 64 {
+            return Err(LangError::new(span, "names are limited to 64 characters"));
+        }
+        Ok(())
+    }
+
+    fn bind(&mut self, name: &str, v: Val, span: Span) -> Result<(), LangError> {
+        let conflict = |what: &str| {
+            LangError::new(
+                span,
+                format!("'{name}' is already {what}; choose another name or del(\"{name}\") first"),
+            )
+        };
+        match v {
+            Val::Clip(cv) => {
+                if self.p.assets.contains_key(name) {
+                    return Err(conflict("an asset"));
+                }
+                if self.p.annotations.contains_key(name) {
+                    return Err(conflict("an annotation"));
+                }
+                self.p.values.remove(name);
+                let mut clip = cv.clip;
+                clip.id = name.to_string();
+                self.p.clips.insert(name.to_string(), clip);
+            }
+            Val::Asset(id) => {
+                if id != name {
+                    return Err(LangError::new(
+                        span,
+                        format!("asset '{id}' already has a name; refer to it as '{id}'"),
+                    ));
+                }
+            }
+            Val::Ann(id) => {
+                if id != name {
+                    return Err(LangError::new(
+                        span,
+                        format!("annotation '{id}' already has a name; refer to it as '{id}'"),
+                    ));
+                }
+            }
+            Val::Time(t) => self.bind_scalar(name, Scalar::Time(t), span)?,
+            Val::Num(n, _) => self.bind_scalar(name, Scalar::Number(n), span)?,
+            Val::Str(s) => self.bind_scalar(name, Scalar::Text(s), span)?,
+            Val::Bool(_) => {
+                return Err(LangError::new(span, "booleans cannot be stored in a name"));
+            }
+            Val::Gap(_) => {
+                return Err(LangError::new(
+                    span,
+                    "gap() can only be used inside timeline()/append()/insert()",
+                ));
+            }
+            Val::List(_) => {
+                return Err(LangError::new(
+                    span,
+                    "lists cannot be stored in a name; pass the items to timeline() directly",
+                ));
+            }
+            Val::Unit => {
+                return Err(LangError::new(
+                    span,
+                    "this statement returns nothing to assign",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn bind_scalar(&mut self, name: &str, s: Scalar, span: Span) -> Result<(), LangError> {
+        if self.p.clips.contains_key(name)
+            || self.p.assets.contains_key(name)
+            || self.p.annotations.contains_key(name)
+        {
+            return Err(LangError::new(
+                span,
+                format!("'{name}' already names a clip, asset or annotation"),
+            ));
+        }
+        self.p.values.insert(name.to_string(), s);
+        Ok(())
+    }
+
+    fn describe_result(&self, v: &Val, expr: &Expr) -> Option<String> {
+        let label = match &expr.kind {
+            ExprKind::Call(c) => c.name.clone(),
+            ExprKind::Ident(n) => n.clone(),
+            _ => "value".into(),
+        };
+        match v {
+            Val::Unit | Val::Asset(_) | Val::Ann(_) => None,
+            Val::Time(t) => Some(format!("{label} = {t}")),
+            Val::Num(n, _) => Some(format!("{label} = {n}")),
+            Val::Str(s) => Some(format!("{label} = \"{s}\"")),
+            Val::Bool(b) => Some(format!("{label} = {b}")),
+            Val::Clip(c) => Some(format!("{label} = {}", self.clip_summary(&c.clip))),
+            Val::Gap(t) => Some(format!("{label} = gap({t})")),
+            Val::List(l) => Some(format!("{label} = list of {}", l.len())),
+        }
+    }
+
+    fn clip_summary(&self, c: &Clip) -> String {
+        let frames = c.frames(self.fps());
+        format!("{} {}..{} ({frames}f)", c.asset, c.src_in, c.src_out)
+    }
+
+    // ---- expressions ----
+
+    fn expr(&mut self, e: &Expr, bind: Option<&str>) -> Result<Val, LangError> {
+        self.step(e.span)?;
+        match &e.kind {
+            ExprKind::Num { text, unit } => self.literal(text, unit.as_deref(), e.span),
+            ExprKind::Clock(c) => parse_clock(c)
+                .map(Val::Time)
+                .map_err(|m| LangError::new(e.span, m)),
+            ExprKind::Str(s) => Ok(Val::Str(s.clone())),
+            ExprKind::Bool(b) => Ok(Val::Bool(*b)),
+            ExprKind::Ident(name) => self.resolve(name, e.span),
+            ExprKind::List(items) => {
+                if items.len() > MAX_LIST {
+                    return Err(LangError::new(
+                        e.span,
+                        format!("list longer than {MAX_LIST} items"),
+                    ));
+                }
+                let mut out = Vec::with_capacity(items.len());
+                for it in items {
+                    out.push(self.expr(it, None)?);
+                }
+                Ok(Val::List(out))
+            }
+            ExprKind::Neg(inner) => match self.expr(inner, None)? {
+                Val::Time(t) => Ok(Val::Time(Time(-t.0))),
+                Val::Num(n, exact) => Ok(Val::Num(-n, exact.map(|t| Time(-t.0)))),
+                other => Err(LangError::new(
+                    e.span,
+                    format!("cannot negate a {}", other.kind()),
+                )),
+            },
+            ExprKind::Binary { op, lhs, rhs } => {
+                let a = self.expr(lhs, None)?;
+                let b = self.expr(rhs, None)?;
+                arith(*op, a, b).map_err(|m| LangError::new(e.span, m))
+            }
+            ExprKind::Call(call) => {
+                let args = self.args(call, None)?;
+                self.call(call, args, bind)
+            }
+            ExprKind::Pipe { base, op } => {
+                let b = self.expr(base, None)?;
+                let args = self.args(op, Some((b, base.span)))?;
+                self.pipe(op, args)
+            }
+        }
+    }
+
+    fn args(&mut self, call: &Call, first: Option<(Val, Span)>) -> Result<Args, LangError> {
+        let mut pos = Vec::new();
+        let mut kw: Vec<(String, Val, Span)> = Vec::new();
+        if let Some(f) = first {
+            pos.push(f);
+        }
+        for Arg { name, value, span } in &call.args {
+            let v = self.expr(value, None)?;
+            match name {
+                Some(n) => {
+                    if kw.iter().any(|(k, _, _)| k == n) {
+                        return Err(LangError::new(
+                            *span,
+                            format!("{}(): argument '{n}' given twice", call.name),
+                        ));
+                    }
+                    kw.push((n.clone(), v, *span));
+                }
+                None => pos.push((v, *span)),
+            }
+        }
+        Ok(Args {
+            fname: call.name.clone(),
+            span: call.span,
+            pos,
+            kw,
+        })
+    }
+
+    fn literal(&self, text: &str, unit: Option<&str>, span: Span) -> Result<Val, LangError> {
+        let err = |m: String| LangError::new(span, m);
+        let secs = |t: &str| Time::parse_secs(t).map_err(|e| err(e.0));
+        let num: f64 = text
+            .parse()
+            .map_err(|_| err(format!("invalid number '{text}'")))?;
+        match unit {
+            None => Ok(Val::Num(num, Time::parse_secs(text).ok())),
+            Some("s") => Ok(Val::Time(secs(text)?)),
+            Some("ms") => Ok(Val::Time(Time(
+                div_round(secs(text)?.0 as i128, 1000) as i64
+            ))),
+            Some("min" | "m") => {
+                let t = secs(text)?;
+                t.0.checked_mul(60)
+                    .map(|v| Val::Time(Time(v)))
+                    .ok_or_else(|| err("time out of range".into()))
+            }
+            Some("f") => {
+                if text.contains('.') {
+                    return Err(err(format!(
+                        "frame counts must be whole numbers, got '{text}f'"
+                    )));
+                }
+                let n: i64 = text
+                    .parse()
+                    .map_err(|_| err(format!("invalid frame count '{text}'")))?;
+                Ok(Val::Time(self.fps().frames_to_time(n)))
+            }
+            Some("db") => Ok(Val::Num(num, None)),
+            Some("%") => Ok(Val::Num(num / 100.0, None)),
+            Some(other) => Err(err(format!("unknown unit '{other}' (use {UNITS})"))),
+        }
+    }
+
+    fn resolve(&self, name: &str, span: Span) -> Result<Val, LangError> {
+        if let Some(c) = self.p.clips.get(name) {
+            return Ok(Val::Clip(ClipVal {
+                id: Some(name.to_string()),
+                clip: c.clone(),
+            }));
+        }
+        if self.p.assets.contains_key(name) {
+            return Ok(Val::Asset(name.to_string()));
+        }
+        if self.p.annotations.contains_key(name) {
+            return Ok(Val::Ann(name.to_string()));
+        }
+        if let Some(v) = self.p.values.get(name) {
+            return Ok(match v {
+                Scalar::Time(t) => Val::Time(*t),
+                Scalar::Number(n) => Val::Num(*n, None),
+                Scalar::Text(s) => Val::Str(s.clone()),
+            });
+        }
+        let names = self
+            .p
+            .clips
+            .keys()
+            .chain(self.p.assets.keys())
+            .chain(self.p.annotations.keys())
+            .chain(self.p.values.keys())
+            .map(|s| s.as_str());
+        let hint = suggest(name, names.chain(FUNCTIONS.iter().copied()));
+        let call_hint = if FUNCTIONS.contains(&name) || PIPE_OPS.contains(&name) {
+            format!(" ('{name}' is a function: call it as {name}(...))")
+        } else {
+            String::new()
+        };
+        Err(LangError::new(
+            span,
+            format!("unknown name '{name}'{hint}{call_hint}"),
+        ))
+    }
+
+    // ---- conversions ----
+
+    fn to_time(&self, v: &Val, span: Span, what: &str) -> Result<Time, LangError> {
+        match v {
+            Val::Time(t) => Ok(*t),
+            Val::Num(_, Some(t)) => Ok(*t),
+            Val::Num(n, None) => Time::from_secs_f64(*n)
+                .ok_or_else(|| LangError::new(span, format!("{what}: invalid time {n}"))),
+            other => Err(LangError::new(
+                span,
+                format!(
+                    "{what} must be a time (e.g. 2.5s, 500ms, 48f, 01:15.5), got a {}",
+                    other.kind()
+                ),
+            )),
+        }
+    }
+
+    fn to_num(&self, v: &Val, span: Span, what: &str) -> Result<f64, LangError> {
+        match v {
+            Val::Num(n, _) if n.is_finite() => Ok(*n),
+            other => Err(LangError::new(
+                span,
+                format!("{what} must be a number, got a {}", other.kind()),
+            )),
+        }
+    }
+
+    fn to_str<'v>(&self, v: &'v Val, span: Span, what: &str) -> Result<&'v str, LangError> {
+        match v {
+            Val::Str(s) => Ok(s),
+            other => Err(LangError::new(
+                span,
+                format!("{what} must be a string in quotes, got a {}", other.kind()),
+            )),
+        }
+    }
+
+    fn to_bool(&self, v: &Val, span: Span, what: &str) -> Result<bool, LangError> {
+        match v {
+            Val::Bool(b) => Ok(*b),
+            other => Err(LangError::new(
+                span,
+                format!("{what} must be true or false, got a {}", other.kind()),
+            )),
+        }
+    }
+
+    fn asset(&self, id: &str) -> &Asset {
+        &self.p.assets[id]
+    }
+
+    // ---- calls ----
+
+    fn call(&mut self, call: &Call, a: Args, bind: Option<&str>) -> Result<Val, LangError> {
+        let span = call.span;
+        match call.name.as_str() {
+            "project" => {
+                a.check(1, &["name", "fps", "size", "sample_rate"])?;
+                if let Some((v, sp)) = a.get(0, "name") {
+                    self.p.name = self.to_str(&v, sp, "name")?.to_string();
+                }
+                if let Some((v, sp)) = a.kw("fps") {
+                    self.p.settings.fps = match &v {
+                        Val::Str(s) => Rate::parse(s).map_err(|e| LangError::new(sp, e.0))?,
+                        Val::Num(n, _) => {
+                            Rate::parse(&format!("{n}")).map_err(|e| LangError::new(sp, e.0))?
+                        }
+                        other => {
+                            return Err(LangError::new(
+                                sp,
+                                format!(
+                                    "fps must be a number or \"30000/1001\", got a {}",
+                                    other.kind()
+                                ),
+                            ));
+                        }
+                    };
+                }
+                if let Some((v, sp)) = a.kw("size") {
+                    match &v {
+                        Val::List(l) if l.len() == 2 => {
+                            let w = self.to_num(&l[0], sp, "size width")?;
+                            let h = self.to_num(&l[1], sp, "size height")?;
+                            if w.fract() != 0.0
+                                || h.fract() != 0.0
+                                || w < 1.0
+                                || h < 1.0
+                                || w > 16384.0
+                                || h > 16384.0
+                            {
+                                return Err(LangError::new(
+                                    sp,
+                                    "size must be whole positive pixels, e.g. size=(1920,1080)",
+                                ));
+                            }
+                            self.p.settings.width = w as u32;
+                            self.p.settings.height = h as u32;
+                        }
+                        _ => {
+                            return Err(LangError::new(
+                                sp,
+                                "size must be (width, height), e.g. size=(1920,1080)",
+                            ));
+                        }
+                    }
+                }
+                if let Some((v, sp)) = a.kw("sample_rate") {
+                    let n = self.to_num(&v, sp, "sample_rate")?;
+                    if n.fract() != 0.0 || n <= 0.0 || n > 384_000.0 {
+                        return Err(LangError::new(
+                            sp,
+                            "sample_rate must be a whole number of Hz",
+                        ));
+                    }
+                    self.p.settings.sample_rate = n as u32;
+                }
+                Ok(Val::Unit)
+            }
+            "load" => {
+                a.check(1, &["path"])?;
+                let (v, sp) = a.req(0, "path")?;
+                let path = self.to_str(&v, sp, "path")?.to_string();
+                self.load(&path, bind, sp)
+            }
+            "gap" => {
+                a.check(1, &["dur"])?;
+                let (v, sp) = a.req(0, "dur")?;
+                let t = self.to_time(&v, sp, "gap duration")?;
+                if t.0 <= 0 {
+                    return Err(LangError::new(sp, "gap duration must be positive"));
+                }
+                Ok(Val::Gap(t))
+            }
+            "timeline" | "append" => {
+                a.check(usize::MAX, &[])?;
+                let mut items = Vec::new();
+                for (v, sp) in &a.pos {
+                    self.collect_items(v.clone(), *sp, &mut items)?;
+                }
+                let track = &mut self.p.main_track_mut().items;
+                if call.name == "timeline" {
+                    *track = items;
+                } else {
+                    track.extend(items);
+                }
+                Ok(Val::Unit)
+            }
+            "insert" => {
+                a.check(1, &["item", "at", "before", "after"])?;
+                let (v, sp) = a.req(0, "item")?;
+                let mut items = Vec::new();
+                self.collect_items(v, sp, &mut items)?;
+                let len = self.p.main_track().items.len();
+                let idx = if let Some((v, sp)) = a.kw("at") {
+                    let n = self.to_num(&v, sp, "at")?;
+                    if n.fract() != 0.0 || n < 1.0 || n > (len + 1) as f64 {
+                        return Err(LangError::new(
+                            sp,
+                            format!("at must be a position 1..{} (1 = first)", len + 1),
+                        ));
+                    }
+                    n as usize - 1
+                } else if let Some((v, sp)) = a.kw("before") {
+                    self.position_of(&v, sp)?
+                } else if let Some((v, sp)) = a.kw("after") {
+                    self.position_of(&v, sp)? + 1
+                } else {
+                    return Err(LangError::new(
+                        span,
+                        "insert() needs at=N, before=clip or after=clip",
+                    ));
+                };
+                let track = &mut self.p.main_track_mut().items;
+                for (k, it) in items.into_iter().enumerate() {
+                    track.insert(idx + k, it);
+                }
+                Ok(Val::Unit)
+            }
+            "remove" => {
+                a.check(1, &["item"])?;
+                let (v, sp) = a.req(0, "item")?;
+                match &v {
+                    Val::Clip(ClipVal { id: Some(id), .. }) => {
+                        let track = &mut self.p.main_track_mut().items;
+                        let before = track.len();
+                        track.retain(|i| !matches!(i, Item::Clip { clip } if clip == id));
+                        if track.len() == before {
+                            return Err(LangError::new(
+                                sp,
+                                format!("clip '{id}' is not on the timeline"),
+                            ));
+                        }
+                    }
+                    Val::Num(n, _) => {
+                        let len = self.p.main_track().items.len();
+                        if n.fract() != 0.0 || *n < 1.0 || *n > len as f64 {
+                            return Err(LangError::new(sp, format!("position must be 1..{len}")));
+                        }
+                        self.p.main_track_mut().items.remove(*n as usize - 1);
+                    }
+                    other => {
+                        return Err(LangError::new(
+                            sp,
+                            format!(
+                                "remove() takes a named clip or a 1-based position, got a {}",
+                                other.kind()
+                            ),
+                        ));
+                    }
+                }
+                Ok(Val::Unit)
+            }
+            "del" => {
+                a.check(1, &["name"])?;
+                let (v, sp) = a.req(0, "name")?;
+                let name = match &v {
+                    Val::Str(s) => s.clone(),
+                    Val::Clip(ClipVal { id: Some(id), .. }) | Val::Asset(id) | Val::Ann(id) => {
+                        id.clone()
+                    }
+                    other => {
+                        return Err(LangError::new(
+                            sp,
+                            format!("del() takes a name, got a {}", other.kind()),
+                        ));
+                    }
+                };
+                self.delete(&name, sp)?;
+                Ok(Val::Unit)
+            }
+            "annotate" => self.annotate(a, bind),
+            "lint_policy" => {
+                a.check(0, &["min_clip", "ignore"])?;
+                if let Some((v, sp)) = a.kw("min_clip") {
+                    self.p.settings.lint.min_clip = self.to_time(&v, sp, "min_clip")?;
+                }
+                if let Some((v, sp)) = a.kw("ignore") {
+                    let Val::List(items) = v else {
+                        return Err(LangError::new(
+                            sp,
+                            "ignore must be a list of lint codes, e.g. [\"GAP\"]",
+                        ));
+                    };
+                    let mut codes = Vec::new();
+                    for it in &items {
+                        codes.push(self.to_str(it, sp, "lint code")?.to_ascii_uppercase());
+                    }
+                    self.p.settings.lint.ignore = codes;
+                }
+                Ok(Val::Unit)
+            }
+            "dur" => {
+                a.check(1, &["of"])?;
+                match a.get(0, "of") {
+                    None => Ok(Val::Time(self.p.duration())),
+                    Some((v, sp)) => match v {
+                        Val::Asset(id) => Ok(Val::Time(self.asset(&id).video_duration())),
+                        Val::Clip(c) => Ok(Val::Time(
+                            self.fps().frames_to_time(c.clip.frames(self.fps())),
+                        )),
+                        Val::Ann(id) => {
+                            let n = &self.p.annotations[&id];
+                            Ok(Val::Time(n.end.saturating_sub(n.start)))
+                        }
+                        other => Err(LangError::new(
+                            sp,
+                            format!(
+                                "dur() takes an asset, clip or annotation, got a {}",
+                                other.kind()
+                            ),
+                        )),
+                    },
+                }
+            }
+            "shot" => {
+                a.check(2, &["asset", "n"])?;
+                let (v, sp) = a.req(0, "asset")?;
+                let (n, nsp) = a.req(1, "n")?;
+                self.shot(v, sp, n, nsp)
+            }
+            "shots" => {
+                a.check(1, &["asset"])?;
+                let (v, sp) = a.req(0, "asset")?;
+                let Val::Asset(id) = v else {
+                    return Err(LangError::new(
+                        sp,
+                        format!("shots() takes an asset, got a {}", v.kind()),
+                    ));
+                };
+                let asset = self.asset(&id).clone();
+                let shots = self
+                    .host
+                    .shots(&asset)
+                    .ok_or_else(|| LangError::new(sp, not_analyzed(&id)))?;
+                let list: Vec<String> = shots
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (s, e))| {
+                        format!("#{} {}-{}", i + 1, s.clock_short(), e.clock_short())
+                    })
+                    .collect();
+                self.notes.push(format!(
+                    "shots({id}) = {} [{}]",
+                    shots.len(),
+                    list.join(" ")
+                ));
+                Ok(Val::Unit)
+            }
+            other => {
+                let hint = if PIPE_OPS.contains(&other) {
+                    format!(" ('{other}' is a pipe operation: write `x | {other}(...)`)")
+                } else {
+                    suggest(other, FUNCTIONS.iter().copied())
+                };
+                Err(LangError::new(
+                    span,
+                    format!(
+                        "unknown function '{other}'{hint}; functions: {}",
+                        FUNCTIONS.join(", ")
+                    ),
+                ))
+            }
+        }
+    }
+
+    fn pipe(&mut self, op: &Call, a: Args) -> Result<Val, LangError> {
+        let span = op.span;
+        let (base, bsp) = a.pos[0].clone();
+        // Operations on assets other than trim/shot first take the whole asset as a clip.
+        let mut cv = match (&base, op.name.as_str()) {
+            (Val::Asset(_), "trim" | "shot") => None,
+            (Val::Asset(id), _) => {
+                let len = self.asset(id).video_duration();
+                Some(ClipVal {
+                    id: None,
+                    clip: Clip::new("", id.clone(), Time::ZERO, len),
+                })
+            }
+            (Val::Clip(c), _) => Some(c.clone()),
+            (other, _) => {
+                return Err(LangError::new(
+                    bsp,
+                    format!(
+                        "'| {}' needs an asset or clip on the left, got a {}",
+                        op.name,
+                        other.kind()
+                    ),
+                ));
+            }
+        };
+        let shift = |a: &Args| Args {
+            fname: a.fname.clone(),
+            span: a.span,
+            pos: a.pos[1..].to_vec(),
+            kw: a.kw.clone(),
+        };
+        let rest = shift(&a);
+        match op.name.as_str() {
+            "trim" => {
+                rest.check(2, &["from", "to", "dur"])?;
+                let (asset_id, origin, limit, template) = match &base {
+                    Val::Asset(id) => (
+                        id.clone(),
+                        Time::ZERO,
+                        self.asset(id).video_duration(),
+                        None,
+                    ),
+                    Val::Clip(c) => (
+                        c.clip.asset.clone(),
+                        c.clip.src_in,
+                        c.clip.src_out,
+                        Some(c.clip.clone()),
+                    ),
+                    _ => unreachable_kind(bsp)?,
+                };
+                let (fv, fsp) = rest.req(0, "from")?;
+                let from = self.to_time(&fv, fsp, "trim from")?;
+                let to = match (rest.get(1, "to"), rest.kw("dur")) {
+                    (Some(_), Some((_, sp))) => {
+                        return Err(LangError::new(
+                            sp,
+                            "trim() takes either to= or dur=, not both",
+                        ));
+                    }
+                    (Some((v, sp)), None) => self.to_time(&v, sp, "trim to")?,
+                    (None, Some((v, sp))) => {
+                        let d = self.to_time(&v, sp, "trim dur")?;
+                        from.checked_add(d)
+                            .ok_or_else(|| LangError::new(sp, "time out of range"))?
+                    }
+                    (None, None) => limit.saturating_sub(origin),
+                };
+                if to <= from {
+                    return Err(LangError::new(
+                        span,
+                        format!("trim end {to} must be after start {from}"),
+                    ));
+                }
+                let src_in = origin.saturating_add(from);
+                let src_out = origin.saturating_add(to);
+                if src_in < origin || src_out > limit {
+                    let what = if template.is_some() { "clip" } else { "source" };
+                    return Err(LangError::new(
+                        span,
+                        format!(
+                            "trim {from}..{to} is outside the {what} (0..{}; asset '{asset_id}' is {} long)",
+                            limit.saturating_sub(origin),
+                            self.asset(&asset_id).video_duration()
+                        ),
+                    ));
+                }
+                let mut clip = template
+                    .unwrap_or_else(|| Clip::new("", asset_id.clone(), Time::ZERO, Time::ZERO));
+                clip.src_in = src_in;
+                clip.src_out = src_out;
+                Ok(Val::Clip(ClipVal { id: None, clip }))
+            }
+            "shot" => {
+                rest.check(1, &["n"])?;
+                let (n, nsp) = rest.req(0, "n")?;
+                self.shot(base, bsp, n, nsp)
+            }
+            "mute" => {
+                rest.check(1, &["on"])?;
+                let on = match rest.get(0, "on") {
+                    Some((v, sp)) => self.to_bool(&v, sp, "mute")?,
+                    None => true,
+                };
+                if let Some(c) = cv.as_mut() {
+                    c.clip.mute = on;
+                    c.id = None;
+                }
+                Ok(Val::Clip(cv.ok_or_else(|| {
+                    LangError::new(span, "mute needs a clip")
+                })?))
+            }
+            "volume" => {
+                rest.check(1, &["db"])?;
+                let (v, sp) = rest.req(0, "db")?;
+                let db = self.to_num(&v, sp, "volume (dB, e.g. -6db)")?;
+                let mut c = cv.ok_or_else(|| LangError::new(span, "volume needs a clip"))?;
+                c.clip.gain_db = db;
+                c.id = None;
+                Ok(Val::Clip(c))
+            }
+            "fade_in" | "fade_out" | "fade" => {
+                rest.check(1, &["dur"])?;
+                let (v, sp) = rest.req(0, "dur")?;
+                let d = self.to_time(&v, sp, "fade duration")?;
+                if d.is_negative() {
+                    return Err(LangError::new(sp, "fade duration must not be negative"));
+                }
+                let mut c = cv.ok_or_else(|| LangError::new(span, "fade needs a clip"))?;
+                if op.name != "fade_out" {
+                    c.clip.fade_in = d;
+                }
+                if op.name != "fade_in" {
+                    c.clip.fade_out = d;
+                }
+                c.id = None;
+                Ok(Val::Clip(c))
+            }
+            other => {
+                let hint = if FUNCTIONS.contains(&other) {
+                    format!(" ('{other}' is a function: call it as {other}(...))")
+                } else {
+                    suggest(other, PIPE_OPS.iter().copied())
+                };
+                Err(LangError::new(
+                    span,
+                    format!(
+                        "unknown operation '| {other}'{hint}; operations: {}",
+                        PIPE_OPS.join(", ")
+                    ),
+                ))
+            }
+        }
+    }
+
+    fn shot(&mut self, v: Val, sp: Span, n: Val, nsp: Span) -> Result<Val, LangError> {
+        let Val::Asset(id) = v else {
+            return Err(LangError::new(
+                sp,
+                format!("shot() needs an asset, got a {}", v.kind()),
+            ));
+        };
+        let k = self.to_num(&n, nsp, "shot number")?;
+        let asset = self.asset(&id).clone();
+        let shots = self
+            .host
+            .shots(&asset)
+            .ok_or_else(|| LangError::new(sp, not_analyzed(&id)))?;
+        if k.fract() != 0.0 || k < 1.0 || k > shots.len() as f64 {
+            return Err(LangError::new(
+                nsp,
+                format!(
+                    "'{id}' has {} shots; shot number must be 1..{}",
+                    shots.len(),
+                    shots.len()
+                ),
+            ));
+        }
+        let (s, e) = shots[k as usize - 1];
+        Ok(Val::Clip(ClipVal {
+            id: None,
+            clip: Clip::new("", id, s, e),
+        }))
+    }
+
+    fn load(&mut self, path: &str, bind: Option<&str>, sp: Span) -> Result<Val, LangError> {
+        let mut asset = self.host.import(path).map_err(|e| LangError::new(sp, e))?;
+        if let Some(existing) = self
+            .p
+            .assets
+            .values()
+            .find(|a| a.path == asset.path)
+            .map(|a| a.id.clone())
+        {
+            let cur = &self.p.assets[&existing];
+            if cur.fingerprint != asset.fingerprint {
+                asset.id = existing.clone();
+                self.notes.push(format!(
+                    "source of '{existing}' changed on disk; metadata refreshed"
+                ));
+                self.p.assets.insert(existing.clone(), asset);
+            }
+            return Ok(Val::Asset(existing));
+        }
+        let id = match bind {
+            Some(name) if !self.taken(name) => name.to_string(),
+            Some(name) if self.p.values.contains_key(name) => {
+                self.p.values.remove(name);
+                name.to_string()
+            }
+            Some(name) => {
+                return Err(LangError::new(
+                    sp,
+                    format!("'{name}' is already used; choose another name"),
+                ));
+            }
+            None => self.fresh("asset"),
+        };
+        asset.id = id.clone();
+        self.p.assets.insert(id.clone(), asset);
+        Ok(Val::Asset(id))
+    }
+
+    fn collect_items(&mut self, v: Val, sp: Span, out: &mut Vec<Item>) -> Result<(), LangError> {
+        match v {
+            Val::List(items) => {
+                for it in items {
+                    self.collect_items(it, sp, out)?;
+                }
+            }
+            Val::Gap(t) => out.push(Item::Gap { duration: t }),
+            Val::Clip(cv) => {
+                let id = match cv.id {
+                    Some(id) if self.p.clips.get(&id) == Some(&cv.clip) => id,
+                    _ => {
+                        let id = self.fresh("clip");
+                        let mut clip = cv.clip;
+                        clip.id = id.clone();
+                        self.p.clips.insert(id.clone(), clip);
+                        id
+                    }
+                };
+                out.push(Item::Clip { clip: id });
+            }
+            Val::Asset(aid) => {
+                let len = self.asset(&aid).video_duration();
+                let id = self.fresh("clip");
+                self.p
+                    .clips
+                    .insert(id.clone(), Clip::new(id.clone(), aid, Time::ZERO, len));
+                out.push(Item::Clip { clip: id });
+            }
+            other => {
+                return Err(LangError::new(
+                    sp,
+                    format!(
+                        "timeline items must be clips, assets or gap(...), got a {}",
+                        other.kind()
+                    ),
+                ));
+            }
+        }
+        if out.len() > MAX_LIST {
+            return Err(LangError::new(
+                sp,
+                format!("more than {MAX_LIST} timeline items"),
+            ));
+        }
+        Ok(())
+    }
+
+    fn position_of(&self, v: &Val, sp: Span) -> Result<usize, LangError> {
+        let Val::Clip(ClipVal { id: Some(id), .. }) = v else {
+            return Err(LangError::new(
+                sp,
+                "before=/after= take a named clip on the timeline",
+            ));
+        };
+        self.p
+            .main_track()
+            .items
+            .iter()
+            .position(|i| matches!(i, Item::Clip { clip } if clip == id))
+            .ok_or_else(|| LangError::new(sp, format!("clip '{id}' is not on the timeline")))
+    }
+
+    fn delete(&mut self, name: &str, sp: Span) -> Result<(), LangError> {
+        if self.p.clips.remove(name).is_some() {
+            self.p
+                .main_track_mut()
+                .items
+                .retain(|i| !matches!(i, Item::Clip { clip } if clip == name));
+            return Ok(());
+        }
+        if self.p.values.remove(name).is_some() || self.p.annotations.remove(name).is_some() {
+            return Ok(());
+        }
+        if self.p.assets.contains_key(name) {
+            let users: Vec<&str> = self
+                .p
+                .clips
+                .values()
+                .filter(|c| c.asset == name)
+                .map(|c| c.id.as_str())
+                .collect();
+            if !users.is_empty() {
+                return Err(LangError::new(
+                    sp,
+                    format!(
+                        "asset '{name}' is used by clips {}; delete them first",
+                        users.join(", ")
+                    ),
+                ));
+            }
+            self.p.annotations.retain(|_, n| n.asset != name);
+            self.p.assets.remove(name);
+            return Ok(());
+        }
+        Err(LangError::new(sp, format!("nothing named '{name}'")))
+    }
+
+    fn annotate(&mut self, a: Args, bind: Option<&str>) -> Result<Val, LangError> {
+        a.check(
+            4,
+            &[
+                "target",
+                "from",
+                "to",
+                "text",
+                "tags",
+                "confidence",
+                "method",
+                "model",
+                "evidence",
+            ],
+        )?;
+        let (target, tsp) = a.req(0, "target")?;
+        let (asset, mut start, mut end) = match &target {
+            Val::Asset(id) => (id.clone(), None, None),
+            Val::Clip(c) => (
+                c.clip.asset.clone(),
+                Some(c.clip.src_in),
+                Some(c.clip.src_out),
+            ),
+            other => {
+                return Err(LangError::new(
+                    tsp,
+                    format!(
+                        "annotate() target must be an asset or clip, got a {}",
+                        other.kind()
+                    ),
+                ));
+            }
+        };
+        // annotate(clip, "text") or annotate(asset, from, to, "text")
+        let text_idx = if matches!(a.pos.get(1), Some((Val::Str(_), _))) {
+            1
+        } else {
+            3
+        };
+        if text_idx == 3 {
+            let (fv, fsp) = a.req(1, "from")?;
+            let (tv, tosp) = a.req(2, "to")?;
+            start = Some(self.to_time(&fv, fsp, "from")?);
+            end = Some(self.to_time(&tv, tosp, "to")?);
+        }
+        let (Some(start), Some(end)) = (start, end) else {
+            return Err(LangError::new(
+                a.span,
+                "annotate() on an asset needs from and to",
+            ));
+        };
+        let (txt, xsp) = a.req(text_idx, "text")?;
+        let text = self.to_str(&txt, xsp, "text")?.to_string();
+        let len = self.asset(&asset).media.duration;
+        if start.is_negative() || end <= start || end > len {
+            return Err(LangError::new(
+                a.span,
+                format!("annotation range {start}..{end} must lie within 0..{len} of '{asset}'"),
+            ));
+        }
+        let mut tags = Vec::new();
+        if let Some((v, sp)) = a.kw("tags") {
+            let Val::List(items) = v else {
+                return Err(LangError::new(
+                    sp,
+                    "tags must be a list of strings, e.g. tags=[\"b-roll\"]",
+                ));
+            };
+            for it in &items {
+                tags.push(self.to_str(it, sp, "tag")?.to_lowercase());
+            }
+        }
+        let confidence = match a.kw("confidence") {
+            Some((v, sp)) => {
+                let c = self.to_num(&v, sp, "confidence")?;
+                if !(0.0..=1.0).contains(&c) {
+                    return Err(LangError::new(sp, "confidence must be within 0..1"));
+                }
+                Some(c)
+            }
+            None => None,
+        };
+        let method = match a.kw("method") {
+            Some((v, sp)) => self.to_str(&v, sp, "method")?.to_string(),
+            None => "agent".to_string(),
+        };
+        let model = match a.kw("model") {
+            Some((v, sp)) => Some(self.to_str(&v, sp, "model")?.to_string()),
+            None => None,
+        };
+        let mut evidence = Vec::new();
+        if let Some((v, sp)) = a.kw("evidence") {
+            let items = match v {
+                Val::List(items) => items,
+                single => vec![single],
+            };
+            for it in &items {
+                evidence.push(self.to_time(it, sp, "evidence time")?);
+            }
+        }
+        let id = match bind {
+            Some(name) if !self.taken(name) => name.to_string(),
+            Some(name) if self.p.annotations.contains_key(name) => name.to_string(),
+            Some(name) => {
+                return Err(LangError::new(
+                    a.span,
+                    format!("'{name}' is already used; choose another name"),
+                ));
+            }
+            None => self.fresh("annotation"),
+        };
+        self.p.annotations.insert(
+            id.clone(),
+            Annotation {
+                id: id.clone(),
+                asset,
+                start,
+                end,
+                text,
+                tags,
+                confidence,
+                method,
+                model,
+                evidence,
+            },
+        );
+        Ok(Val::Ann(id))
+    }
+}
+
+fn not_analyzed(id: &str) -> String {
+    format!(
+        "'{id}' has no shot index yet; run watch(target=\"{id}\", mode=\"shots\") or `cinecut scan` first"
+    )
+}
+
+fn unreachable_kind(sp: Span) -> Result<(String, Time, Time, Option<Clip>), LangError> {
+    Err(LangError::new(sp, "internal: unexpected value kind"))
+}
+
+fn arith(op: BinOp, a: Val, b: Val) -> Result<Val, String> {
+    let overflow = || "time arithmetic overflow".to_string();
+    let as_time = |v: &Val| match v {
+        Val::Time(t) => Some(*t),
+        Val::Num(_, Some(t)) => Some(*t),
+        _ => None,
+    };
+    let scaled = |x: Time, f: f64| -> Result<Val, String> {
+        let v = (x.0 as f64 * f).round();
+        if !v.is_finite() || v.abs() > 9.0e18 {
+            return Err(overflow());
+        }
+        Ok(Val::Time(Time(v as i64)))
+    };
+    match (op, &a, &b) {
+        (BinOp::Add | BinOp::Sub, Val::Time(_), _) | (BinOp::Add | BinOp::Sub, _, Val::Time(_)) => {
+            let (Some(x), Some(y)) = (as_time(&a), as_time(&b)) else {
+                return Err(format!("cannot combine a {} and a {}", a.kind(), b.kind()));
+            };
+            let r = if op == BinOp::Add {
+                x.checked_add(y)
+            } else {
+                x.checked_sub(y)
+            };
+            r.map(Val::Time).ok_or_else(overflow)
+        }
+        (BinOp::Mul, Val::Time(x), Val::Num(n, _)) | (BinOp::Mul, Val::Num(n, _), Val::Time(x)) => {
+            scaled(*x, *n)
+        }
+        (BinOp::Div, Val::Time(x), Val::Num(n, _)) => {
+            if *n == 0.0 {
+                return Err("division by zero".into());
+            }
+            scaled(*x, 1.0 / n)
+        }
+        (BinOp::Div, Val::Time(x), Val::Time(y)) => {
+            if y.0 == 0 {
+                return Err("division by zero".into());
+            }
+            Ok(Val::Num(x.0 as f64 / y.0 as f64, None))
+        }
+        (_, Val::Num(x, ex), Val::Num(y, ey)) => {
+            let r = match op {
+                BinOp::Add => x + y,
+                BinOp::Sub => x - y,
+                BinOp::Mul => x * y,
+                BinOp::Div => {
+                    if *y == 0.0 {
+                        return Err("division by zero".into());
+                    }
+                    x / y
+                }
+            };
+            if !r.is_finite() {
+                return Err("non-finite result".into());
+            }
+            // Keep exactness for sums of exact unitless seconds.
+            let exact = match (op, ex, ey) {
+                (BinOp::Add, Some(p), Some(q)) => p.checked_add(*q),
+                (BinOp::Sub, Some(p), Some(q)) => p.checked_sub(*q),
+                _ => None,
+            };
+            Ok(Val::Num(r, exact))
+        }
+        _ => Err(format!(
+            "cannot apply {op:?} to a {} and a {}",
+            a.kind(),
+            b.kind()
+        )),
+    }
+}
+
+/// `MM:SS(.fff)` or `HH:MM:SS(.fff)`.
+pub fn parse_clock(text: &str) -> Result<Time, String> {
+    let parts: Vec<&str> = text.split(':').collect();
+    let bad = || format!("invalid clock '{text}' (use MM:SS.mmm or HH:MM:SS.mmm)");
+    let (h, m, s) = match parts.as_slice() {
+        [m, s] => ("0", *m, *s),
+        [h, m, s] => (*h, *m, *s),
+        _ => return Err(bad()),
+    };
+    let h: i64 = h.parse().map_err(|_| bad())?;
+    let m: i64 = m.parse().map_err(|_| bad())?;
+    let secs = Time::parse_secs(s).map_err(|_| bad())?;
+    if (parts.len() == 3 && m >= 60) || secs >= Time::from_secs(60) || s.starts_with('.') {
+        return Err(bad());
+    }
+    Ok(Time::from_secs(h * 3600 + m * 60).saturating_add(secs))
+}

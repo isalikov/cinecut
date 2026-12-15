@@ -1,0 +1,243 @@
+//! Persistent, content-addressed media intelligence cache.
+//!
+//! ```text
+//! <cache>/v1/probe/<hash(path)>.json        path, size, mtime -> fingerprint + MediaInfo
+//! <cache>/v1/media/<fingerprint>/video-a<N>-ff<M>.json   structural video analysis
+//! <cache>/v1/media/<fingerprint>/audio-a<N>-ff<M>.json   audio analysis
+//! <cache>/v1/media/<fingerprint>/frames/<t>_<w>x<h>.ppm  extracted frames
+//! <cache>/v1/previews/<content_id>.mp4                   timeline previews by project state
+//! ```
+//! Analysis keys include the source fingerprint, the analysis algorithm version and the FFmpeg
+//! major version, so a changed file, algorithm or decoder never reuses stale results.
+
+use crate::fs::write_atomic;
+use cinecut_core::project::{MediaInfo, fnv1a64};
+use cinecut_core::time::Time;
+use cinecut_perception::audio::{AUDIO_ANALYSIS_VERSION, AudioAnalysis};
+use cinecut_perception::image::Image;
+use cinecut_perception::video::{ANALYSIS_VERSION, VideoAnalysis};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+#[derive(Debug, Clone)]
+pub struct Cache {
+    root: PathBuf,
+    backend_tag: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ProbeEntry {
+    path: String,
+    size: u64,
+    mtime_ns: u128,
+    fingerprint: String,
+    media: MediaInfo,
+}
+
+fn stat(path: &Path) -> Option<(u64, u128)> {
+    let m = std::fs::metadata(path).ok()?;
+    let mt = m
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some((m.len(), mt))
+}
+
+impl Cache {
+    /// `backend_version` is the FFmpeg version string; only its major number keys analyses.
+    pub fn new(root: PathBuf, backend_version: &str) -> Cache {
+        let major = backend_version
+            .split(['.', '-'])
+            .next()
+            .unwrap_or("0")
+            .chars()
+            .filter(|c| c.is_ascii_digit())
+            .collect::<String>();
+        Cache {
+            root: root.join("v1"),
+            backend_tag: format!("ff{}", if major.is_empty() { "0" } else { &major }),
+        }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn ensure(dir: &Path) -> Result<(), String> {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("cannot create cache dir '{}': {e}", dir.display()))
+    }
+
+    fn probe_path(&self, path: &Path) -> PathBuf {
+        self.root.join("probe").join(format!(
+            "{:016x}.json",
+            fnv1a64(path.to_string_lossy().as_bytes())
+        ))
+    }
+
+    /// Cached fingerprint + metadata when the file's size and mtime are unchanged.
+    pub fn probe_get(&self, path: &Path) -> Option<(String, MediaInfo)> {
+        let (size, mt) = stat(path)?;
+        let text = std::fs::read_to_string(self.probe_path(path)).ok()?;
+        let e: ProbeEntry = serde_json::from_str(&text).ok()?;
+        (e.path == path.to_string_lossy() && e.size == size && e.mtime_ns == mt)
+            .then_some((e.fingerprint, e.media))
+    }
+
+    pub fn probe_put(&self, path: &Path, fingerprint: &str, media: &MediaInfo) {
+        let Some((size, mtime_ns)) = stat(path) else {
+            return;
+        };
+        let p = self.probe_path(path);
+        if let Some(dir) = p.parent() {
+            if Self::ensure(dir).is_err() {
+                return;
+            }
+        }
+        let e = ProbeEntry {
+            path: path.to_string_lossy().into_owned(),
+            size,
+            mtime_ns,
+            fingerprint: fingerprint.to_string(),
+            media: media.clone(),
+        };
+        if let Ok(json) = serde_json::to_vec(&e) {
+            let _ = write_atomic(&p, &json);
+        }
+    }
+
+    /// True when the file still matches its fingerprint (cheap stat check first).
+    pub fn unchanged(&self, path: &Path, fingerprint: &str) -> Option<bool> {
+        stat(path)?;
+        if let Some((fp, _)) = self.probe_get(path) {
+            return Some(fp == fingerprint);
+        }
+        cinecut_media::probe::fingerprint(path)
+            .ok()
+            .map(|fp| fp == fingerprint)
+    }
+
+    fn media_dir(&self, fingerprint: &str) -> PathBuf {
+        let safe: String = fingerprint
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .collect();
+        self.root.join("media").join(safe)
+    }
+
+    fn read_json<T: for<'de> Deserialize<'de>>(p: &Path) -> Option<T> {
+        serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
+    }
+
+    fn write_json<T: Serialize>(p: &Path, v: &T) -> Result<(), String> {
+        if let Some(dir) = p.parent() {
+            Self::ensure(dir)?;
+        }
+        write_atomic(p, &serde_json::to_vec(v).map_err(|e| e.to_string())?)
+    }
+
+    fn video_path(&self, fp: &str) -> PathBuf {
+        self.media_dir(fp).join(format!(
+            "video-a{ANALYSIS_VERSION}-{}.json",
+            self.backend_tag
+        ))
+    }
+
+    fn audio_path(&self, fp: &str) -> PathBuf {
+        self.media_dir(fp).join(format!(
+            "audio-a{AUDIO_ANALYSIS_VERSION}-{}.json",
+            self.backend_tag
+        ))
+    }
+
+    pub fn video(&self, fp: &str) -> Option<VideoAnalysis> {
+        Self::read_json(&self.video_path(fp))
+    }
+
+    pub fn put_video(&self, fp: &str, a: &VideoAnalysis) -> Result<(), String> {
+        Self::write_json(&self.video_path(fp), a)
+    }
+
+    pub fn audio(&self, fp: &str) -> Option<AudioAnalysis> {
+        Self::read_json(&self.audio_path(fp))
+    }
+
+    pub fn put_audio(&self, fp: &str, a: &AudioAnalysis) -> Result<(), String> {
+        Self::write_json(&self.audio_path(fp), a)
+    }
+
+    fn frame_path(&self, fp: &str, t: Time, w: u32, h: u32) -> PathBuf {
+        self.media_dir(fp)
+            .join("frames")
+            .join(format!("{}_{w}x{h}.ppm", t.0))
+    }
+
+    pub fn frame(&self, fp: &str, t: Time, w: u32, h: u32) -> Option<Image> {
+        let bytes = std::fs::read(self.frame_path(fp, t, w, h)).ok()?;
+        let header = format!("P6\n{w} {h}\n255\n");
+        let body = bytes.strip_prefix(header.as_bytes())?;
+        Image::from_rgb(w, h, body.to_vec())
+    }
+
+    pub fn put_frame(&self, fp: &str, t: Time, img: &Image) {
+        let p = self.frame_path(fp, t, img.w, img.h);
+        if let Some(dir) = p.parent() {
+            if Self::ensure(dir).is_err() {
+                return;
+            }
+        }
+        let mut bytes = format!("P6\n{} {}\n255\n", img.w, img.h).into_bytes();
+        bytes.extend_from_slice(&img.px);
+        let _ = write_atomic(&p, &bytes);
+    }
+
+    pub fn preview_path(&self, content_id: &str) -> Result<PathBuf, String> {
+        let dir = self.root.join("previews");
+        Self::ensure(&dir)?;
+        let safe: String = content_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect();
+        Ok(dir.join(format!("{safe}.mp4")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cinecut_perception::video::Shot;
+
+    #[test]
+    fn analysis_and_frames_round_trip() {
+        let d = std::env::temp_dir().join(format!("cinecut-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let c = Cache::new(d.clone(), "9.0.2");
+        assert!(c.video("abc-1").is_none());
+        let v = VideoAnalysis {
+            version: ANALYSIS_VERSION,
+            frames: 3,
+            duration: Time::from_secs(1),
+            shots: vec![Shot {
+                n: 1,
+                start: Time::ZERO,
+                end: Time::from_secs(1),
+                rep: Time::ZERO,
+                motion: 1.0,
+                luma: 2.0,
+            }],
+            black: vec![],
+            frozen: vec![],
+        };
+        c.put_video("abc-1", &v).unwrap();
+        assert_eq!(c.video("abc-1"), Some(v));
+        assert!(c.video_path("abc-1").to_string_lossy().contains("ff9"));
+        let img = Image::new(4, 2, [1, 2, 3]);
+        c.put_frame("abc-1", Time::from_secs(2), &img);
+        assert_eq!(c.frame("abc-1", Time::from_secs(2), 4, 2), Some(img));
+        assert!(c.frame("abc-1", Time::from_secs(2), 8, 2).is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

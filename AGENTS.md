@@ -1,0 +1,43 @@
+# AGENTS.md — working on and with Cinecut
+
+## Using Cinecut as an agent
+
+Register the MCP server (stdio):
+
+```json
+{ "mcpServers": { "cinecut": { "command": "cinecut", "args": ["mcp", "--root", "/abs/project/dir", "--project", "/abs/project/dir/edit.cinecut"] } } }
+```
+
+Then follow [SKILL.md](SKILL.md). The CLI exposes the same engine (`cinecut --help`). `scripts/mcp_call.py` is a dependency-free MCP client for driving the server from a shell and saving returned images.
+
+## Developing Cinecut
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace                     # FFmpeg-backed tests skip with a message if ffmpeg is missing
+CINECUT_REQUIRE_FFMPEG=1 cargo test --workspace   # CI mode: missing FFmpeg is a failure
+cargo build --release
+scripts/make_demo_media.sh && benchmarks/run.py   # synthetic media + measured benchmark
+```
+
+Layout and dependency rules (acyclic; enforced by Cargo):
+
+- `cinecut-core` — time, project model, history, validation, render plans. No I/O, no processes.
+- `cinecut-lang` — Cine-Pipe. Depends on core only; media access goes through the `Host` trait.
+- `cinecut-perception` — pure analysis/imaging algorithms. Depends on core only.
+- `cinecut-media` — the only crate that spawns FFmpeg/FFprobe (`process.rs`: no shell, timeouts, cancellation).
+- `cinecut-engine` — the single API used by every interface. Business logic lives here or below, never in CLI/MCP.
+- `cinecut-mcp`, `cinecut-cli` — argument/response translation only.
+
+Non-negotiables:
+
+1. Canonical time is integer flicks; never store float seconds. Ranges are half-open.
+2. Every mutation is a transaction; strict mode rejects states with `ERROR` diagnostics.
+3. Never report success without verifying output (renders are probed against the plan).
+4. No fake perception: semantic information comes from the agent (`annotate`) or a named, optional model — never invented.
+5. Paths go through `FsPolicy`; FFmpeg arguments are vectors with `file:` inputs.
+6. Keep the MCP schema compact (currently 1,042 o200k tokens); put detail in `inspect q=spec topic=...`.
+7. Document only what exists; mark planned features as planned (ROADMAP.md, docs/STATUS.md).
+
+Before ending a session, update [docs/STATUS.md](docs/STATUS.md) so the next session can resume.

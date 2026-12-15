@@ -1,0 +1,63 @@
+# Design decisions
+
+Each entry: decision, why, trade-off. Newest last.
+
+## D1. Lessons taken from Sculta (and what was not taken)
+
+Sculta (wrong-nebula/sculta, GPL-3.0-or-later) was studied as an architectural reference only; no code was copied.
+
+Adopted:
+- **Tiny tool surface, language inside one tool.** Sculta's `eval/inspect/tx/export` with the spec embedded in the `eval` description keeps a whole domain in ~1k tokens. Cinecut keeps that shape and adds `watch`, because perception is the core of video editing.
+- **Transactional eval with automatic rollback and strict mode.** A failed statement never leaves a half-edited project.
+- **Delta-first observations** (`diff: +intro ~outro`) instead of dumping state, plus an explicit **staleness line** (`preview: stale (rev 3)`).
+- **Progressive disclosure:** details in `inspect q=spec topic=...`.
+- **Semantic selectors over indexed facts** (Sculta: `top_rim`; Cinecut: `shot(3)` from the shot index).
+- **Deterministic lint with codes, object ids and ranges; silent when clean.**
+
+Adapted:
+- **Time is the hard part, not geometry.** Sculta's f64 is fine for meshes; Cinecut uses integer flicks and half-open ranges, frame quantization with ties-to-even, and cumulative sample counts.
+- **The backend is a subprocess, not the kernel.** Sculta owns its kernel; Cinecut owns semantics/planning/verification and treats FFmpeg as a replaceable executor.
+- **Verification is part of export.** Sculta reports invariants of a mesh it built; Cinecut must check what an external encoder produced, so every render is probed against the plan.
+
+Rejected (after finding these problems in Sculta 0.4.x):
+- Filesystem access open by default → Cinecut is rooted by default (`--root`, default cwd), fail-closed.
+- Silent numeric "repairs" that change geometry without telling the agent → Cinecut never adjusts an edit silently; quantization rules are documented and visible in observations.
+- Scalars shadowing selector keywords → Cine-Pipe forbids assigning built-in names and keeps selectors as functions/operations, not bare identifiers.
+- Parse-and-evaluate without an AST → Cine-Pipe has a real AST with spans.
+- Hash-map iteration order leaking into output → `BTreeMap` everywhere that reaches output.
+
+## D2. Integer flicks as canonical time
+
+705,600,000 ticks/s divides every common frame and sample duration, including NTSC rates, so conversions are exact; `i64` covers ±413 years. Alternative: per-object rationals — more general, but every operation needs gcd/normalization and overflow care. Trade-off: exotic rates round to the nearest flick (documented).
+
+## D3. FFmpeg as a subprocess for v0.1
+
+Simplest reliable option: no unsafe FFI, no build-time native deps, any FFmpeg build works, crashes are isolated, cancellation is a kill. Costs: process start per operation (~10-30 ms), frame transfer through pipes, capability differences between builds (detected by `doctor`: encoders/filters). Bindings (`ffmpeg-next`), GStreamer and Rust-native decoders stay candidates for Milestone 5 behind the same `cinecut-media` interface.
+
+## D4. Own MCP implementation instead of the Rust SDK
+
+The protocol subset needed (stdio, initialize, tools/list, tools/call, cancellation, image content) is ~350 lines on `serde_json`; the official SDK brings an async runtime. Trade-off: protocol upgrades are manual. The 2026-07-28 "modern" protocol (`server/discover`, per-request metadata) is not implemented; the server answers `server/discover` with method-not-found, which the spec defines as the signal to fall back to `initialize`.
+
+## D5. Perception computed in Rust from tiny decoded frames
+
+Decoding at 64x36 luma and computing statistics in Rust (instead of FFmpeg `scdet`/`blackdetect` log parsing) makes the algorithms deterministic, testable without FFmpeg, and backend-independent. Trade-off: hard cuts only (no dissolve detection), no blur metric yet.
+
+## D6. Labels drawn by Cinecut, not FFmpeg
+
+`drawtext` needs libfreetype, which many FFmpeg builds (including the one this was developed on) lack. A built-in 5x7 bitmap font renders captions on sheets and frames with zero dependencies, legible for vision models after JPEG compression.
+
+## D7. Project file = JSON, history in memory
+
+Human-readable, diffable, versioned (`format`, `version`), backend-independent. Undo history is session-only; the project file is autosaved atomically after every change when a project path is bound. Trade-off: undo does not survive restarts (checkpoints could be persisted later).
+
+## D8. Annotations live in the project
+
+They are edit decisions and observations of this project, transactional with the edit. A cross-project media library of annotations (keyed by fingerprint, like analysis) is planned.
+
+## D9. Content-addressed cache with sampled fingerprints
+
+Fingerprint = FNV-1a-64 over size + first/middle/last MiB. Fast on huge files, stable across copies. Not cryptographic; an edit confined to unsampled bytes with unchanged size is not detected (documented). Analysis keys include algorithm version and FFmpeg major version.
+
+## D10. License: MIT
+
+Chosen by the owner. Cinecut contains no Sculta code, so Sculta's GPL does not apply. FFmpeg is executed as a separate program, never linked; a distribution that ships an FFmpeg binary alongside Cinecut must comply with that binary's license (LGPL or GPL depending on its build flags).

@@ -1,0 +1,11 @@
+/target
+**/*.rs.bk
+.DS_Store
+# Cinecut caches, previews and demo outputs
+.cinecut-cache/
+/demo/out/
+/demo/media/
+*.part.mp4
+/demo/*.mp4
+/demo/*.jpg
+/demo/*.cinecut

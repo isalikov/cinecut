@@ -1,0 +1,17 @@
+[package]
+name = "cinecut-media"
+description = "Cinecut media backend: FFmpeg/FFprobe probing, decoding for perception, render compilation and verification"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cinecut-core.workspace = true
+cinecut-perception.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

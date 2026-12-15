@@ -1,0 +1,1194 @@
+//! cinecut-engine: the single engine API shared by the CLI and the MCP server.
+//!
+//! An `Engine` owns one project session (transactional history), the filesystem policy, the
+//! media backend and the analysis cache. Its operations — `eval`, `inspect`, `watch`, `tx`,
+//! `export` — return a `Reply`: compact text for the agent, optional images (actual pixels),
+//! and structured JSON. Interfaces only translate arguments and replies.
+
+pub mod cache;
+pub mod fs;
+pub mod host;
+pub mod lint;
+pub mod watch;
+
+use cache::Cache;
+use cinecut_core::project::{Item, PlacedKind, Project};
+use cinecut_core::time::Time;
+use cinecut_core::validate::{self, Diagnostic, Severity};
+use cinecut_core::{Session, plan};
+use cinecut_media::render::{self, Profile, RenderReport};
+use cinecut_media::{Backend, CancelToken};
+use fs::FsPolicy;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+pub use watch::WatchReq;
+
+/// An image produced for the agent (already encoded).
+#[derive(Debug, Clone)]
+pub struct ImageOut {
+    pub mime: &'static str,
+    pub data: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct Reply {
+    pub ok: bool,
+    pub text: String,
+    pub images: Vec<ImageOut>,
+    pub data: Value,
+}
+
+impl Reply {
+    pub fn ok(text: impl Into<String>) -> Reply {
+        Reply {
+            ok: true,
+            text: text.into(),
+            images: Vec::new(),
+            data: Value::Null,
+        }
+    }
+
+    pub fn err(text: impl Into<String>) -> Reply {
+        Reply {
+            ok: false,
+            text: text.into(),
+            images: Vec::new(),
+            data: Value::Null,
+        }
+    }
+
+    pub fn with_data(mut self, data: Value) -> Reply {
+        self.data = data;
+        self
+    }
+}
+
+pub struct Config {
+    pub fs: FsPolicy,
+    pub cache_dir: PathBuf,
+    /// Project file to open/create and autosave to after every change.
+    pub project: Option<PathBuf>,
+    /// Directory relative paths resolve against when no project file is bound.
+    pub base_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct EvalOpts {
+    #[serde(default = "yes")]
+    pub strict: bool,
+    /// Render a preview of the new state and attach a contact sheet of it.
+    #[serde(default)]
+    pub preview: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for EvalOpts {
+    fn default() -> Self {
+        EvalOpts {
+            strict: true,
+            preview: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct InspectReq {
+    /// status | assets | asset | timeline | clips | annotations | lint | spec | doctor
+    pub q: Option<String>,
+    pub id: Option<String>,
+    pub tag: Option<String>,
+    pub text: Option<String>,
+    pub topic: Option<String>,
+    pub limit: Option<usize>,
+    pub offset: Option<usize>,
+    /// Run structural/audio analysis for `asset` queries when it is missing.
+    #[serde(default)]
+    pub analyze: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ExportReq {
+    /// final | preview | project
+    pub kind: Option<String>,
+    pub out: Option<String>,
+    pub from: Option<Value>,
+    pub to: Option<Value>,
+}
+
+#[derive(Debug, Clone)]
+struct Artifact {
+    path: PathBuf,
+    content_id: String,
+    rev: u64,
+    report: Option<RenderReport>,
+}
+
+pub struct Engine {
+    fs: FsPolicy,
+    cache: Cache,
+    backend: Option<Backend>,
+    backend_err: String,
+    session: Session,
+    project_path: Option<PathBuf>,
+    base_dir: PathBuf,
+    preview: Option<Artifact>,
+    export: Option<Artifact>,
+}
+
+const PROJECT_EXTS: &[&str] = &["cinecut", "json"];
+
+impl Engine {
+    pub fn new(cfg: Config) -> Result<Engine, String> {
+        let (backend, backend_err) = match Backend::detect() {
+            Ok(b) => (Some(b), String::new()),
+            Err(e) => (None, e.to_string()),
+        };
+        let version = backend
+            .as_ref()
+            .map(|b| b.caps.version.clone())
+            .unwrap_or_default();
+        let cache = Cache::new(cfg.cache_dir.clone(), &version);
+        let mut base_dir = cfg.base_dir.canonicalize().unwrap_or(cfg.base_dir.clone());
+        let mut project = Project::new("Untitled");
+        let mut project_path = None;
+        if let Some(p) = &cfg.project {
+            let path = cfg
+                .fs
+                .output(&base_dir, &p.to_string_lossy(), PROJECT_EXTS, &[])?;
+            if path.is_file() {
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|e| format!("cannot read project '{}': {e}", path.display()))?;
+                project = Project::from_json(&text)?;
+            } else {
+                project.name = path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or(project.name);
+            }
+            if let Some(dir) = path.parent() {
+                base_dir = dir.to_path_buf();
+            }
+            project_path = Some(path);
+        }
+        Ok(Engine {
+            fs: cfg.fs,
+            cache,
+            backend,
+            backend_err,
+            session: {
+                let rev = project.saved_rev;
+                Session::with_rev(project, rev)
+            },
+            project_path,
+            base_dir,
+            preview: None,
+            export: None,
+        })
+    }
+
+    pub fn project(&self) -> &Project {
+        self.session.project()
+    }
+
+    pub fn rev(&self) -> u64 {
+        self.session.rev()
+    }
+
+    pub fn backend(&self) -> Option<&Backend> {
+        self.backend.as_ref()
+    }
+
+    pub fn cache(&self) -> &Cache {
+        &self.cache
+    }
+
+    pub fn fs(&self) -> &FsPolicy {
+        &self.fs
+    }
+
+    pub fn base_dir(&self) -> &Path {
+        &self.base_dir
+    }
+
+    fn need_backend(&self) -> Result<&Backend, String> {
+        self.backend
+            .as_ref()
+            .ok_or_else(|| format!("media backend unavailable: {}", self.backend_err))
+    }
+
+    fn lint_now(&self, p: &Project) -> Vec<Diagnostic> {
+        lint::lint(p, &self.cache)
+    }
+
+    fn saved_json(&self) -> String {
+        let mut p = (**self.session.project()).clone();
+        p.saved_rev = self.rev();
+        p.to_json()
+    }
+
+    fn autosave(&self) -> Option<String> {
+        let path = self.project_path.as_ref()?;
+        match fs::write_atomic(path, self.saved_json().as_bytes()) {
+            Ok(()) => None,
+            Err(e) => Some(format!("WARN autosave failed: {e}")),
+        }
+    }
+
+    // ---------------------------------------------------------------- eval
+
+    pub fn eval(&mut self, code: &str, opts: &EvalOpts, cancel: &CancelToken) -> Reply {
+        let before = std::sync::Arc::clone(self.session.project());
+        let base = self.session.working_copy();
+        let outcome = {
+            let mut host = host::EngineHost {
+                backend: self.backend.as_ref(),
+                backend_err: &self.backend_err,
+                fs: &self.fs,
+                base: &self.base_dir,
+                cache: &self.cache,
+                cancel,
+            };
+            cinecut_lang::eval_source(&base, code, &mut host)
+        };
+        let outcome = match outcome {
+            Ok(o) => o,
+            Err(e) => {
+                return Reply::err(format!(
+                    "ERR {e}\nrolled back: rev={} unchanged",
+                    self.rev()
+                ));
+            }
+        };
+        let diags = self.lint_now(&outcome.project);
+        if opts.strict && validate::has_errors(&diags) {
+            let mut t = format!(
+                "ERR invalid result; rolled back: rev={} unchanged",
+                self.rev()
+            );
+            for d in diags
+                .iter()
+                .filter(|d| d.severity == Severity::Error)
+                .take(8)
+            {
+                t.push_str(&format!("\n{d}"));
+            }
+            return Reply::err(t);
+        }
+        self.session.commit(outcome.project);
+        let mut text = self.observe(&before, &outcome.notes, &diags);
+        if let Some(w) = self.autosave() {
+            text.push('\n');
+            text.push_str(&w);
+        }
+        let mut reply = Reply::ok(text);
+        if opts.preview && !self.project().main_track().items.is_empty() {
+            let w = WatchReq {
+                target: "timeline".into(),
+                mode: Some("sheet".into()),
+                n: Some(8),
+                ..Default::default()
+            };
+            let r = self.watch(&w, cancel);
+            reply.text.push_str("\n--- preview\n");
+            reply.text.push_str(&r.text);
+            reply.images.extend(r.images);
+            if r.ok {
+                reply.text.push_str(&format!("\n{}", self.sync_line()));
+            } else {
+                reply.ok = false;
+            }
+        }
+        reply.data = json!({ "rev": self.rev(), "content_id": self.project().content_id() });
+        reply
+    }
+
+    /// Delta-first observation of the current state relative to `before`.
+    fn observe(&self, before: &Project, notes: &[String], diags: &[Diagnostic]) -> String {
+        let p = self.project();
+        let fps = p.settings.fps;
+        let layout = p.layout();
+        let clips = layout
+            .iter()
+            .filter(|x| matches!(x.kind, PlacedKind::Clip { .. }))
+            .count();
+        let gaps = layout.len() - clips;
+        let total = layout.last().map(|x| x.end()).unwrap_or(0);
+        let mut t = format!(
+            "OK rev={} dur={} ({total}f @{fps}fps {}x{}) V1: {clips} clip{}{}",
+            self.rev(),
+            fps.frames_to_time(total).clock_short(),
+            p.settings.width,
+            p.settings.height,
+            if clips == 1 { "" } else { "s" },
+            if gaps > 0 {
+                format!(", {gaps} gap{}", if gaps == 1 { "" } else { "s" })
+            } else {
+                String::new()
+            }
+        );
+        let d = cinecut_core::diff::diff(before, p);
+        if d.is_empty() {
+            t.push_str("\ndiff: none");
+        } else {
+            t.push_str(&format!("\ndiff: {}", d.join(" ")));
+        }
+        for id in d.iter().filter_map(|x| x.strip_prefix('+')) {
+            if let Some(a) = p.assets.get(id) {
+                t.push_str(&format!("\n  {}", asset_line(a)));
+            }
+        }
+        if d.iter()
+            .any(|x| x == "~timeline" || p.clips.contains_key(x.trim_start_matches(['+', '~'])))
+        {
+            let line: Vec<String> = layout
+                .iter()
+                .take(12)
+                .map(|x| match &x.kind {
+                    PlacedKind::Clip { clip, .. } => format!(
+                        "{clip}[{}+{}f]",
+                        fps.frames_to_time(x.start).clock_short(),
+                        x.frames
+                    ),
+                    PlacedKind::Gap => format!("gap[{}f]", x.frames),
+                })
+                .collect();
+            if !line.is_empty() {
+                t.push_str(&format!(
+                    "\nV1: {}{}",
+                    line.join(" "),
+                    if layout.len() > 12 {
+                        format!(" …(+{})", layout.len() - 12)
+                    } else {
+                        String::new()
+                    }
+                ));
+            }
+        }
+        for n in notes {
+            t.push_str(&format!("\n{n}"));
+        }
+        t.push_str(&format!("\nlint: {}", validate::summary(diags)));
+        for d in diags
+            .iter()
+            .filter(|d| d.severity != Severity::Info)
+            .take(4)
+        {
+            t.push_str(&format!("\n  {d}"));
+        }
+        let warn_more = diags
+            .iter()
+            .filter(|d| d.severity != Severity::Info)
+            .count()
+            .saturating_sub(4);
+        if warn_more > 0 {
+            t.push_str(&format!("\n  …{warn_more} more (inspect q=lint)"));
+        }
+        t.push_str(&format!("\n{}", self.sync_line()));
+        t
+    }
+
+    fn sync_line(&self) -> String {
+        let cid = self.project().content_id();
+        let state = |a: &Option<Artifact>| match a {
+            None => "none".to_string(),
+            Some(a) if a.content_id == cid => format!(
+                "fresh ({})",
+                a.path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            ),
+            Some(a) => format!("stale (rev {})", a.rev),
+        };
+        format!(
+            "preview: {} | export: {}",
+            state(&self.preview),
+            state(&self.export)
+        )
+    }
+
+    // ---------------------------------------------------------------- tx
+
+    pub fn tx(&mut self, action: &str, name: Option<&str>, path: Option<&str>) -> Reply {
+        let before = std::sync::Arc::clone(self.session.project());
+        let res: Result<String, String> = match action {
+            "checkpoint" => {
+                let n = name.unwrap_or("");
+                self.session
+                    .checkpoint(n)
+                    .map(|_| format!("OK checkpoint '{n}' at rev={}", self.rev()))
+            }
+            "rollback" => self
+                .session
+                .rollback(name.unwrap_or(""))
+                .map(|r| format!("OK rolled back to '{}' rev={r}", name.unwrap_or(""))),
+            "undo" => self.session.undo().map(|r| format!("OK undo rev={r}")),
+            "redo" => self.session.redo().map(|r| format!("OK redo rev={r}")),
+            "save" => self.save(path),
+            "open" => self.open(path),
+            "new" => {
+                let mut p = Project::new(name.unwrap_or("Untitled"));
+                p.settings = self.project().settings.clone();
+                self.session.commit(p);
+                Ok(format!("OK new project rev={}", self.rev()))
+            }
+            "status" | "history" => {
+                let (u, r) = self.session.depth();
+                let cps: Vec<String> = self
+                    .session
+                    .checkpoints()
+                    .into_iter()
+                    .map(|(n, r)| format!("{n}@{r}"))
+                    .collect();
+                let mut t = format!(
+                    "rev={} undo={u} redo={r} checkpoints: {}\nproject: {}\n{}",
+                    self.rev(),
+                    if cps.is_empty() {
+                        "none".into()
+                    } else {
+                        cps.join(" ")
+                    },
+                    self.project_path
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "(unsaved, in memory)".into()),
+                    self.sync_line()
+                );
+                if let Some(r) = self.export.as_ref().and_then(|a| a.report.as_ref()) {
+                    t.push_str(&format!("\nlast export: {}", report_line(r)));
+                }
+                Ok(t)
+            }
+            other => Err(format!(
+                "unknown tx action '{other}' (checkpoint, rollback, undo, redo, save, open, new, status)"
+            )),
+        };
+        match res {
+            Ok(mut t) => {
+                let changed = !std::sync::Arc::ptr_eq(&before, self.session.project());
+                if changed && !matches!(action, "save" | "open") {
+                    let d = cinecut_core::diff::diff(&before, self.project());
+                    if !d.is_empty() {
+                        t.push_str(&format!("\ndiff: {}", d.join(" ")));
+                    }
+                    t.push_str(&format!("\n{}", self.sync_line()));
+                    if let Some(w) = self.autosave() {
+                        t.push_str(&format!("\n{w}"));
+                    }
+                }
+                Reply::ok(t).with_data(json!({ "rev": self.rev() }))
+            }
+            Err(e) => Reply::err(format!("ERR {e}")),
+        }
+    }
+
+    fn save(&mut self, path: Option<&str>) -> Result<String, String> {
+        let target = match path {
+            Some(p) => self.fs.output(&self.base_dir, p, PROJECT_EXTS, &[])?,
+            None => self
+                .project_path
+                .clone()
+                .ok_or("no project file bound; pass path=\"name.cinecut\"")?,
+        };
+        fs::write_atomic(&target, self.saved_json().as_bytes())?;
+        if self.project_path.is_none() || path.is_some() {
+            self.project_path = Some(target.clone());
+        }
+        Ok(format!(
+            "OK saved {} (rev={}); later changes autosave there",
+            target.display(),
+            self.rev()
+        ))
+    }
+
+    fn open(&mut self, path: Option<&str>) -> Result<String, String> {
+        let p = path.ok_or("open needs path=\"name.cinecut\"")?;
+        let target = self.fs.input(&self.base_dir, p)?;
+        let text = std::fs::read_to_string(&target).map_err(|e| e.to_string())?;
+        let project = Project::from_json(&text)?;
+        let rev = project.saved_rev.max(self.rev() + 1);
+        self.session = Session::with_rev(project, rev);
+        self.project_path = Some(target.clone());
+        if let Some(dir) = target.parent() {
+            self.base_dir = dir.to_path_buf();
+        }
+        self.preview = None;
+        self.export = None;
+        let diags = self.lint_now(self.session.project());
+        Ok(format!(
+            "OK opened {} rev={}\n{}\nlint: {}",
+            target.display(),
+            self.rev(),
+            self.summary_line(),
+            validate::summary(&diags)
+        ))
+    }
+
+    fn summary_line(&self) -> String {
+        let p = self.project();
+        format!(
+            "'{}' {}x{} @{}fps: {} assets, {} clips, {} timeline items ({}), {} annotations",
+            p.name,
+            p.settings.width,
+            p.settings.height,
+            p.settings.fps,
+            p.assets.len(),
+            p.clips.len(),
+            p.main_track().items.len(),
+            p.duration().clock_short(),
+            p.annotations.len()
+        )
+    }
+
+    // ---------------------------------------------------------------- export
+
+    fn frame_range(
+        &self,
+        from: &Option<Value>,
+        to: &Option<Value>,
+    ) -> Result<Option<(i64, i64)>, String> {
+        let fps = self.project().settings.fps;
+        let total = self.project().total_frames();
+        let f = from.as_ref().map(|v| watch::time_arg(v, fps)).transpose()?;
+        let t = to.as_ref().map(|v| watch::time_arg(v, fps)).transpose()?;
+        Ok(match (f, t) {
+            (None, None) => None,
+            (a, b) => Some((
+                a.map(|x| fps.time_to_frames_floor(x)).unwrap_or(0),
+                b.map(|x| fps.time_to_frames_round(x)).unwrap_or(total),
+            )),
+        })
+    }
+
+    pub fn export(&mut self, req: &ExportReq, cancel: &CancelToken) -> Reply {
+        let kind = req.kind.as_deref().unwrap_or("final");
+        if kind == "project" {
+            return match self.save(req.out.as_deref()) {
+                Ok(t) => Reply::ok(t),
+                Err(e) => Reply::err(format!("ERR {e}")),
+            };
+        }
+        let profile = match kind {
+            "final" => Profile::Final,
+            "preview" => Profile::Preview,
+            other => {
+                return Reply::err(format!(
+                    "ERR unknown export kind '{other}' (final, preview, project)"
+                ));
+            }
+        };
+        let range = match self.frame_range(&req.from, &req.to) {
+            Ok(r) => r,
+            Err(e) => return Reply::err(format!("ERR {e}")),
+        };
+        let out = match req.out.as_deref() {
+            Some(o) => {
+                let protected: Vec<PathBuf> = self
+                    .project()
+                    .assets
+                    .values()
+                    .map(|a| PathBuf::from(&a.path))
+                    .collect();
+                match self.fs.output(&self.base_dir, o, &["mp4"], &protected) {
+                    Ok(p) => p,
+                    Err(e) => return Reply::err(format!("ERR {e}")),
+                }
+            }
+            None if profile == Profile::Preview => {
+                match self.cache.preview_path(&self.preview_key(range)) {
+                    Ok(p) => p,
+                    Err(e) => return Reply::err(format!("ERR {e}")),
+                }
+            }
+            None => return Reply::err("ERR export kind=final needs out=\"name.mp4\""),
+        };
+        match self.render_to(profile, range, &out, cancel) {
+            Ok(report) => {
+                let text = format!("OK {}\n{}", report_line(&report), self.sync_line());
+                let data = serde_json::to_value(&report).unwrap_or(Value::Null);
+                Reply::ok(text).with_data(data)
+            }
+            Err(e) => Reply::err(format!(
+                "ERR {e}\n(no file was written to {})",
+                out.display()
+            )),
+        }
+    }
+
+    fn preview_key(&self, range: Option<(i64, i64)>) -> String {
+        match range {
+            None => self.project().content_id(),
+            Some((a, b)) => format!("{}r{a}x{b}", self.project().content_id()),
+        }
+    }
+
+    /// Plan and render the current revision. The plan is built from an immutable snapshot,
+    /// so later edits never affect a render in progress.
+    fn render_to(
+        &mut self,
+        profile: Profile,
+        range: Option<(i64, i64)>,
+        out: &Path,
+        cancel: &CancelToken,
+    ) -> Result<RenderReport, String> {
+        let snapshot = std::sync::Arc::clone(self.session.project());
+        let rev = self.rev();
+        let diags = self.lint_now(&snapshot);
+        if validate::has_errors(&diags) {
+            let lines: Vec<String> = diags
+                .iter()
+                .filter(|d| d.severity == Severity::Error)
+                .take(6)
+                .map(|d| d.to_string())
+                .collect();
+            return Err(format!("timeline has errors:\n{}", lines.join("\n")));
+        }
+        let plan = plan::plan(&snapshot, range).map_err(|d| {
+            d.iter()
+                .map(|x| x.to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })?;
+        let backend = self.need_backend()?;
+        let report =
+            render::render(backend, &plan, profile, out, cancel).map_err(|e| e.to_string())?;
+        let art = Artifact {
+            path: out.to_path_buf(),
+            content_id: snapshot.content_id(),
+            rev,
+            report: Some(report.clone()),
+        };
+        if range.is_none() {
+            match profile {
+                Profile::Preview => self.preview = Some(art),
+                Profile::Final => self.export = Some(art),
+            }
+        }
+        Ok(report)
+    }
+
+    /// Ensure a preview of the current state (or of a frame range) exists; returns its path.
+    pub(crate) fn ensure_preview(
+        &mut self,
+        range: Option<(i64, i64)>,
+        cancel: &CancelToken,
+    ) -> Result<(PathBuf, bool), String> {
+        let key = self.preview_key(range);
+        let path = self.cache.preview_path(&key)?;
+        if path.is_file() {
+            if range.is_none()
+                && self
+                    .preview
+                    .as_ref()
+                    .map(|a| a.content_id != self.project().content_id())
+                    .unwrap_or(true)
+            {
+                self.preview = Some(Artifact {
+                    path: path.clone(),
+                    content_id: self.project().content_id(),
+                    rev: self.rev(),
+                    report: None,
+                });
+            }
+            return Ok((path, false));
+        }
+        self.render_to(Profile::Preview, range, &path, cancel)?;
+        Ok((path, true))
+    }
+
+    // ---------------------------------------------------------------- inspect
+
+    pub fn inspect(&mut self, req: &InspectReq, cancel: &CancelToken) -> Reply {
+        let q = req.q.as_deref().unwrap_or("status");
+        let limit = req.limit.unwrap_or(50).clamp(1, 500);
+        let offset = req.offset.unwrap_or(0);
+        let p = std::sync::Arc::clone(self.session.project());
+        match q {
+            "status" => {
+                let diags = self.lint_now(&p);
+                let mut t = format!(
+                    "rev={} {}\nlint: {}",
+                    self.rev(),
+                    self.summary_line(),
+                    validate::summary(&diags)
+                );
+                t.push_str(&format!("\n{}", self.sync_line()));
+                t.push_str(&format!(
+                    "\nroots: {} | cache: {}",
+                    self.fs.describe(),
+                    self.cache.root().display()
+                ));
+                Reply::ok(t)
+            }
+            "assets" => {
+                let mut lines = Vec::new();
+                for a in p.assets.values().skip(offset).take(limit) {
+                    let analyzed = match (
+                        self.cache.video(&a.fingerprint),
+                        self.cache.audio(&a.fingerprint),
+                    ) {
+                        (Some(v), _) => format!(" shots={}", v.shots.len()),
+                        (None, Some(_)) => " audio-analyzed".into(),
+                        _ => " (not analyzed)".into(),
+                    };
+                    lines.push(format!("{}{analyzed}", asset_line(a)));
+                }
+                Reply::ok(page("assets", p.assets.len(), offset, lines))
+            }
+            "asset" => self.inspect_asset(req, cancel),
+            "timeline" | "clips" => {
+                let fps = p.settings.fps;
+                let layout = p.layout();
+                let mut lines = Vec::new();
+                for x in layout.iter().skip(offset).take(limit) {
+                    let start = fps.frames_to_time(x.start);
+                    let end = fps.frames_to_time(x.end());
+                    match &x.kind {
+                        PlacedKind::Clip {
+                            clip,
+                            asset,
+                            src_in,
+                            src_out,
+                        } => {
+                            let c = &p.clips[clip];
+                            let mut extra = Vec::new();
+                            if c.mute {
+                                extra.push("mute".to_string());
+                            }
+                            if c.gain_db != 0.0 {
+                                extra.push(format!("{:+.1}dB", c.gain_db));
+                            }
+                            if c.fade_in.0 > 0 {
+                                extra.push(format!("fade_in {}", c.fade_in));
+                            }
+                            if c.fade_out.0 > 0 {
+                                extra.push(format!("fade_out {}", c.fade_out));
+                            }
+                            lines.push(format!(
+                                "{}. {clip} T {}-{} ({}f) <- {asset} {}-{}{}",
+                                x.index + 1,
+                                start.clock_short(),
+                                end.clock_short(),
+                                x.frames,
+                                src_in.clock_short(),
+                                src_out.clock_short(),
+                                if extra.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" [{}]", extra.join(", "))
+                                }
+                            ));
+                        }
+                        PlacedKind::Gap => lines.push(format!(
+                            "{}. gap T {}-{} ({}f)",
+                            x.index + 1,
+                            start.clock_short(),
+                            end.clock_short(),
+                            x.frames
+                        )),
+                    }
+                }
+                let unused: Vec<&str> = p
+                    .clips
+                    .keys()
+                    .filter(|k| {
+                        !p.main_track()
+                            .items
+                            .iter()
+                            .any(|i| matches!(i, Item::Clip { clip } if clip == *k))
+                    })
+                    .map(|s| s.as_str())
+                    .collect();
+                let mut t = page("V1", layout.len(), offset, lines);
+                if !unused.is_empty() {
+                    t.push_str(&format!("\noff-timeline clips: {}", unused.join(", ")));
+                }
+                t.push_str(&format!(
+                    "\ntotal {} ({}f @{}fps)",
+                    p.duration().clock_short(),
+                    p.total_frames(),
+                    fps
+                ));
+                Reply::ok(t)
+            }
+            "annotations" => {
+                let tag = req.tag.as_deref().map(|s| s.to_lowercase());
+                let text = req.text.as_deref().map(|s| s.to_lowercase());
+                let hits: Vec<_> = p
+                    .annotations
+                    .values()
+                    .filter(|n| req.id.as_deref().is_none_or(|id| n.asset == id))
+                    .filter(|n| tag.as_deref().is_none_or(|t| n.tags.iter().any(|x| x == t)))
+                    .filter(|n| {
+                        text.as_deref()
+                            .is_none_or(|t| n.text.to_lowercase().contains(t))
+                    })
+                    .collect();
+                let lines: Vec<String> = hits
+                    .iter()
+                    .skip(offset)
+                    .take(limit)
+                    .map(|n| {
+                        format!(
+                            "{} {} {}-{} \"{}\"{}{} by {}{}",
+                            n.id,
+                            n.asset,
+                            n.start.clock_short(),
+                            n.end.clock_short(),
+                            n.text,
+                            if n.tags.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" #{}", n.tags.join(" #"))
+                            },
+                            n.confidence
+                                .map(|c| format!(" conf={c:.2}"))
+                                .unwrap_or_default(),
+                            n.method,
+                            n.model
+                                .as_deref()
+                                .map(|m| format!("/{m}"))
+                                .unwrap_or_default()
+                        )
+                    })
+                    .collect();
+                Reply::ok(page("annotations", hits.len(), offset, lines))
+            }
+            "lint" => {
+                let diags = self.lint_now(&p);
+                let lines: Vec<String> = diags
+                    .iter()
+                    .skip(offset)
+                    .take(limit)
+                    .map(|d| d.to_string())
+                    .collect();
+                Reply::ok(
+                    format!("lint: {}\n{}", validate::summary(&diags), lines.join("\n"))
+                        .trim_end()
+                        .to_string(),
+                )
+                .with_data(serde_json::to_value(&diags).unwrap_or(Value::Null))
+            }
+            "spec" => match req.topic.as_deref() {
+                None => Reply::ok(cinecut_lang::SPEC),
+                Some(t) => match cinecut_lang::topic(t) {
+                    Some(s) => Reply::ok(s),
+                    None => Reply::err(format!(
+                        "ERR unknown topic '{t}' (topics: {})",
+                        cinecut_lang::TOPICS.join(", ")
+                    )),
+                },
+            },
+            "doctor" | "caps" => self.doctor(),
+            other => Reply::err(format!(
+                "ERR unknown query '{other}' (status, assets, asset, timeline, annotations, lint, spec, doctor)"
+            )),
+        }
+    }
+
+    fn inspect_asset(&mut self, req: &InspectReq, cancel: &CancelToken) -> Reply {
+        let Some(id) = req.id.clone() else {
+            return Reply::err("ERR q=asset needs id=<asset id>");
+        };
+        let Some(a) = self.project().assets.get(&id).cloned() else {
+            let known: Vec<&str> = self.project().assets.keys().map(|s| s.as_str()).collect();
+            return Reply::err(format!(
+                "ERR no asset '{id}' (assets: {})",
+                if known.is_empty() {
+                    "none".into()
+                } else {
+                    known.join(", ")
+                }
+            ));
+        };
+        let mut t = asset_line(&a);
+        t.push_str(&format!(
+            "\npath: {}\nfingerprint: {}",
+            a.path, a.fingerprint
+        ));
+        if let Some(v) = &a.media.video {
+            t.push_str(&format!(
+                "\nvideo: {} {}x{} (display {}x{}, rotation {}) {}fps{} pix={} color={}/{}/{}",
+                v.codec,
+                v.width,
+                v.height,
+                v.display_width,
+                v.display_height,
+                v.rotation,
+                v.rate,
+                if v.vfr { " VFR" } else { "" },
+                v.pix_fmt.as_deref().unwrap_or("?"),
+                v.color_space.as_deref().unwrap_or("?"),
+                v.color_transfer.as_deref().unwrap_or("?"),
+                v.color_primaries.as_deref().unwrap_or("?")
+            ));
+        }
+        if let Some(au) = &a.media.audio {
+            t.push_str(&format!(
+                "\naudio: {} {}Hz {}ch {}",
+                au.codec,
+                au.sample_rate,
+                au.channels,
+                au.layout.as_deref().unwrap_or("")
+            ));
+        }
+        if req.analyze {
+            match self.analyze(&id, cancel) {
+                Ok(s) => t.push_str(&format!("\n{s}")),
+                Err(e) => t.push_str(&format!("\nanalysis failed: {e}")),
+            }
+        }
+        let mut data = json!({ "asset": a });
+        match self.cache.video(&a.fingerprint) {
+            Some(v) => {
+                t.push_str(&format!("\nshots ({}):", v.shots.len()));
+                for s in v.shots.iter().take(req.limit.unwrap_or(40)) {
+                    t.push_str(&format!(
+                        "\n  #{} {}-{} rep {} motion {:.1} luma {:.0}",
+                        s.n,
+                        s.start.clock_short(),
+                        s.end.clock_short(),
+                        s.rep.clock_short(),
+                        s.motion,
+                        s.luma
+                    ));
+                }
+                if !v.black.is_empty() {
+                    t.push_str(&format!("\nblack: {}", ranges(&v.black)));
+                }
+                if !v.frozen.is_empty() {
+                    t.push_str(&format!("\nfrozen: {}", ranges(&v.frozen)));
+                }
+                data["video_analysis"] = serde_json::to_value(&v).unwrap_or(Value::Null);
+            }
+            None => {
+                t.push_str("\nshots: not analyzed (inspect with analyze=true, or watch mode=shots)")
+            }
+        }
+        match self.cache.audio(&a.fingerprint) {
+            Some(au) => {
+                t.push_str(&format!(
+                    "\naudio levels: peak {:.1} dBFS, {} | silence: {}",
+                    au.peak_db,
+                    au.lufs
+                        .map(|l| format!("{l:.1} LUFS"))
+                        .unwrap_or_else(|| "LUFS n/a".into()),
+                    if au.silence.is_empty() {
+                        "none".into()
+                    } else {
+                        ranges(&au.silence)
+                    }
+                ));
+            }
+            None if a.media.audio.is_some() => t.push_str("\naudio levels: not analyzed"),
+            None => {}
+        }
+        let notes: Vec<String> = self
+            .project()
+            .annotations
+            .values()
+            .filter(|n| n.asset == id)
+            .map(|n| {
+                format!(
+                    "{} {}-{} \"{}\"",
+                    n.id,
+                    n.start.clock_short(),
+                    n.end.clock_short(),
+                    n.text
+                )
+            })
+            .collect();
+        if !notes.is_empty() {
+            t.push_str(&format!("\nannotations: {}", notes.join("; ")));
+        }
+        Reply::ok(t).with_data(data)
+    }
+
+    /// Run (or reuse) structural video analysis and audio analysis for an asset.
+    pub fn analyze(&mut self, id: &str, cancel: &CancelToken) -> Result<String, String> {
+        let a = self
+            .project()
+            .assets
+            .get(id)
+            .cloned()
+            .ok_or_else(|| format!("no asset '{id}'"))?;
+        let mut parts = Vec::new();
+        let t0 = std::time::Instant::now();
+        if let Some(v) = &a.media.video {
+            if self.cache.video(&a.fingerprint).is_none() {
+                let backend = self.need_backend()?;
+                let r = cinecut_media::decode::analyze_video(
+                    backend,
+                    Path::new(&a.path),
+                    a.media.start,
+                    a.video_duration(),
+                    v.rate,
+                    cancel,
+                )
+                .map_err(|e| e.to_string())?;
+                self.cache.put_video(&a.fingerprint, &r)?;
+                parts.push(format!(
+                    "video: {} frames, {} shots",
+                    r.frames,
+                    r.shots.len()
+                ));
+            }
+        }
+        if let Some(au) = &a.media.audio {
+            if self.cache.audio(&a.fingerprint).is_none() {
+                let backend = self.need_backend()?;
+                let r = cinecut_media::decode::analyze_audio(
+                    backend,
+                    Path::new(&a.path),
+                    au.sample_rate,
+                    au.channels,
+                    a.media.duration,
+                    cancel,
+                )
+                .map_err(|e| e.to_string())?;
+                self.cache.put_audio(&a.fingerprint, &r)?;
+                parts.push(format!(
+                    "audio: {} windows, {} silences",
+                    r.rms_db10.len(),
+                    r.silence.len()
+                ));
+            }
+        }
+        Ok(if parts.is_empty() {
+            "analysis: cached".into()
+        } else {
+            format!(
+                "analyzed in {} ms ({})",
+                t0.elapsed().as_millis(),
+                parts.join("; ")
+            )
+        })
+    }
+
+    pub fn doctor(&self) -> Reply {
+        let mut t = String::new();
+        match &self.backend {
+            Some(b) => {
+                let c = &b.caps;
+                t.push_str(&format!(
+                    "ffmpeg {} at {}\nffprobe at {}\n",
+                    c.version, c.ffmpeg, c.ffprobe
+                ));
+                t.push_str(&format!(
+                    "video encoder: {}\naac: {}\n",
+                    c.video_encoder.as_deref().unwrap_or("NONE"),
+                    if c.aac { "yes" } else { "NO" }
+                ));
+                if c.missing_filters.is_empty() {
+                    t.push_str("filters: all required present\n");
+                } else {
+                    t.push_str(&format!(
+                        "missing filters: {}\n",
+                        c.missing_filters.join(", ")
+                    ));
+                }
+                t.push_str(if c.can_render() {
+                    "render: OK\n"
+                } else {
+                    "render: UNAVAILABLE\n"
+                });
+            }
+            None => t.push_str(&format!(
+                "media backend: UNAVAILABLE ({})\n",
+                self.backend_err
+            )),
+        }
+        let cache_ok = std::fs::create_dir_all(self.cache.root()).is_ok();
+        t.push_str(&format!(
+            "cache: {} ({})\nroots: {}",
+            self.cache.root().display(),
+            if cache_ok { "writable" } else { "NOT writable" },
+            self.fs.describe()
+        ));
+        let ok = self.backend.as_ref().is_some_and(|b| b.caps.can_render()) && cache_ok;
+        let data = json!({ "ok": ok, "caps": self.backend.as_ref().map(|b| &b.caps) });
+        Reply {
+            ok,
+            text: t,
+            images: Vec::new(),
+            data,
+        }
+    }
+}
+
+fn ranges(r: &[(Time, Time)]) -> String {
+    let mut v: Vec<String> = r
+        .iter()
+        .take(12)
+        .map(|(a, b)| format!("{}-{}", a.clock_short(), b.clock_short()))
+        .collect();
+    if r.len() > 12 {
+        v.push(format!("…(+{})", r.len() - 12));
+    }
+    v.join(" ")
+}
+
+fn page(what: &str, total: usize, offset: usize, lines: Vec<String>) -> String {
+    let shown = lines.len();
+    let mut t = format!("{what}: {total}");
+    if offset > 0 || shown < total {
+        t.push_str(&format!(" (showing {}-{})", offset + 1, offset + shown));
+    }
+    for l in lines {
+        t.push('\n');
+        t.push_str(&l);
+    }
+    t
+}
+
+pub fn asset_line(a: &cinecut_core::Asset) -> String {
+    let v = a
+        .media
+        .video
+        .as_ref()
+        .map(|v| {
+            format!(
+                "{}x{} {}fps {}",
+                v.display_width, v.display_height, v.rate, v.codec
+            )
+        })
+        .unwrap_or_else(|| "no video".into());
+    let au = a
+        .media
+        .audio
+        .as_ref()
+        .map(|x| format!("{} {}Hz {}ch", x.codec, x.sample_rate, x.channels))
+        .unwrap_or_else(|| "no audio".into());
+    format!(
+        "{}: {} {} | {} | {}",
+        a.id,
+        a.file_name(),
+        a.media.duration.clock_short(),
+        v,
+        au
+    )
+}
+
+pub fn report_line(r: &RenderReport) -> String {
+    format!(
+        "rendered {} {}x{} {} frames {} audio {}Hz {:.1} MB in {} ms ({}) verified",
+        r.path,
+        r.width,
+        r.height,
+        r.frames
+            .map(|f| f.to_string())
+            .unwrap_or_else(|| "?".into()),
+        r.duration.unwrap_or(r.expected_duration).clock_short(),
+        r.sample_rate.unwrap_or(0),
+        r.size_bytes as f64 / 1e6,
+        r.elapsed_ms,
+        r.encoder
+    )
+}

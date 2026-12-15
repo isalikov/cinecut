@@ -1,0 +1,113 @@
+//! cinecut-lang: the Cine-Pipe editing language.
+//!
+//! `lexer` -> `parser` (AST with source locations) -> `eval` (validated execution against a
+//! working copy of a project). Evaluation is pure apart from the `Host` trait, through which
+//! the engine imports media and serves indexed analysis. There is no shell, file write or
+//! network access in the language.
+
+pub mod ast;
+pub mod error;
+pub mod eval;
+pub mod lexer;
+pub mod parser;
+
+pub use error::LangError;
+pub use eval::{Host, Outcome};
+
+use cinecut_core::Project;
+
+/// Parse and evaluate `src` against `base`. Errors are rendered with line, column and a caret.
+pub fn eval_source(base: &Project, src: &str, host: &mut dyn Host) -> Result<Outcome, String> {
+    let program = parser::parse(src).map_err(|e| e.render(src))?;
+    eval::eval_program(base, &program, host).map_err(|e| e.render(src))
+}
+
+/// Parse a time argument as used by tools and the CLI: `12.4s`, `500ms`, `48f` (frames at
+/// `fps`), `1.5min`, `01:15.5` / `1:02:03.5`, or a bare number of seconds.
+pub fn parse_time(text: &str, fps: cinecut_core::Rate) -> Result<cinecut_core::Time, String> {
+    use cinecut_core::Time;
+    let t = text.trim();
+    if t.contains(':') {
+        return eval::parse_clock(t);
+    }
+    let split = t.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(t.len());
+    let (num, unit) = t.split_at(split);
+    let num = num.trim();
+    let secs = |n: &str| Time::parse_secs(n).map_err(|e| e.0);
+    match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "s" => secs(num),
+        "ms" => Ok(Time(
+            cinecut_core::time::div_round(secs(num)?.0 as i128, 1000) as i64,
+        )),
+        "min" | "m" => secs(num)?
+            .0
+            .checked_mul(60)
+            .map(Time)
+            .ok_or_else(|| "time out of range".to_string()),
+        "f" => num
+            .parse::<i64>()
+            .map(|n| fps.frames_to_time(n))
+            .map_err(|_| format!("invalid frame count '{t}' (frames must be whole numbers)")),
+        other => Err(format!(
+            "unknown time unit '{other}' in '{t}' (use s, ms, f, min or MM:SS.mmm)"
+        )),
+    }
+}
+
+/// Compact language reference (shown in the MCP `eval` tool description and `cinecut spec`).
+pub const SPEC: &str = r#"Cine-Pipe v0.1 — one statement per line, # comments, a line starting with | continues the previous one.
+Time: 2.5s 500ms 48f (timeline frames) 1.5min 01:15.5 (MM:SS.mmm, as printed on contact sheets); bare numbers are seconds. Ranges are [from,to).
+a = load("a.mp4")                 import: probe + fingerprint (sources are never modified)
+c = a | trim(from, to)            clip by source time; trim(from, dur=3s); on a clip, trim is clip-relative
+c = a | shot(3)                   3rd detected shot (needs watch mode="shots" or `cinecut scan` first)
+| mute | volume(-6db) | fade_in(0.5s) | fade_out(1s) | fade(0.3s)
+timeline(c1, gap(1s), c2)         set V1 in order (an asset = whole file); append(c3) insert(c, after=c1|before=c1|at=N) remove(c|N)
+annotate(a, from, to, "text", tags=["b-roll"], confidence=0.8, evidence=[12.4s])   annotate(c, "text")
+project("Name", fps=30, size=(1920,1080))   lint_policy(min_clip=0.3s, ignore=["GAP"])   del("name")
+dur(x) dur() shots(a); t0 = 12.4s (named values persist); + - * / on times
+Re-assigning a name updates that clip in place (stable id). V1 is magnetic: clips butt together, gap() inserts black+silence. Other fps/sizes are resampled and letterboxed. Topics: time, lint, watch, annotations."#;
+
+/// Progressive documentation topics.
+pub fn topic(name: &str) -> Option<&'static str> {
+    Some(match name.trim().to_ascii_lowercase().as_str() {
+        "time" => TOPIC_TIME,
+        "lint" => TOPIC_LINT,
+        "watch" => TOPIC_WATCH,
+        "annotations" | "annotate" => TOPIC_ANNOTATIONS,
+        _ => return None,
+    })
+}
+
+pub const TOPICS: &[&str] = &["time", "lint", "watch", "annotations"];
+
+const TOPIC_TIME: &str = r#"Time semantics
+- Canonical time is integer flicks (1/705600000 s): exact for 23.976/24/25/29.97/30/50/59.94/60 fps and 8-192 kHz audio. No floating-point seconds are stored.
+- Source time 0 is the first presented frame of a file (container start offsets are removed).
+- All ranges are half-open [from, to). A clip's timeline length is round((to-from)*fps) whole frames, ties to even; the effective source out point is from + frames/fps.
+- 48f means 48 frames at the project frame rate. 01:15.5 is 1 min 15.5 s; 1:02:03 is h:mm:ss.
+- Sources at a different frame rate are resampled to the project rate (nearest frame); VFR sources likewise.
+- Audio sample counts derive from cumulative frame positions, so A/V stay in sync within one sample at any length."#;
+
+const TOPIC_LINT: &str = r#"Lint codes (ERROR blocks strict eval; WARN/INFO never block and can be ignored via lint_policy)
+ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN NO_VIDEO BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS
+WARN: SHORT_CLIP (below min_clip) BLACK_FRAMES FROZEN_FRAMES AUDIO_CLIPPING LOUD_AUDIO QUIET_AUDIO CUT_IN_SPEECH*
+INFO: NO_AUDIO RATE_CONVERSION VFR_SOURCE LETTERBOX GAP EMPTY_TIMELINE
+Analysis-based checks (BLACK_FRAMES, FROZEN_FRAMES, AUDIO_CLIPPING, LOUD_AUDIO, QUIET_AUDIO) run only for assets that have been analyzed (watch mode="shots" or `cinecut scan`). *planned
+Each finding names the object and its timeline range; fix it with trim/remove/volume or suppress it with lint_policy(ignore=[...])."#;
+
+const TOPIC_WATCH: &str = r#"watch: actual images of source footage or of the rendered timeline
+target: asset id, clip id, or "timeline" (renders a cached low-res preview of the current state first).
+mode: "sheet" (contact sheet, n frames, default) | "shots" (one frame per detected shot; analyzes on first use) | "frames" (individual larger frames at times=[...]) | "audio" (waveform, levels, silence).
+from/to: limit the range (asset/clip: source time; timeline: timeline time). sampling: "uniform" (default) or "shots".
+n: frames per sheet (1-48, default 12); size: frame width px (sheet 160-480, frames up to 1280).
+Every frame is labelled with its asset or clip id and exact time (MM:SS.mmm); the text part repeats the mapping, so times can be pasted straight into trim().
+Narrow down progressively: shots -> sheet of one range -> frames around a cut point."#;
+
+const TOPIC_ANNOTATIONS: &str = r#"Annotations: persistent, timestamped notes about source media, written by the agent after looking at it.
+annotate(a, 12s, 15.5s, "subject enters room", tags=["action","best"], confidence=0.9, evidence=[13.2s], method="agent", model="...")
+annotate(c, "usable b-roll") annotates a clip's source range.
+Fields: asset, [start,end), text, tags, optional confidence, method (default "agent"), optional model, evidence frame times.
+Query with inspect(q="annotations", tag="best") or text="room". Cinecut never invents semantic labels: shot boundaries and levels are measured; everything semantic comes from you."#;
+
+#[cfg(test)]
+mod tests;
