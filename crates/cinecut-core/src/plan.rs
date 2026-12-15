@@ -86,6 +86,52 @@ pub struct Segment {
     pub key_offset: Time,
 }
 
+/// How a source's pictures must be converted to the timeline's SDR BT.709 frames.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SourcePicture {
+    /// Display size when it differs from the decoded frame size (non-square pixels): frames
+    /// are stretched to it before fitting.
+    pub stretch: Option<(u32, u32)>,
+    /// HDR transfer to tone-map from: `smpte2084` (PQ) or `arib-std-b67` (HLG).
+    pub hdr: Option<String>,
+    /// BT.601 values, converted to the BT.709 matrix: tagged `bt470bg`/`smpte170m`, or
+    /// untagged at standard definition (narrower than 1280 and at most 576 lines, the size
+    /// rule players apply to untagged video; larger untagged video is taken as BT.709).
+    pub bt601: bool,
+    /// Full-range (`pc`, or a `yuvj*` format) values, converted to limited (`tv`) range.
+    pub full_range: bool,
+}
+
+/// HDR transfers Cinecut tone-maps to SDR.
+pub const HDR_TRANSFERS: &[&str] = &["smpte2084", "arib-std-b67"];
+
+/// The conversion a source's pictures need (from its probed metadata).
+pub fn source_picture(a: &crate::project::Asset) -> SourcePicture {
+    let Some(v) = a.media.video.as_ref() else {
+        return SourcePicture::default();
+    };
+    let quarter = v.rotation.rem_euclid(180) == 90;
+    let decoded = if quarter {
+        (v.height, v.width)
+    } else {
+        (v.width, v.height)
+    };
+    let display = (v.display_width, v.display_height);
+    SourcePicture {
+        stretch: (display != decoded && display.0 > 0 && display.1 > 0).then_some(display),
+        hdr: v
+            .color_transfer
+            .clone()
+            .filter(|t| HDR_TRANSFERS.contains(&t.as_str())),
+        bt601: match v.color_space.as_deref() {
+            Some(m) => matches!(m, "bt470bg" | "smpte170m"),
+            None => v.width < 1280 && v.height <= 576,
+        },
+        full_range: v.color_range.as_deref() == Some("pc")
+            || v.pix_fmt.as_deref().is_some_and(|f| f.starts_with("yuvj")),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum SegmentSource {
     Media {
@@ -94,6 +140,7 @@ pub enum SegmentSource {
         /// Source time of the segment's first frame.
         src_in: Time,
         has_audio: bool,
+        picture: SourcePicture,
     },
     /// Black video and silence.
     Gap,
@@ -142,6 +189,7 @@ pub struct PlannedOverlay {
     pub speed: Speed,
     /// Seeking into the item is frame-exact (normal speed, source at the timeline rate).
     pub seekable: bool,
+    pub picture: SourcePicture,
     /// Scale, position and opacity keyframes at item-local times.
     pub keys: Keys,
 }
@@ -291,6 +339,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
                         path: at.path.clone(),
                         src_in: src_in.saturating_add(fps.frames_to_time(seek)),
                         has_audio: at.media.audio.is_some(),
+                        picture: source_picture(at),
                     },
                     Some(clip.clone()),
                     (fi - head).max(0),
@@ -398,6 +447,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             fade_out_frames: fo,
             speed: c.speed,
             seekable: seekable(project, &x.asset, c.speed),
+            picture: source_picture(a),
             keys: Keys {
                 volume: Vec::new(),
                 ..(*c.keys).clone()
@@ -559,6 +609,47 @@ mod tests {
             Item::Clip { clip: "c2".into() },
         ];
         p
+    }
+
+    #[test]
+    fn source_pictures_need_the_conversions_their_metadata_says() {
+        let p = project();
+        let base = p.assets["a"].clone();
+        let with = |f: &dyn Fn(&mut VideoInfo)| {
+            let mut a = base.clone();
+            f(a.media.video.as_mut().unwrap());
+            source_picture(&a)
+        };
+        assert_eq!(
+            with(&|_| {}),
+            SourcePicture::default(),
+            "untagged HD is BT.709"
+        );
+        let sd = with(&|v| {
+            (v.width, v.height, v.display_width, v.display_height) = (720, 576, 720, 576)
+        });
+        assert!(sd.bt601 && sd.stretch.is_none(), "untagged SD is BT.601");
+        let tagged = with(&|v| {
+            (v.width, v.height, v.display_width, v.display_height) = (720, 576, 1024, 576);
+            v.color_space = Some("bt709".into());
+        });
+        assert_eq!((tagged.bt601, tagged.stretch), (false, Some((1024, 576))));
+        assert!(with(&|v| v.color_space = Some("smpte170m".into())).bt601);
+        assert!(with(&|v| v.color_range = Some("pc".into())).full_range);
+        assert!(with(&|v| v.pix_fmt = Some("yuvj420p".into())).full_range);
+        let hlg = with(&|v| v.color_transfer = Some("arib-std-b67".into()));
+        assert_eq!(hlg.hdr.as_deref(), Some("arib-std-b67"));
+        assert!(
+            with(&|v| v.color_transfer = Some("bt709".into()))
+                .hdr
+                .is_none()
+        );
+        // A phone clip rotated a quarter turn: decoders present it upright, nothing to stretch.
+        let rotated = with(&|v| {
+            v.rotation = -90;
+            (v.display_width, v.display_height) = (1080, 1920);
+        });
+        assert!(rotated.stretch.is_none());
     }
 
     #[test]

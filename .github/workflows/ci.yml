@@ -31,6 +31,8 @@ jobs:
         run: cargo test --workspace --locked --no-fail-fast
         env:
           CINECUT_REQUIRE_FFMPEG: "1"
+          # Ubuntu's FFmpeg has zscale (libzimg): the HDR tone-mapping path must be tested.
+          CINECUT_EXPECT_TONEMAP: ${{ runner.os == 'Linux' && '1' || '' }}
       - run: cargo build --release --locked
       - name: Smoke test the binary
         run: |

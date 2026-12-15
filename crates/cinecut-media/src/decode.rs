@@ -3,6 +3,8 @@
 use crate::backend::Backend;
 use crate::error::MediaError;
 use crate::process::{self, CancelToken, Limits};
+use cinecut_core::plan::SourcePicture;
+use cinecut_core::project::fnv1a64;
 use cinecut_core::time::{Rate, Time};
 use cinecut_perception::audio::{AudioAnalysis, AudioAnalyzer, AudioParams};
 use cinecut_perception::image::Image;
@@ -27,6 +29,63 @@ pub fn fit_size(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
     (even(sw * scale), even(sh * scale))
 }
 
+/// How decoded frames become RGB. The default follows the file's colour tags (FFmpeg's
+/// defaults where it has none); [`Look::of`] shows a source as renders treat it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Look {
+    /// Options of the fitting `scale` (matrix, range).
+    scale: String,
+    /// Filters between the fitting `scale` and the RGB conversion (tone mapping).
+    then: String,
+}
+
+impl Look {
+    /// The conversion renders apply to this source: the BT.601 or BT.709 matrix by the same
+    /// rule (untagged standard definition is BT.601, everything else not tagged BT.601 is
+    /// BT.709), full range read as such, HDR tone-mapped when this FFmpeg can (otherwise
+    /// shown as its tags say, untone-mapped).
+    pub fn of(backend: &Backend, p: &SourcePicture) -> Look {
+        if p.hdr.is_some() {
+            return Look {
+                scale: String::new(),
+                then: if backend.caps.tonemap {
+                    crate::render::tonemap(p)
+                } else {
+                    String::new()
+                },
+            };
+        }
+        let mut scale = format!(
+            ":in_color_matrix={}",
+            if p.bt601 { "bt601" } else { "bt709" }
+        );
+        if p.full_range {
+            scale.push_str(":in_range=pc");
+        }
+        Look {
+            scale,
+            then: String::new(),
+        }
+    }
+
+    /// A key for caching frames decoded this way (0 for the default).
+    pub fn key(&self) -> u64 {
+        if *self == Look::default() {
+            0
+        } else {
+            fnv1a64(format!("{}|{}", self.scale, self.then).as_bytes())
+        }
+    }
+
+    /// Scale to exactly `w` x `h` and convert to packed RGB.
+    fn filter(&self, w: u32, h: u32) -> String {
+        format!(
+            "scale={w}:{h}:flags=bicubic{},{}format=rgb24",
+            self.scale, self.then
+        )
+    }
+}
+
 /// Decode the frame presented at source time `t` (the first frame at or after `t`), scaled
 /// to exactly `w` x `h`.
 pub fn extract_frame(
@@ -35,6 +94,18 @@ pub fn extract_frame(
     t: Time,
     w: u32,
     h: u32,
+    cancel: &CancelToken,
+) -> Result<Image, MediaError> {
+    frame_at(backend, path, t, w, h, &Look::default(), cancel)
+}
+
+fn frame_at(
+    backend: &Backend,
+    path: &Path,
+    t: Time,
+    w: u32,
+    h: u32,
+    look: &Look,
     cancel: &CancelToken,
 ) -> Result<Image, MediaError> {
     let mut args = os(&[
@@ -59,7 +130,7 @@ pub fn extract_frame(
         "-dn",
         "-vf",
     ]));
-    args.push(format!("scale={w}:{h}:flags=bicubic,format=rgb24").into());
+    args.push(look.filter(w, h).into());
     args.extend(os(&["-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]));
     let expect = w as usize * h as usize * 3;
     let (out, fin) = process::run(
@@ -112,6 +183,18 @@ pub fn extract_sequential(
     h: u32,
     cancel: &CancelToken,
 ) -> Option<Vec<Image>> {
+    sequential(backend, path, times, w, h, &Look::default(), cancel)
+}
+
+fn sequential(
+    backend: &Backend,
+    path: &Path,
+    times: &[Time],
+    w: u32,
+    h: u32,
+    look: &Look,
+    cancel: &CancelToken,
+) -> Option<Vec<Image>> {
     let (first, last) = (*times.first()?, *times.last()?);
     let start = first.max(Time::ZERO);
     let offsets: Vec<f64> = times
@@ -131,13 +214,7 @@ pub fn extract_sequential(
     args.push("-i".into());
     args.push(Backend::input(path));
     args.extend(os(&["-map", "0:v:0", "-an", "-sn", "-dn", "-vf"]));
-    args.push(
-        format!(
-            "select='{}',scale={w}:{h}:flags=bicubic,format=rgb24",
-            select_expr(&offsets)
-        )
-        .into(),
-    );
+    args.push(format!("select='{}',{}", select_expr(&offsets), look.filter(w, h)).into());
     args.extend(os(&["-fps_mode", "passthrough", "-frames:v"]));
     args.push(times.len().to_string().into());
     args.extend(os(&["-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]));
@@ -174,6 +251,19 @@ pub fn extract_frames(
     h: u32,
     cancel: &CancelToken,
 ) -> Vec<Result<Image, MediaError>> {
+    extract_source_frames(backend, path, times, w, h, &Look::default(), cancel)
+}
+
+/// [`extract_frames`] converted to RGB the way `look` says.
+pub fn extract_source_frames(
+    backend: &Backend,
+    path: &Path,
+    times: &[Time],
+    w: u32,
+    h: u32,
+    look: &Look,
+    cancel: &CancelToken,
+) -> Vec<Result<Image, MediaError>> {
     if times.len() > DENSE_MIN_FRAMES {
         let mut order: Vec<usize> = (0..times.len()).collect();
         order.sort_by_key(|&i| times[i]);
@@ -183,7 +273,7 @@ pub fn extract_frames(
             .all(|p| p[1].saturating_sub(p[0]) >= DENSE_MIN_GAP);
         let span = sorted[sorted.len() - 1].saturating_sub(sorted[0]);
         if distinct && span.0 / (sorted.len() as i64) <= DENSE_SPACING.0 {
-            if let Some(images) = extract_sequential(backend, path, &sorted, w, h, cancel) {
+            if let Some(images) = sequential(backend, path, &sorted, w, h, look, cancel) {
                 let mut out: Vec<Option<Image>> = (0..times.len()).map(|_| None).collect();
                 for (img, &i) in images.into_iter().zip(&order) {
                     out[i] = Some(img);
@@ -195,7 +285,7 @@ pub fn extract_frames(
             }
         }
     }
-    extract_each(backend, path, times, w, h, cancel)
+    extract_each(backend, path, times, w, h, look, cancel)
 }
 
 /// One seek per frame, with bounded parallelism.
@@ -205,6 +295,7 @@ fn extract_each(
     times: &[Time],
     w: u32,
     h: u32,
+    look: &Look,
     cancel: &CancelToken,
 ) -> Vec<Result<Image, MediaError>> {
     let workers = std::thread::available_parallelism()
@@ -217,7 +308,7 @@ fn extract_each(
         let out: Vec<Result<Image, MediaError>> = std::thread::scope(|s| {
             let handles: Vec<_> = chunk
                 .iter()
-                .map(|&t| s.spawn(move || extract_frame(backend, path, t, w, h, cancel)))
+                .map(|&t| s.spawn(move || frame_at(backend, path, t, w, h, look, cancel)))
                 .collect();
             handles
                 .into_iter()

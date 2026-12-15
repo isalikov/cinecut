@@ -29,7 +29,7 @@ when an item lands.
   (`FUNCTIONS`/`PIPE_OPS`, `Ev::call`/`Ev::pipe`), the GBNF if syntax changes
   (`grammar/cine_pipe.gbnf`), `docs/LANGUAGE.md`, and either `SPEC` or a topic in
   `cinecut-lang/src/lib.rs`. Keep `SPEC` under ~1.7 KB (test `spec_is_compact`); put detail in topics.
-- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1, 1,115 after P1, 1,198 after P2 1,243 after P3.2, 1,252 after P3, 1,293 after P4.1, 1,289 after P4.2, 1,296 after P4 and P5.1, 1,307 after P5.2, 1,303 after P5.3, 1,310 after P5, 1,324 after P7.1, 1,345 after P7.2 (`SPEC` 1,688 bytes) (`SPEC` is at 1,688 of its 1,700 bytes; consolidate before adding more lines)
+- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1, 1,115 after P1, 1,198 after P2 1,243 after P3.2, 1,252 after P3, 1,293 after P4.1, 1,289 after P4.2, 1,296 after P4 and P5.1, 1,307 after P5.2, 1,303 after P5.3, 1,310 after P5, 1,324 after P7.1, 1,345 after P7.2 and P7.3 (`SPEC` 1,688 bytes) (`SPEC` is at 1,688 of its 1,700 bytes; consolidate before adding more lines)
   (measure with `benchmarks/schema_tokens.py`); do not grow it by more than ~150 tokens per
   milestone. Prefer new `watch` modes / `inspect` queries / language functions over new tools.
 - **Verification is mandatory**: renders are probed against the plan (`media/render.rs::verify`).
@@ -363,8 +363,27 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
   Tests: core `cuts_gaps_and_dissolves`, `rational_seconds_are_exact`, engine
   `edl_and_fcpxml_exports_hold_the_cut`. Schema 1,324 → 1,345 tokens. Original: EDL (CMX3600)
   and FCPXML export; document limitations per format.
-- [ ] **P7.3** Color: tag outputs BT.709; detect HDR (PQ/HLG) and tone-map via `zscale` when
-  available, else ERROR `HDR_UNSUPPORTED`; honour SAR for anamorphic sources.
+- [x] **P7.3 Colour.** Done: `plan::SourcePicture`/`source_picture` (stretch to the display size
+  for non-square pixels, `hdr` for PQ/HLG, `bt601` for tagged BT.601 or untagged standard
+  definition — narrower than 1280 and at most 576 lines, the players' rule — and `full_range`);
+  probe `display_width` includes the sample aspect ratio (probe cache entries versioned, so old
+  ones are probed again); render stretches before fitting, converts with `scale`
+  `in/out_color_matrix` and `in/out_range`, tone-maps HDR after `pad` (`zscale` to linear 100
+  nits, BT.709 primaries, `tonemap=hable:desat=0`, BT.709 transfer), labels every V1 segment,
+  gap, overlay and title `setparams` SDR BT.709/tv and the output again (+ `-color_*`); titles are
+  converted to `yuva420p` with BT.709 before `overlay`, which otherwise blended the whole frame in
+  RGB with a matrix chosen by the FFmpeg version. `Capabilities.tonemap`, `doctor` line, render
+  refuses HDR without it; lint `HDR_UNSUPPORTED` (ERROR) / `HDR_TONEMAPPED` (INFO). `watch`
+  extracts source frames through the same conversion (`decode::Look`, frame cache keyed by it).
+  Measured (FFmpeg 6.1): PQ red 100 nits → (152, 0, 0) (untouched (118, 71, 46)), PQ 203-nit
+  white → 201 (148), HLG red → (157, 0, 0) ((138, 56, 33)); BT.601 green (0, 192, 0) → 190–192
+  converted, 160–162 passed through; untagged HD read by FFmpeg as BT.601 → (11, 224, 2).
+  Tests: `tests/color.rs` (anamorphic, BT.601 + title, full range, untagged HD, render and
+  `watch`; PQ/HLG on V1 and as an overlay where `zscale` exists — required in Linux CI via
+  `CINECUT_EXPECT_TONEMAP=1` — else `HDR_UNSUPPORTED`), unit tests for `source_picture` and the
+  probe cache version. Decision D26. Schema unchanged (1,345 tokens). Original: tag outputs
+  BT.709; detect HDR (PQ/HLG) and tone-map via `zscale` when available, else ERROR
+  `HDR_UNSUPPORTED`; honour SAR for anamorphic sources.
 - [ ] **P7.4** MCP: support the 2026-07-28 protocol (`server/discover`, per-request metadata);
   allow read-only requests (`inspect`, `watch` of sources) while a render runs.
 - [ ] **P7.5** Persist undo history and checkpoints in a sidecar (`<project>.history/`) with a size cap.

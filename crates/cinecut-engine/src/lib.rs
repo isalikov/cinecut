@@ -242,7 +242,12 @@ impl Engine {
     }
 
     fn lint_now(&self, p: &Project) -> Vec<Diagnostic> {
-        lint::lint(p, &self.cache, self.transcriber.as_ref().map(|t| t.key()))
+        lint::lint(
+            p,
+            &self.cache,
+            self.transcriber.as_ref().map(|t| t.key()),
+            self.backend().map(|b| b.caps.tonemap),
+        )
     }
 
     fn saved_json(&self) -> String {
@@ -1675,6 +1680,11 @@ impl Engine {
                         "not used"
                     }
                 ));
+                t.push_str(if c.tonemap {
+                    "HDR tone mapping: yes (zscale, tonemap: PQ/HLG sources render as SDR BT.709)\n"
+                } else {
+                    "HDR tone mapping: NO (no zscale/libzimg: HDR sources give HDR_UNSUPPORTED)\n"
+                });
             }
             None => t.push_str(&format!(
                 "media backend: UNAVAILABLE ({})\n",

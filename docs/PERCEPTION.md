@@ -6,7 +6,7 @@ Cinecut lets an agent *look at* and *listen to* footage at a cost it controls, f
 
 | level | what | status |
 |---|---|---|
-| 0 inventory | container, duration, start offset, size, display size after rotation, frame rate (VFR flag), codec, pixel format, color tags, audio codec/rate/channels/layout, stream count, file size, fingerprint | implemented (`load`, `cinecut probe`, `inspect q=asset`) |
+| 0 inventory | container, duration, start offset, size, display size (rotation and pixel aspect applied), frame rate (VFR flag), codec, pixel format, color tags, audio codec/rate/channels/layout, stream count, file size, fingerprint | implemented (`load`, `cinecut probe`, `inspect q=asset`) |
 | 1 structure | hard cuts and gradual transitions (dissolves, fades) → shots (start, end, representative frame, motion, mean luma, sharpness of the representative frame); black ranges; frozen ranges; audio peak/RMS per 50 ms, silence ranges, clipped samples, integrated loudness (BS.1770-4) | implemented (`watch mode=shots`, `inspect analyze=true`, `cinecut scan`) |
 | 2 visual | contact sheets (uniform or per shot), arbitrary ranges, large single frames at exact times, configurable count/size/format | implemented (`watch`) |
 | 3 audio | waveform image with silence shading, clip markers and time axis; levels per range; word-level transcripts from an optional local whisper.cpp model | implemented (`watch mode=audio`, `inspect q=transcript`, `inspect q=search`, `phrase()`); speakers, beats: planned |
@@ -44,6 +44,10 @@ Transcription is an optional backend; without it nothing is transcribed and `ins
 - Long silences are not sent to the model: measured silence (the audio analysis above: RMS < −45 dBFS) of at least 1 s, kept 0.2 s short on both sides. Whisper models anchor the first timestamp at 0 after a long silence — measured with `ggml-tiny.en`: speech starting at 2.0 s came back at 0.00 s without this, at 2.01 s with it. The reply lists the skipped ranges. Very quiet speech (below −45 dBFS for a second or more) is skipped too.
 - Using transcripts (only cached ones; nothing transcribes implicitly): `watch mode=audio` adds up to 12 transcript lines for the range (asset/clip in source time; `target="timeline"`: the words of the unmuted V1 clips at their timeline times, cut to each clip); `inspect q=search text="..."` finds a phrase in every transcribed asset (with where V1 plays it) and in annotation texts, and lists assets that were not searched; `phrase()` turns spoken words into a clip; lint `CUT_IN_SPEECH` flags cuts inside words.
 - Accuracy is the model's: on synthetic speech `ggml-tiny.en` placed word starts within about 0.1 s of the measured onsets; larger models are expected to do better but have not been measured here. Whisper's DTW token timestamps were measured lagging by up to 0.5 s on the same material and are not used.
+
+## Colour
+
+Frames are shown as renders convert them (D26): BT.601 sources (tagged, or untagged at standard definition) and BT.709 ones (tagged, or untagged HD) each read with their own matrix, full-range files expanded, non-square pixels stretched to the display size, and HDR (PQ/HLG) sources tone-mapped to SDR BT.709 when the FFmpeg build has `zscale` (libzimg). Without `zscale` an HDR source is shown as its tags say, untone-mapped (flat and desaturated), and lint reports `HDR_UNSUPPORTED`. Timeline frames come from the preview render, which is BT.709. Analysis decodes luma only and is not colour-converted: sharpness of an HDR shot is measured on its untone-mapped picture.
 
 ## Cache
 

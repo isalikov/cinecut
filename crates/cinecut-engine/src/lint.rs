@@ -24,9 +24,52 @@ pub const TEXT_MIN_SIZE: f64 = 0.035;
 pub const WORD_CUT_MARGIN: Time = Time(35_280_000);
 
 /// `transcript_key` is the configured transcriber's cache key; without one, transcripts are
-/// not consulted.
-pub fn lint(p: &Project, cache: &Cache, transcript_key: Option<&str>) -> Vec<Diagnostic> {
+/// not consulted. `tonemap` says whether the media backend can tone-map HDR (`None`: no
+/// backend, nothing is said).
+pub fn lint(
+    p: &Project,
+    cache: &Cache,
+    transcript_key: Option<&str>,
+    tonemap: Option<bool>,
+) -> Vec<Diagnostic> {
     let mut out = validate::validate(p);
+    // HDR sources shown on a video track.
+    let mut shown: Vec<&str> = p
+        .layout()
+        .iter()
+        .filter_map(|x| match &x.kind {
+            PlacedKind::Clip { asset, .. } => p.assets.get(asset).map(|a| a.id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let overlays = p.overlay_layout();
+    shown.extend(overlays.iter().map(|o| o.asset.as_str()));
+    shown.sort_unstable();
+    shown.dedup();
+    for id in shown {
+        let a = &p.assets[id];
+        let Some(t) = cinecut_core::plan::source_picture(a).hdr else {
+            continue;
+        };
+        match tonemap {
+            Some(false) => out.push(Diagnostic::new(
+                Severity::Error,
+                "HDR_UNSUPPORTED",
+                a.id.clone(),
+                format!(
+                    "'{}' is HDR ({t}); this FFmpeg build lacks the zscale (libzimg) filter needed to tone-map it to SDR, so it cannot be rendered — use an FFmpeg built with libzimg",
+                    a.file_name()
+                ),
+            )),
+            Some(true) => out.push(Diagnostic::new(
+                Severity::Info,
+                "HDR_TONEMAPPED",
+                a.id.clone(),
+                format!("'{}' is HDR ({t}); renders tone-map it to SDR BT.709 (Hable curve)", a.file_name()),
+            )),
+            None => {}
+        }
+    }
     for a in p.assets.values() {
         let path = Path::new(&a.path);
         if !path.is_file() {

@@ -129,6 +129,14 @@ pub fn parse_probe(json: &str) -> Result<MediaInfo, MediaError> {
                     .map(|r| r.round() as i32)
                     .unwrap_or(0);
                 let quarter = rotation.rem_euclid(180) == 90;
+                // Non-square pixels: the display width is the storage width times the sample
+                // aspect ratio (before rotation).
+                let shown_w = s(st, "sample_aspect_ratio")
+                    .and_then(|r| r.split_once(':'))
+                    .and_then(|(n, d)| Some((n.parse::<u64>().ok()?, d.parse::<u64>().ok()?)))
+                    .filter(|&(n, d)| n > 0 && d > 0 && n != d)
+                    .map(|(n, d)| ((width as u64 * n / d).div_ceil(2) * 2) as u32)
+                    .unwrap_or(width);
                 let avg = rate_field(st, "avg_frame_rate");
                 let real = rate_field(st, "r_frame_rate");
                 let rate = avg.or(real).unwrap_or(Rate::fps(30));
@@ -139,8 +147,8 @@ pub fn parse_probe(json: &str) -> Result<MediaInfo, MediaError> {
                     codec: s(st, "codec_name").unwrap_or("unknown").to_string(),
                     width,
                     height,
-                    display_width: if quarter { height } else { width },
-                    display_height: if quarter { width } else { height },
+                    display_width: if quarter { height } else { shown_w },
+                    display_height: if quarter { shown_w } else { height },
                     rotation,
                     rate,
                     vfr: matches!((avg, real), (Some(a), Some(r)) if a != r),

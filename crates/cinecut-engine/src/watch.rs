@@ -6,6 +6,7 @@
 //! the composition (fit/letterbox, fades, gaps) rather than the sources.
 
 use crate::{Engine, ImageOut, Reply};
+use cinecut_core::plan::{SourcePicture, source_picture};
 use cinecut_core::project::{PlacedKind, Project};
 use cinecut_core::time::{Rate, Time};
 use cinecut_media::CancelToken;
@@ -64,6 +65,8 @@ enum Subject {
         rate: Rate,
         dw: u32,
         dh: u32,
+        /// How renders convert its pictures; frames are shown the same way.
+        picture: SourcePicture,
         origin: Time,
         len: Time,
     },
@@ -102,6 +105,7 @@ impl Engine {
                     rate: v.map(|v| v.rate).unwrap_or(Rate::fps(30)),
                     dw: v.map(|v| v.display_width).unwrap_or(0),
                     dh: v.map(|v| v.display_height).unwrap_or(0),
+                    picture: source_picture(a),
                     origin: from,
                     len: to.saturating_sub(from),
                 })
@@ -297,7 +301,7 @@ impl Engine {
             return Err("no frames in the requested range".into());
         }
         // 2. Resolve the file to decode and the label of every pick.
-        let (file, dw, dh, origin, fingerprint, title) = match subject {
+        let (file, dw, dh, origin, source, title) = match subject {
             Subject::Source {
                 id,
                 label,
@@ -305,6 +309,7 @@ impl Engine {
                 fingerprint,
                 dw,
                 dh,
+                picture,
                 origin,
                 ..
             } => {
@@ -360,7 +365,7 @@ impl Engine {
                     *dw,
                     *dh,
                     *origin,
-                    Some(fingerprint.clone()),
+                    Some((fingerprint.clone(), picture.clone())),
                     title,
                 )
             }
@@ -438,24 +443,28 @@ impl Engine {
         let want = req.size.unwrap_or(default_w).clamp(96, max_w);
         let (w, h) = fit_size(dw, dh, want, want);
         let times: Vec<Time> = picks.iter().map(|p| origin.saturating_add(p.t)).collect();
+        // Source frames are converted as renders convert them (the preview render is BT.709
+        // and tagged, so it needs nothing).
+        let look = match (&source, self.backend()) {
+            (Some((_, picture)), Some(b)) => decode::Look::of(b, picture),
+            _ => decode::Look::default(),
+        };
+        let fingerprint = source.as_ref().map(|(fp, _)| fp);
         let mut frames: Vec<Option<Image>> = times
             .iter()
-            .map(|t| {
-                fingerprint
-                    .as_ref()
-                    .and_then(|fp| self.cache().frame(fp, *t, w, h))
-            })
+            .map(|t| fingerprint.and_then(|fp| self.cache().frame(fp, *t, w, h, look.key())))
             .collect();
         let missing: Vec<usize> = (0..frames.len()).filter(|i| frames[*i].is_none()).collect();
         if !missing.is_empty() {
             let backend = self.backend().ok_or("media backend unavailable")?.clone();
             let want_times: Vec<Time> = missing.iter().map(|i| times[*i]).collect();
-            let got = decode::extract_frames(&backend, &file, &want_times, w, h, cancel);
+            let got =
+                decode::extract_source_frames(&backend, &file, &want_times, w, h, &look, cancel);
             for (k, r) in missing.iter().zip(got) {
                 match r {
                     Ok(img) => {
-                        if let Some(fp) = &fingerprint {
-                            self.cache().put_frame(fp, times[*k], &img);
+                        if let Some(fp) = fingerprint {
+                            self.cache().put_frame(fp, times[*k], look.key(), &img);
                         }
                         frames[*k] = Some(img);
                     }

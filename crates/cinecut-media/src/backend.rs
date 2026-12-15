@@ -41,6 +41,7 @@ pub const REQUIRED_FILTERS: &[&str] = &[
     "atempo",
     "asetnsamples",
     "geq",
+    "setparams",
 ];
 
 /// H.264 encoders in order of preference, then a universally available fallback.
@@ -92,6 +93,8 @@ pub struct Capabilities {
     pub missing_filters: Vec<String>,
     /// Hardware decoders this build offers (`ffmpeg -hwaccels`).
     pub hwaccels: Vec<String>,
+    /// `zscale` and `tonemap` are present, so HDR sources can be tone-mapped.
+    pub tonemap: bool,
 }
 
 impl Capabilities {
@@ -221,6 +224,7 @@ impl Backend {
             aac: enc_names.contains("aac"),
             missing_filters,
             hwaccels,
+            tonemap: filter_names.contains("zscale") && filter_names.contains("tonemap"),
         };
         Ok(Backend {
             ffmpeg,
@@ -251,6 +255,7 @@ mod tests {
             aac: true,
             missing_filters: Vec::new(),
             hwaccels: Vec::new(),
+            tonemap: false,
         }
     }
 

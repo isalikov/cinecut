@@ -151,7 +151,8 @@ pub struct VideoInfo {
     pub codec: String,
     pub width: u32,
     pub height: u32,
-    /// Size after applying rotation metadata (what decoders present).
+    /// Size on screen: rotation metadata applied (what decoders present) and, for
+    /// non-square pixels, the width scaled by the sample aspect ratio (rounded to even).
     pub display_width: u32,
     pub display_height: u32,
     /// Rotation in degrees from display-matrix metadata (counter-clockwise, as reported).

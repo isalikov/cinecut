@@ -18,7 +18,7 @@ use crate::backend::Backend;
 use crate::error::MediaError;
 use crate::probe;
 use crate::process::{self, CancelToken, Limits};
-use cinecut_core::plan::{RenderPlan, SegmentSource};
+use cinecut_core::plan::{RenderPlan, SegmentSource, SourcePicture};
 use cinecut_core::project::Key;
 use cinecut_core::time::{Speed, Time};
 use cinecut_perception::audio::{AudioAnalysis, AudioAnalyzer, AudioParams};
@@ -172,6 +172,43 @@ fn setpts(speed: Speed, off: Time) -> String {
     }
 }
 
+/// Stretch non-square pixels to the display size (before any fitting).
+fn stretch(p: &SourcePicture) -> String {
+    match p.stretch {
+        Some((w, h)) => format!("scale={w}:{h}:flags=bicubic,setsar=1,"),
+        None => String::new(),
+    }
+}
+
+/// Conversion options for a fitting `scale`: BT.601 values to the BT.709 matrix, full range
+/// to limited range.
+fn convert(p: &SourcePicture) -> String {
+    let mut o = String::new();
+    if p.bt601 {
+        o.push_str(":in_color_matrix=bt601:out_color_matrix=bt709");
+    }
+    if p.full_range {
+        o.push_str(":in_range=pc:out_range=tv");
+    }
+    o
+}
+
+/// Labels converted frames as SDR BT.709, limited range. Every picture entering the joins
+/// and overlays carries it, so no FFmpeg version converts between them on its own.
+const SDR709: &str = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv";
+
+/// Tone mapping of an HDR (PQ or HLG, BT.2020) picture to SDR BT.709: to linear light at a
+/// 100-nit reference, to BT.709 primaries, Hable curve, back to the BT.709 transfer and
+/// matrix. Needs FFmpeg's `zscale` (libzimg) and `tonemap`.
+pub(crate) fn tonemap(p: &SourcePicture) -> String {
+    match &p.hdr {
+        Some(t) => format!(
+            "zscale=tin={t}:min=bt2020nc:pin=bt2020:rin=tv:t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,"
+        ),
+        None => String::new(),
+    }
+}
+
 /// Drops the seek lead from a stream's sound (sample-exact).
 fn lead_trim(off: Time, sr: u32) -> String {
     let n = off.to_samples(sr);
@@ -296,6 +333,7 @@ fn build(
                 path,
                 src_in,
                 has_audio,
+                picture,
                 ..
             } => {
                 // Without video, a source without audio needs no input at all.
@@ -324,8 +362,11 @@ fn build(
                     usize::MAX
                 };
                 let v = format!(
-                    "[{k}:v:0]{},fps={fps}:start_time=0,scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bicubic,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop=-1,trim={}end_frame={},setpts=PTS-STARTPTS",
+                    "[{k}:v:0]{},fps={fps}:start_time=0,{}scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bicubic{},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,{}setsar=1,format=yuv420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim={}end_frame={},setpts=PTS-STARTPTS",
                     setpts(seg.speed, off),
+                    stretch(picture),
+                    convert(picture),
+                    tonemap(picture),
                     if seg.skip > 0 {
                         format!("start_frame={}:", seg.skip)
                     } else {
@@ -352,7 +393,7 @@ fn build(
             }
             SegmentSource::Gap => (
                 format!(
-                    "color=c=black:s={w}x{h}:r={fps},format=yuv420p,setsar=1,trim=end_frame={n},setpts=PTS-STARTPTS"
+                    "color=c=black:s={w}x{h}:r={fps},format=yuv420p,{SDR709},setsar=1,trim=end_frame={n},setpts=PTS-STARTPTS"
                 ),
                 format!("anullsrc=r={sr}:cl=stereo,atrim=end_sample={s},asetpts=PTS-STARTPTS"),
             ),
@@ -588,8 +629,11 @@ fn build(
             _ => String::new(),
         };
         let mut c = format!(
-            "[{k}:v:0]{},fps={fps}:start_time=0,crop={cw}:{ch}:{cx}:{cy},{early}{scale}:flags=bicubic,setsar=1,format=yuva420p,tpad=stop_mode=clone:stop=-1,trim=end_frame={needed}",
+            "[{k}:v:0]{},fps={fps}:start_time=0,{}crop={cw}:{ch}:{cx}:{cy},{early}{scale}:flags=bicubic{},{}setsar=1,format=yuva420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim=end_frame={needed}",
             setpts(o.speed, off),
+            stretch(&o.picture),
+            convert(&o.picture),
+            tonemap(&o.picture),
         );
         if o.fade_in_frames > 0 && skip == 0 {
             c.push_str(&format!(",fade=t=in:s=0:n={}:alpha=1", o.fade_in_frames));
@@ -685,8 +729,11 @@ fn build(
             if t.head > 0 {
                 c.push_str(&format!(",trim=start_frame={}", t.head));
             }
+            // Converted to YUV with the BT.709 matrix here: left to `overlay`, the RGBA input
+            // made it blend the whole picture in RGB, converting V1 with a matrix chosen by
+            // the FFmpeg version.
             c.push_str(&format!(
-                ",setpts=PTS-STARTPTS+{}/TB[t{j}]",
+                ",scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,{SDR709},setpts=PTS-STARTPTS+{}/TB[t{j}]",
                 plan.fps.frames_to_time(t.offset).decimal_secs()
             ));
             graph.push(c);
@@ -725,7 +772,9 @@ pub fn compile(
 ) -> Result<Vec<OsString>, MediaError> {
     let fps = plan.fps.ratio();
     let sr = plan.sample_rate;
-    let (inputs, graph) = build(plan, true, true, output_size(plan, profile), titles)?;
+    let (inputs, mut graph) = build(plan, true, true, output_size(plan, profile), titles)?;
+    // The frames carry their colour properties into the encoder: SDR BT.709, limited range.
+    graph.push(format!("[vout]{SDR709}[vtag]"));
     let mut args: Vec<OsString> = ["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
         .iter()
         .map(OsString::from)
@@ -734,7 +783,7 @@ pub fn compile(
     args.push("-filter_complex".into());
     args.push(graph.join(";").into());
     args.extend(
-        ["-map", "[vout]", "-map", "[aout]"]
+        ["-map", "[vtag]", "-map", "[aout]"]
             .iter()
             .map(OsString::from),
     );
@@ -742,6 +791,21 @@ pub fn compile(
         encoder_args(encoder, profile)
             .into_iter()
             .map(OsString::from),
+    );
+    // Outputs are SDR BT.709, tagged as such.
+    args.extend(
+        [
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-color_range",
+            "tv",
+        ]
+        .iter()
+        .map(OsString::from),
     );
     args.push("-r".into());
     args.push(fps.into());
@@ -933,6 +997,14 @@ pub fn render(
             backend.caps.missing_filters.join(", ")
         )));
     }
+    let hdr = plan.segments.iter().any(
+        |s| matches!(&s.source, SegmentSource::Media { picture, .. } if picture.hdr.is_some()),
+    ) || plan.overlays.iter().any(|o| o.picture.hdr.is_some());
+    if hdr && !backend.caps.tonemap {
+        return Err(MediaError::Unsupported(
+            "HDR sources need FFmpeg's zscale (libzimg) and tonemap filters, which this build lacks".into(),
+        ));
+    }
     let tmp = temp_sibling(out);
     let title_dir = crate::tmp::TempDir::new("titles")?;
     let titles = title_images(plan, output_size(plan, profile), title_dir.path())?;
@@ -1070,6 +1142,13 @@ pub fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The graph without the final BT.709 tagging stage every render ends with.
+    fn untag(g: &str) -> String {
+        let tag = ";[vout]setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[vtag]";
+        assert!(g.ends_with(tag) || !g.contains("[vout]"), "{g}");
+        g.trim_end_matches(tag).to_string()
+    }
     use cinecut_core::plan::Segment;
     use cinecut_core::time::Rate;
 
@@ -1096,6 +1175,7 @@ mod tests {
                         path: "/m/http://x.mp4".into(),
                         src_in: Time::parse_secs("1.5").unwrap(),
                         has_audio: true,
+                        picture: Default::default(),
                     },
                     clip: Some("c".into()),
                     fade_in_frames: 15,
@@ -1162,7 +1242,7 @@ mod tests {
             "1.000000000",
             "seeked 0.5 s before the in point"
         );
-        let g = &joined[joined.iter().position(|a| a == "-filter_complex").unwrap() + 1];
+        let g = &untag(&joined[joined.iter().position(|a| a == "-filter_complex").unwrap() + 1]);
         assert!(g.contains("trim=end_frame=60"), "{g}");
         assert!(g.contains("atrim=end_sample=96000"));
         assert!(g.contains("fade=t=in:start_frame=0:nb_frames=15"));
@@ -1220,7 +1300,7 @@ mod tests {
             joined.contains(&"10.000000000".to_string()),
             "bed seeks to its item start"
         );
-        let g = &joined[joined.iter().position(|a| a == "-filter_complex").unwrap() + 1];
+        let g = &untag(&joined[joined.iter().position(|a| a == "-filter_complex").unwrap() + 1]);
         assert!(g.contains("concat=n=2:v=1:a=1[vout][abed]"), "{g}");
         // bed: fade-out lies beyond the rendered part, so only the fade-in is applied.
         assert!(
@@ -1256,7 +1336,7 @@ mod tests {
                 .iter()
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect();
-            joined[joined.iter().position(|a| a == "-filter_complex").unwrap() + 1].clone()
+            untag(&joined[joined.iter().position(|a| a == "-filter_complex").unwrap() + 1])
         };
         let graph = g(&p);
         assert!(
@@ -1297,7 +1377,7 @@ mod tests {
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        joined[joined.iter().position(|a| a == "-filter_complex").unwrap() + 1].clone()
+        untag(&joined[joined.iter().position(|a| a == "-filter_complex").unwrap() + 1])
     }
 
     #[test]
@@ -1389,9 +1469,9 @@ mod tests {
         );
         let g = graph_of(&args);
         assert!(g.contains("concat=n=2:v=1:a=1[vbase][aout]"), "{g}");
-        assert!(g.contains("[1:v:0]trim=end_frame=30,format=rgba,fade=t=in:s=0:n=6:alpha=1,setpts=PTS-STARTPTS+0.500000000/TB[t0]"), "{g}");
+        assert!(g.contains(&format!("[1:v:0]trim=end_frame=30,format=rgba,fade=t=in:s=0:n=6:alpha=1,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,{SDR709},setpts=PTS-STARTPTS+0.500000000/TB[t0]")), "{g}");
         assert!(
-            g.contains("trim=start_frame=5,setpts=PTS-STARTPTS+0.000000000/TB[t1]"),
+            g.contains(&format!("trim=start_frame=5,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,{SDR709},setpts=PTS-STARTPTS+0.000000000/TB[t1]")),
             "head cut: {g}"
         );
         assert!(
@@ -1434,6 +1514,7 @@ mod tests {
             fade_out_frames: fade_out,
             speed: Speed::ONE,
             seekable: true,
+            picture: Default::default(),
             keys: Default::default(),
         };
         // Shown from its start, with a fade-in; and from frame 20 of 30 (fade-out at 24).
@@ -1459,7 +1540,7 @@ mod tests {
         let g = graph_of(&args);
         assert!(g.contains("concat=n=2:v=1:a=1[vbase][aout]"), "{g}");
         // 1920x540 after the crop, fitted into 1280x720 (1280x360) and halved: 640x180.
-        assert!(g.contains("[1:v:0]setpts=PTS-0.500000000/TB,fps=30/1:start_time=0,crop=1920:540:0:0,scale=640:180:flags=bicubic,setsar=1,format=yuva420p,tpad=stop_mode=clone:stop=-1,trim=end_frame=30,fade=t=in:s=0:n=6:alpha=1,lut=a=val*0.5000,setpts=PTS-STARTPTS+0.500000000/TB[o0]"), "{g}");
+        assert!(g.contains(&format!("[1:v:0]setpts=PTS-0.500000000/TB,fps=30/1:start_time=0,crop=1920:540:0:0,scale=640:180:flags=bicubic,setsar=1,format=yuva420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim=end_frame=30,fade=t=in:s=0:n=6:alpha=1,lut=a=val*0.5000,setpts=PTS-STARTPTS+0.500000000/TB[o0]")), "{g}");
         // Seeked to frame 20: the fade-out (frames 24..30) starts at decoded frame 4.
         assert!(g.contains("trim=end_frame=10,fade=t=out:s=4:n=6:alpha=1,lut=a=val*0.5000,setpts=PTS-STARTPTS+0.000000000/TB[o1]"), "{g}");
         assert!(
@@ -1601,6 +1682,7 @@ mod tests {
             fade_out_frames: 0,
             speed: Speed::ONE,
             seekable: true,
+            picture: Default::default(),
             keys: Keys {
                 volume: Vec::new(),
                 scale: vec![k(0, 0.2), k(1000, 0.6)],

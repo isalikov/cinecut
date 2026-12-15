@@ -31,7 +31,7 @@ fi
 if [[ $# -eq 0 ]]; then
   set -- bash -c 'cargo fmt --all -- --check \
     && cargo clippy --workspace --all-targets --locked -- -D warnings \
-    && CINECUT_REQUIRE_FFMPEG=1 cargo test --workspace --locked --no-fail-fast'
+    && CINECUT_REQUIRE_FFMPEG=1 CINECUT_EXPECT_TONEMAP=1 cargo test --workspace --locked --no-fail-fast'
 fi
 
 docker run --rm ${PLATFORM_ARGS[@]+"${PLATFORM_ARGS[@]}"} \

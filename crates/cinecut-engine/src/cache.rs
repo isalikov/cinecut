@@ -5,7 +5,7 @@
 //! <cache>/v1/media/<fingerprint>/video-a<N>-ff<M>.json   structural video analysis
 //! <cache>/v1/media/<fingerprint>/audio-a<N>-ff<M>.json   audio analysis
 //! <cache>/v1/media/<fingerprint>/transcript-<model key>.json   speech transcript
-//! <cache>/v1/media/<fingerprint>/frames/<t>_<w>x<h>.ppm  extracted frames
+//! <cache>/v1/media/<fingerprint>/frames/<t>_<w>x<h>_<look>.ppm  extracted frames
 //! <cache>/v1/previews/<content_id>.mp4                   timeline previews by project state
 //! <cache>/v1/loudness/<kind>-<key>-a<N>-ff<M>.json        mix loudness (before the master
 //!                                                        stage) / loudness of a full render
@@ -54,8 +54,14 @@ pub struct Cache {
     backend_tag: String,
 }
 
+/// Version of the cached probe results; entries of another version are probed again
+/// (2: the display size accounts for the sample aspect ratio).
+const PROBE_VERSION: u32 = 2;
+
 #[derive(Serialize, Deserialize)]
 struct ProbeEntry {
+    #[serde(default)]
+    version: u32,
     path: String,
     size: u64,
     mtime_ns: u128,
@@ -106,13 +112,20 @@ impl Cache {
         ))
     }
 
-    /// Cached fingerprint + metadata when the file's size and mtime are unchanged.
-    pub fn probe_get(&self, path: &Path) -> Option<(String, MediaInfo)> {
+    /// The cached entry when the file's size and mtime are unchanged (any version).
+    fn probe_entry(&self, path: &Path) -> Option<ProbeEntry> {
         let (size, mt) = stat(path)?;
         let text = std::fs::read_to_string(self.probe_path(path)).ok()?;
         let e: ProbeEntry = serde_json::from_str(&text).ok()?;
-        (e.path == path.to_string_lossy() && e.size == size && e.mtime_ns == mt)
-            .then_some((e.fingerprint, e.media))
+        (e.path == path.to_string_lossy() && e.size == size && e.mtime_ns == mt).then_some(e)
+    }
+
+    /// Cached fingerprint + metadata when the file's size and mtime are unchanged and the
+    /// entry is of the current version.
+    pub fn probe_get(&self, path: &Path) -> Option<(String, MediaInfo)> {
+        self.probe_entry(path)
+            .filter(|e| e.version == PROBE_VERSION)
+            .map(|e| (e.fingerprint, e.media))
     }
 
     pub fn probe_put(&self, path: &Path, fingerprint: &str, media: &MediaInfo) {
@@ -126,6 +139,7 @@ impl Cache {
             }
         }
         let e = ProbeEntry {
+            version: PROBE_VERSION,
             path: path.to_string_lossy().into_owned(),
             size,
             mtime_ns,
@@ -140,8 +154,8 @@ impl Cache {
     /// True when the file still matches its fingerprint (cheap stat check first).
     pub fn unchanged(&self, path: &Path, fingerprint: &str) -> Option<bool> {
         stat(path)?;
-        if let Some((fp, _)) = self.probe_get(path) {
-            return Some(fp == fingerprint);
+        if let Some(e) = self.probe_entry(path) {
+            return Some(e.fingerprint == fingerprint);
         }
         cinecut_media::probe::fingerprint(path)
             .ok()
@@ -243,21 +257,22 @@ impl Cache {
         Self::write_json(&self.loudness_path(kind, key), l)
     }
 
-    fn frame_path(&self, fp: &str, t: Time, w: u32, h: u32) -> PathBuf {
+    /// `look` keys the RGB conversion (`decode::Look::key`).
+    fn frame_path(&self, fp: &str, t: Time, w: u32, h: u32, look: u64) -> PathBuf {
         self.media_dir(fp)
             .join("frames")
-            .join(format!("{}_{w}x{h}.ppm", t.0))
+            .join(format!("{}_{w}x{h}_{look:016x}.ppm", t.0))
     }
 
-    pub fn frame(&self, fp: &str, t: Time, w: u32, h: u32) -> Option<Image> {
-        let bytes = std::fs::read(self.frame_path(fp, t, w, h)).ok()?;
+    pub fn frame(&self, fp: &str, t: Time, w: u32, h: u32, look: u64) -> Option<Image> {
+        let bytes = std::fs::read(self.frame_path(fp, t, w, h, look)).ok()?;
         let header = format!("P6\n{w} {h}\n255\n");
         let body = bytes.strip_prefix(header.as_bytes())?;
         Image::from_rgb(w, h, body.to_vec())
     }
 
-    pub fn put_frame(&self, fp: &str, t: Time, img: &Image) {
-        let p = self.frame_path(fp, t, img.w, img.h);
+    pub fn put_frame(&self, fp: &str, t: Time, look: u64, img: &Image) {
+        let p = self.frame_path(fp, t, img.w, img.h, look);
         if let Some(dir) = p.parent() {
             if Self::ensure(dir).is_err() {
                 return;
@@ -311,9 +326,50 @@ mod tests {
         assert_eq!(c.video("abc-1"), Some(v));
         assert!(c.video_path("abc-1").to_string_lossy().contains("ff9"));
         let img = Image::new(4, 2, [1, 2, 3]);
-        c.put_frame("abc-1", Time::from_secs(2), &img);
-        assert_eq!(c.frame("abc-1", Time::from_secs(2), 4, 2), Some(img));
-        assert!(c.frame("abc-1", Time::from_secs(2), 8, 2).is_none());
+        c.put_frame("abc-1", Time::from_secs(2), 7, &img);
+        assert_eq!(c.frame("abc-1", Time::from_secs(2), 4, 2, 7), Some(img));
+        assert!(c.frame("abc-1", Time::from_secs(2), 8, 2, 7).is_none());
+        assert!(
+            c.frame("abc-1", Time::from_secs(2), 4, 2, 0).is_none(),
+            "decoded another way"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn probe_entries_of_another_version_are_probed_again() {
+        let d = std::env::temp_dir().join(format!("cinecut-probe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let file = d.join("a.mp4");
+        std::fs::write(&file, b"not media").unwrap();
+        let c = Cache::new(d.join("cache"), "9.0.2");
+        let media = MediaInfo {
+            container: "mov,mp4".into(),
+            duration: Time::from_secs(1),
+            start: Time::ZERO,
+            size_bytes: 9,
+            bit_rate: None,
+            video: None,
+            audio: None,
+            audio_streams: 0,
+        };
+        c.probe_put(&file, "fp-1", &media);
+        assert_eq!(c.probe_get(&file), Some(("fp-1".into(), media)));
+        // An entry written before probe results were versioned.
+        let entry = c.probe_path(&file);
+        let old = std::fs::read_to_string(&entry)
+            .unwrap()
+            .replace(&format!("\"version\":{PROBE_VERSION},"), "");
+        assert!(!old.contains("\"version\""), "{old}");
+        std::fs::write(&entry, old).unwrap();
+        assert!(c.probe_get(&file).is_none(), "metadata is probed again");
+        assert_eq!(
+            c.unchanged(&file, "fp-1"),
+            Some(true),
+            "its fingerprint still counts"
+        );
+        assert_eq!(c.unchanged(&file, "fp-2"), Some(false));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

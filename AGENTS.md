@@ -17,7 +17,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace                     # FFmpeg-backed tests skip with a message if ffmpeg is missing
 CINECUT_REQUIRE_FFMPEG=1 cargo test --workspace   # CI mode: missing FFmpeg is a failure
-scripts/ci_linux.sh                        # the same checks in Ubuntu 24.04 + FFmpeg 6.1 (Docker), like CI
+scripts/ci_linux.sh                        # the same checks in Ubuntu 24.04 + FFmpeg 6.1 (Docker), like CI; HDR tone mapping required there (CINECUT_EXPECT_TONEMAP=1)
 CINECUT_WHISPER_MODEL=/path/ggml-tiny.en.bin cargo test -p cinecut-engine --test transcripts   # real whisper.cpp (macOS `say`)
 cargo build --release
 scripts/make_demo_media.sh && benchmarks/run.py   # synthetic media + measured benchmark

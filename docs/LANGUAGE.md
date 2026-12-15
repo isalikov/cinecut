@@ -85,7 +85,7 @@ An operation applied to an asset (other than `trim`/`shot`/`phrase`) first takes
 ## Semantics
 
 - V1 is magnetic: items butt together. Clip length = `round((to-from) / speed * fps)` frames (ties to even); `gap(d)` likewise.
-- Different source frame rates are resampled to the project rate; different sizes/aspects are fitted and letterboxed (`LETTERBOX`, `RATE_CONVERSION` infos).
+- Different source frame rates are resampled to the project rate; different sizes/aspects (display aspect, with non-square pixels stretched) are fitted and letterboxed (`LETTERBOX`, `RATE_CONVERSION` infos). Renders are SDR BT.709: BT.601 and full-range sources are converted, HDR (PQ/HLG) sources tone-mapped where FFmpeg has `zscale` (`HDR_TONEMAPPED` info), otherwise refused (`HDR_UNSUPPORTED`).
 - A source without audio contributes silence (`NO_AUDIO` info).
 - A2 (music) items and overlay video items (V2..V9) are positioned, not magnetic; see below.
 - `dissolve(d)` between two clips overlaps them by `d` (the timeline gets `d` shorter); see below.

@@ -22,11 +22,11 @@ A recorded agent session that edits four raw clips into a 13-second sequence thr
 
 ## Install
 
-Requirements: Rust 1.87+, **FFmpeg 6.0 or newer** with FFprobe on `PATH` (or `CINECUT_FFMPEG` / `CINECUT_FFPROBE`). Cinecut calls FFmpeg as a subprocess; it does not link or bundle it. CI tests FFmpeg 6.1 (Ubuntu 24.04) and the current Homebrew release (macOS); older versions are not tested, and `cinecut doctor` warns when it detects one (a development build whose version is not a release number cannot be checked and gets a note instead).
+Requirements: Rust 1.87+, **FFmpeg 6.0 or newer** with FFprobe on `PATH` (or `CINECUT_FFMPEG` / `CINECUT_FFPROBE`). Cinecut calls FFmpeg as a subprocess; it does not link or bundle it. CI tests FFmpeg 6.1 (Ubuntu 24.04) and the current Homebrew release (macOS); older versions are not tested, and `cinecut doctor` warns when it detects one (a development build whose version is not a release number cannot be checked and gets a note instead). HDR (PQ/HLG) sources, such as iPhone HDR video, need an FFmpeg with `zscale` (libzimg) to be tone-mapped: Ubuntu's package has it, Homebrew's default formula does not (renders of HDR sources then fail with `HDR_UNSUPPORTED`).
 
 ```bash
 cargo build --release          # -> target/release/cinecut (~2.8 MB)
-target/release/cinecut doctor  # checks FFmpeg version, encoders, filters, transcription, cache
+target/release/cinecut doctor  # checks FFmpeg version, encoders, filters, HDR tone mapping, transcription, cache
 ```
 
 Optional speech transcripts: install whisper.cpp (`whisper-cli`) and set `CINECUT_WHISPER_MODEL=/path/to/ggml-base.en.bin`; see [docs/PERCEPTION.md](docs/PERCEPTION.md#speech-transcripts-optional).
@@ -103,7 +103,8 @@ Why this shape and what was learned from Sculta: [docs/ARCHITECTURE.md](docs/ARC
 - Every render is probed after encoding (frame count, duration, size, rate, audio stream); a render that does not match the plan is deleted and reported, never moved into place.
 - Integrated loudness matches FFmpeg's `ebur128` filter on the demo output (−14.9 LUFS both).
 - Transcripts: a stub `whisper-cli` in CI checks what whisper.cpp receives (16 kHz mono, long silences removed) and that word times map back to source time; with a real model (`CINECUT_WHISPER_MODEL`) a test finds the words of synthetic speech and the first word where the speech starts, after 2 s of silence, and `phrase("lazy dog")` selects exactly those words. A mock backend tests `phrase()`, `CUT_IN_SPEECH`, transcript lines in `watch` (including timeline times on a rendered preview) and search.
-- 186 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
+- Colour: integration tests read rendered pixels of an anamorphic source (720x576 at 64:45 fills a 1024x576 frame), a BT.601 source, an untagged HD source, a full-range source and a title over them (each converted to BT.709; outputs tagged BT.709, limited range), and of PQ and HLG sources tone-mapped on V1 and as an overlay (CI runs this on Ubuntu, whose FFmpeg has `zscale`; elsewhere `HDR_UNSUPPORTED` is checked); `watch` frames of the same sources match the render.
+- 190 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
 
 ## Benchmarks (measured)
 
