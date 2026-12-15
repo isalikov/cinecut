@@ -41,7 +41,7 @@ eval(code) ──► parse (AST, line:col errors)
 
 ## Perception
 
-Analysis decodes every frame at 64x36 luma (with `showinfo` presentation times) and all audio as f32 PCM, streaming, in one pass each; results are cached by content fingerprint + algorithm version + FFmpeg major version. `watch` extracts frames with parallel seeks (cached per fingerprint/time/size as PPM), composes labelled sheets in Rust, and encodes JPEG/PNG. Timeline views come from a real preview render cached by project content id.
+Analysis decodes every frame at 64x36 luma (with `showinfo` presentation times) and all audio as f32 PCM, streaming, in one pass each; results are cached by content fingerprint + algorithm version + FFmpeg major version. `watch` extracts frames (cached per fingerprint/time/size as PPM) in one sequential pass with a `select` filter when the picks are dense — more than 8, at most 2 s apart on average and at least 0.1 s apart, so each group of pictures is decoded once — and otherwise with one seek per frame in parallel; both give the first frame at or after each time, composes labelled sheets in Rust, and encodes JPEG/PNG. Timeline views come from a real preview render cached by project content id.
 
 ## State, identity and staleness
 

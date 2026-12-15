@@ -103,7 +103,7 @@ Why this shape and what was learned from Sculta: [docs/ARCHITECTURE.md](docs/ARC
 - Every render is probed after encoding (frame count, duration, size, rate, audio stream); a render that does not match the plan is deleted and reported, never moved into place.
 - Integrated loudness matches FFmpeg's `ebur128` filter on the demo output (−14.9 LUFS both).
 - Transcripts: a stub `whisper-cli` in CI checks what whisper.cpp receives (16 kHz mono, long silences removed) and that word times map back to source time; with a real model (`CINECUT_WHISPER_MODEL`) a test finds the words of synthetic speech and the first word where the speech starts, after 2 s of silence, and `phrase("lazy dog")` selects exactly those words. A mock backend tests `phrase()`, `CUT_IN_SPEECH`, transcript lines in `watch` (including timeline times on a rendered preview) and search.
-- 172 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
+- 174 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
 
 ## Benchmarks (measured)
 
@@ -114,6 +114,7 @@ Apple M3 Pro, macOS 27.0, FFmpeg 9.0.2, release build, synthetic demo media (`sc
 | binary size (`target/release/cinecut`, stripped, thin LTO, incl. the 420 KB font; re-measured after P4.1: 2.73 MB after P3.3) | 2.82 MB |
 | probe 4 files (cold cache) | 353 ms |
 | scan: decode + analyze 1,563 frames + audio (cold) | 1.21 s (1,287 frames/s) |
+| 48-frame sheet of a 60 s 1080p H.264 file (GOP 250), cold; one seek per frame before P6.1 | 0.85–0.9 s (3.1–3.75 s) |
 | 12-frame contact sheet, cold / warm frame cache | 922 ms / 123 ms |
 | eval a 4-clip timeline (process start to saved project) | 146 ms |
 | preview render of a 13 s timeline at 640x360, verified | 0.79 s (16.4x realtime) |

@@ -201,3 +201,61 @@ timeline(s, mid, s)
         ],
     );
 }
+
+#[test]
+fn dense_sheets_decode_in_one_pass_with_the_same_frames() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = common::workdir("dense");
+    let e = engine(&dir);
+    let file = dir.join("red.mp4");
+    let c = CancelToken::new();
+    // 12 picks 0.3 s apart (one sequential pass), unsorted, between frames: the same frames
+    // as one seek each, in the order asked.
+    let times: Vec<cinecut_core::Time> = (0..12)
+        .rev()
+        .map(|i| cinecut_core::Time::from_millis(110 + 300 * i))
+        .collect();
+    let dense =
+        cinecut_media::decode::extract_frames(e.backend().unwrap(), &file, &times, 160, 90, &c);
+    for (t, img) in times.iter().zip(dense) {
+        let one = extract_frame(e.backend().unwrap(), &file, *t, 160, 90, &c).unwrap();
+        let img = img.unwrap();
+        assert_eq!(
+            common::read_framecode(&img),
+            common::read_framecode(&one),
+            "{t}"
+        );
+        assert_eq!(img.get(80, 70), one.get(80, 70), "{t}");
+    }
+    // The pass itself returns all 12 when asked directly (sorted).
+    let mut sorted = times.clone();
+    sorted.sort();
+    let seq = cinecut_media::decode::extract_sequential(
+        e.backend().unwrap(),
+        &file,
+        &sorted,
+        160,
+        90,
+        &c,
+    )
+    .expect("one sequential pass");
+    assert_eq!(seq.len(), 12);
+    assert_eq!(
+        common::read_framecode(&seq[0]),
+        4,
+        "first frame at or after 0.11 s"
+    );
+    // Picks closer than 0.1 s take one seek each and may share a frame.
+    let close: Vec<cinecut_core::Time> = (0..10)
+        .map(|i| cinecut_core::Time::from_millis(500 + 10 * i))
+        .collect();
+    let got =
+        cinecut_media::decode::extract_frames(e.backend().unwrap(), &file, &close, 160, 90, &c);
+    let codes: Vec<u32> = got
+        .iter()
+        .map(|r| common::read_framecode(r.as_ref().unwrap()))
+        .collect();
+    assert_eq!(codes, vec![15, 16, 16, 16, 17, 17, 17, 18, 18, 18]);
+}

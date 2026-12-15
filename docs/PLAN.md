@@ -298,8 +298,16 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
 
 ### P6 — Perception extras and performance
 
-- [ ] **P6.1** Faster frame extraction: one FFmpeg process per sheet (`select` filter on a
-  sorted frame list, or segment seeks) when n > 8; benchmark before/after in `benchmarks/run.py`.
+- [x] **P6.1 Faster frame extraction.** Done: `decode::extract_frames` decodes dense picks
+  (more than 8, ≤ 2 s apart on average, neighbours ≥ 0.1 s apart so no two share a frame) in
+  one sequential pass (`-ss first`, `select` on `selected_n`/`t`, `-fps_mode passthrough`),
+  falling back to one seek each when the pass yields a different frame count. Measured first:
+  batching seeks into fewer processes gave nothing (3.46 vs 3.45 s; decoding from keyframes
+  dominates), the sequential pass 0.75 s, byte-identical. `benchmarks/run.py` gained a 48-frame
+  sheet of a 60 s 1080p file with 250-frame GOPs: 3.1–3.75 s before, 0.85–0.9 s after (cold).
+  Tests: engine `dense_sheets_decode_in_one_pass_with_the_same_frames`, unit `select_expr`.
+  Original: one FFmpeg process per sheet (`select` filter on a sorted frame list, or segment
+  seeks) when n > 8; benchmark before/after in `benchmarks/run.py`.
 - [ ] **P6.2** Dissolve/fade detection (gradual change over ≥ 6 frames with monotonic histogram drift).
 - [ ] **P6.3** Sharpness metric (Laplacian variance at 320 px on representative frames) → lint `BLURRY_SHOT`.
 - [ ] **P6.4** Cross-project annotation library keyed by fingerprint (`<cache>/v1/media/<fp>/notes.json`),

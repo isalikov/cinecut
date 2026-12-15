@@ -83,8 +83,123 @@ pub fn extract_frame(
         .ok_or_else(|| MediaError::Parse("frame size mismatch".into()))
 }
 
-/// Extract several frames with bounded parallelism; results keep the order of `times`.
+/// More frames than this, closer together than `DENSE_SPACING` on average, are decoded in
+/// one sequential pass instead of one seek each.
+pub const DENSE_MIN_FRAMES: usize = 8;
+pub const DENSE_SPACING: Time = Time(2 * cinecut_core::time::FLICKS);
+/// Neighbouring picks at least this far apart (longer than a frame at 10 fps or more), so no
+/// two fall on one source frame — a sequential pass would give the second one the next frame.
+pub const DENSE_MIN_GAP: Time = Time(cinecut_core::time::FLICKS / 10);
+
+/// A `select` expression that passes, in order, the first frame at or after each of the
+/// sorted `offsets` (seconds from the seek point).
+fn select_expr(offsets: &[f64]) -> String {
+    let mut e = "0".to_string();
+    for (k, t) in offsets.iter().enumerate().rev() {
+        e = format!("if(eq(selected_n,{k}),gte(t,{t:.6}),{e})");
+    }
+    e
+}
+
+/// Decode the frames at the sorted `times` (at least `DENSE_MIN_GAP` apart) in one pass from the first: each is the
+/// first frame at or after its time, exactly what `extract_frame` returns. `None` when the
+/// pass yields a different number of frames (two times on one frame, past the end).
+pub fn extract_sequential(
+    backend: &Backend,
+    path: &Path,
+    times: &[Time],
+    w: u32,
+    h: u32,
+    cancel: &CancelToken,
+) -> Option<Vec<Image>> {
+    let (first, last) = (*times.first()?, *times.last()?);
+    let start = first.max(Time::ZERO);
+    let offsets: Vec<f64> = times
+        .iter()
+        .map(|t| t.saturating_sub(start).as_secs_f64())
+        .collect();
+    let mut args = os(&[
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-protocol_whitelist",
+        "file",
+        "-ss",
+    ]);
+    args.push(start.decimal_secs().into());
+    args.push("-i".into());
+    args.push(Backend::input(path));
+    args.extend(os(&["-map", "0:v:0", "-an", "-sn", "-dn", "-vf"]));
+    args.push(
+        format!(
+            "select='{}',scale={w}:{h}:flags=bicubic,format=rgb24",
+            select_expr(&offsets)
+        )
+        .into(),
+    );
+    args.extend(os(&["-fps_mode", "passthrough", "-frames:v"]));
+    args.push(times.len().to_string().into());
+    args.extend(os(&["-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]));
+    let frame = w as usize * h as usize * 3;
+    let span = last.saturating_sub(first).as_secs_f64();
+    let (out, fin) = process::run(
+        &backend.ffmpeg,
+        &args,
+        Limits {
+            timeout: Duration::from_secs(60 + (span * 2.0) as u64),
+            max_stdout: frame * times.len() + 1,
+        },
+        cancel,
+    )
+    .ok()?;
+    process::check(&fin, "frame extraction").ok()?;
+    if out.len() != frame * times.len() {
+        return None;
+    }
+    out.chunks_exact(frame)
+        .map(|c| Image::from_rgb(w, h, c.to_vec()))
+        .collect()
+}
+
+/// Extract several frames; results keep the order of `times`. Dense picks (more than
+/// `DENSE_MIN_FRAMES`, `DENSE_SPACING` apart on average or closer) are decoded in one
+/// sequential pass, which reads each group of pictures once; otherwise (or when that pass does
+/// not yield every frame) each frame is a seek, with bounded parallelism.
 pub fn extract_frames(
+    backend: &Backend,
+    path: &Path,
+    times: &[Time],
+    w: u32,
+    h: u32,
+    cancel: &CancelToken,
+) -> Vec<Result<Image, MediaError>> {
+    if times.len() > DENSE_MIN_FRAMES {
+        let mut order: Vec<usize> = (0..times.len()).collect();
+        order.sort_by_key(|&i| times[i]);
+        let sorted: Vec<Time> = order.iter().map(|&i| times[i]).collect();
+        let distinct = sorted
+            .windows(2)
+            .all(|p| p[1].saturating_sub(p[0]) >= DENSE_MIN_GAP);
+        let span = sorted[sorted.len() - 1].saturating_sub(sorted[0]);
+        if distinct && span.0 / (sorted.len() as i64) <= DENSE_SPACING.0 {
+            if let Some(images) = extract_sequential(backend, path, &sorted, w, h, cancel) {
+                let mut out: Vec<Option<Image>> = (0..times.len()).map(|_| None).collect();
+                for (img, &i) in images.into_iter().zip(&order) {
+                    out[i] = Some(img);
+                }
+                return out
+                    .into_iter()
+                    .map(|i| i.ok_or_else(|| MediaError::Parse("frame missing".into())))
+                    .collect();
+            }
+        }
+    }
+    extract_each(backend, path, times, w, h, cancel)
+}
+
+/// One seek per frame, with bounded parallelism.
+fn extract_each(
     backend: &Backend,
     path: &Path,
     times: &[Time],
@@ -262,6 +377,14 @@ pub fn analyze_audio(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dense_picks_select_in_order() {
+        assert_eq!(
+            select_expr(&[0.0, 1.25]),
+            "if(eq(selected_n,0),gte(t,0.000000),if(eq(selected_n,1),gte(t,1.250000),0))"
+        );
+    }
 
     #[test]
     fn fit_size_keeps_aspect_and_even() {

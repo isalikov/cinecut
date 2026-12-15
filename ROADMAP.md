@@ -56,6 +56,7 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ⬜ Agent benchmark against raw FFmpeg on licensed real footage
 
 ## Milestone 5 — Performance and distribution ⬜
+- ✅ Dense contact sheets decoded in one sequential pass (3.7x faster on long-GOP 1080p)
 - ⬜ Profiling; hardware decode for analysis; native bindings evaluation
 - ⬜ Release binaries and install scripts (macOS, Linux, Windows)
 - ⬜ MCP 2026-07-28 (`server/discover`) support; persistent checkpoints

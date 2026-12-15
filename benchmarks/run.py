@@ -102,6 +102,19 @@ def main():
         dt, _, _ = timed(base + ["watch", files[0], "--n", "12", "--out", sheet], work, env)
         results["sheet12_warm_s"] = dt
 
+        # 3b. 48-frame sheet of a 60 s 1080p H.264 file with long GOPs (250 frames), cold:
+        # dense picks are decoded in one sequential pass instead of one seek each.
+        long_file = os.path.join(work, "long1080.mp4")
+        subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                        "testsrc2=s=1920x1080:r=30:d=60", "-c:v", "libx264", "-preset", "veryfast",
+                        "-g", "250", "-pix_fmt", "yuv420p", long_file], check=True)
+        samples = []
+        for _ in range(a.runs):
+            shutil.rmtree(os.path.join(cache, "v1", "media"), ignore_errors=True)
+            dt, _, _ = timed(base + ["watch", "long1080.mp4", "--n", "48", "--out", sheet], work, env)
+            samples.append(dt)
+        results["sheet48_long_cold_s"] = statistics.median(samples)
+
         # 4. Edit: eval a 4-clip timeline into a project.
         script = os.path.join(work, "edit.cine")
         with open(script, "w") as fh:
@@ -139,6 +152,7 @@ def main():
     print(f"| probe 4 files (cold cache, median of {a.runs}) | {results['probe_4_files_cold_s'] * 1000:.0f} ms |")
     print(f"| scan: decode + analyze {results['scan_frames']} frames + audio (cold) | {results['scan_cold_s']:.2f} s ({results['scan_frames'] / results['scan_cold_s']:.0f} frames/s) |")
     print(f"| scan again (analysis cached) | {results['scan_cached_s'] * 1000:.0f} ms |")
+    print(f"| 48-frame sheet of a 60 s 1080p H.264 file (GOP 250), cold | {results['sheet48_long_cold_s']:.2f} s |")
     print(f"| 12-frame contact sheet, cold / warm frame cache | {results['sheet12_cold_s'] * 1000:.0f} ms / {results['sheet12_warm_s'] * 1000:.0f} ms ({results['sheet12_bytes'] / 1e3:.0f} KB JPEG) |")
     print(f"| eval 4-clip timeline script (process start to saved project) | {results['eval_4clip_s'] * 1000:.0f} ms |")
     print(f"| preview render, 13 s timeline at 640x360 (incl. verification) | {results['preview_13s_s']:.2f} s ({duration / results['preview_13s_s']:.1f}x realtime) |")
