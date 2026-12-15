@@ -203,6 +203,7 @@ fn edits_insert_remove_append() {
             Item::Clip { clip } => clip.clone(),
             Item::Gap { duration } => format!("gap {duration}"),
             Item::Placed { clip, at } => format!("{clip}@{at}"),
+            Item::Transition { duration, .. } => format!("dissolve {duration}"),
         })
         .collect();
     assert_eq!(ids, vec!["intro", "gap 1s", "gap 2s"]);
@@ -484,4 +485,71 @@ fn music_errors() {
         .unwrap()
         .project;
     assert!(codes(&silent).contains(&"NO_AUDIO_STREAM".to_string()));
+}
+
+fn v1(p: &Project) -> Vec<String> {
+    p.main_track()
+        .items
+        .iter()
+        .map(|i| match i {
+            Item::Clip { clip } => clip.clone(),
+            Item::Gap { duration } => format!("gap {duration}"),
+            Item::Placed { clip, .. } => format!("placed {clip}"),
+            Item::Transition { duration, .. } => format!("dissolve {duration}"),
+        })
+        .collect()
+}
+
+#[test]
+fn dissolves_between_clips() {
+    let src = r#"
+project(fps=30, size=(1280,720))
+city = load("city.mp4")
+a = city | trim(0, 2s)
+b = city | trim(5s, 7s)
+c = city | trim(10s, 12s)
+timeline(a, dissolve(0.5s), b)
+append(dissolve(10f), c)
+"#;
+    let p = run(src).unwrap().project;
+    assert_eq!(
+        v1(&p),
+        vec!["a", "dissolve 0.5s", "b", "dissolve 0.333s", "c"]
+    );
+    assert_eq!(p.total_frames(), 180 - 15 - 10);
+    assert!(!validate::has_errors(&validate::validate(&p)));
+    let mut host = FakeHost::new();
+    // insert() places a dissolve at a cut; remove() and del() take adjacent dissolves along.
+    let q = eval_source(&p, "remove(b)", &mut host).unwrap().project;
+    assert_eq!(v1(&q), vec!["a", "c"]);
+    let q = eval_source(&p, "remove(4)", &mut host).unwrap().project;
+    assert_eq!(v1(&q), vec!["a", "dissolve 0.5s", "b", "c"]);
+    let q = eval_source(&q, "insert(dissolve(1s), after=b)", &mut host)
+        .unwrap()
+        .project;
+    assert_eq!(v1(&q), vec!["a", "dissolve 0.5s", "b", "dissolve 1s", "c"]);
+    let q = eval_source(&p, "del(\"a\")", &mut host).unwrap().project;
+    assert_eq!(v1(&q), vec!["b", "dissolve 0.333s", "c"]);
+    // Errors.
+    let mut err = |src: &str| eval_source(&p, src, &mut host).unwrap_err();
+    assert!(err("x = dissolve(1s)").contains("can only be used inside timeline()"));
+    assert!(err("timeline(a, dissolve(0s), b)").contains("dissolve duration must be positive"));
+    assert!(err("timeline(a, dissolve(\"x\"), b)").contains("dissolve duration must be a time"));
+    // Placement problems are validation errors.
+    let bad = eval_source(
+        &p,
+        "timeline(dissolve(1s), a, gap(1s), dissolve(1s), b)",
+        &mut host,
+    )
+    .unwrap()
+    .project;
+    let codes: Vec<String> = validate::validate(&bad)
+        .into_iter()
+        .map(|d| d.code)
+        .collect();
+    assert_eq!(
+        codes.iter().filter(|c| *c == "BAD_TRANSITION").count(),
+        2,
+        "{codes:?}"
+    );
 }

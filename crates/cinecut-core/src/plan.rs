@@ -7,6 +7,11 @@
 //!
 //! Positioned audio items (the `A2` music track) become `AudioLayer`s mixed over the V1
 //! audio. Their offsets and lengths are exact sample counts relative to the plan start.
+//!
+//! A dissolve makes a segment overlap the previous one (`dissolve_in`). A range render never
+//! cuts a dissolve: when the range starts or ends inside one, the segments cover the whole
+//! dissolve (`pre_roll`/`post_roll` extra frames) and the backend trims the joined result, so
+//! the blend keeps its exact progress.
 
 use crate::project::{PlacedKind, Project};
 use crate::time::{Rate, Time};
@@ -20,8 +25,16 @@ pub struct RenderPlan {
     pub sample_rate: u32,
     /// Timeline frame where this plan starts (non-zero for range renders).
     pub start_frame: i64,
+    /// Output frames and samples.
     pub total_frames: i64,
     pub total_samples: i64,
+    /// Frames rendered before `start_frame` / after the output end and trimmed away (a range
+    /// boundary inside a dissolve). Segments cover
+    /// `[start_frame - pre_roll, start_frame + total_frames + post_roll)`.
+    pub pre_roll: i64,
+    pub post_roll: i64,
+    /// Samples of the pre-roll (relative to the first segment).
+    pub pre_roll_samples: i64,
     pub segments: Vec<Segment>,
     /// Audio mixed over the segments' audio, in track order then position.
     pub audio_layers: Vec<AudioLayer>,
@@ -42,6 +55,9 @@ pub struct Segment {
     pub fade_out_frames: i64,
     pub gain_db: f64,
     pub mute: bool,
+    /// Frames and samples this segment overlaps the previous one with a dissolve (0 = cut).
+    pub dissolve_in: i64,
+    pub dissolve_in_samples: i64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -115,18 +131,43 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             },
         )]);
     }
-    let mut segments = Vec::new();
-    for placed in project.layout() {
-        let a = placed.start.max(from);
-        let b = placed.end().min(to);
+    let layout = project.layout();
+    // Never cut a dissolve: extend the rendered range to whole dissolves (they cannot overlap
+    // each other, so one pass suffices).
+    let (mut rf, mut rt) = (from, to);
+    for t in layout
+        .iter()
+        .filter(|x| matches!(x.kind, PlacedKind::Transition { .. }))
+    {
+        if t.start < rf && rf < t.end() {
+            rf = t.start;
+        }
+        if t.start < rt && rt < t.end() {
+            rt = t.end();
+        }
+    }
+    let sr = s.sample_rate;
+    // Sample position of a timeline frame, relative to the first rendered frame.
+    let pos = |k: i64| fps.frames_to_samples(k - rf, sr);
+    let mut segments: Vec<Segment> = Vec::new();
+    let mut dissolve: Option<(i64, i64)> = None;
+    for placed in &layout {
+        if let PlacedKind::Transition { .. } = placed.kind {
+            // Rendered only when it lies wholly inside the range; then both clips do too.
+            dissolve = (placed.start >= rf && placed.end() <= rt)
+                .then(|| (placed.frames, pos(placed.end()) - pos(placed.start)));
+            continue;
+        }
+        let a = placed.start.max(rf);
+        let b = placed.end().min(rt);
+        let (dissolve_in, dissolve_in_samples) = dissolve.take().unwrap_or((0, 0));
         if b <= a {
             continue;
         }
         let head = a - placed.start; // frames trimmed from the segment start
         let frames = b - a;
         // Sample counts from cumulative positions relative to the render start.
-        let samples = fps.frames_to_samples(b - from, s.sample_rate)
-            - fps.frames_to_samples(a - from, s.sample_rate);
+        let samples = pos(b) - pos(a);
         let (source, clip, fade_in, fade_out, gain_db, mute) = match &placed.kind {
             PlacedKind::Clip {
                 clip,
@@ -154,7 +195,9 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
                     c.mute,
                 )
             }
-            PlacedKind::Gap => (SegmentSource::Gap, None, 0, 0, 0.0, false),
+            PlacedKind::Gap | PlacedKind::Transition { .. } => {
+                (SegmentSource::Gap, None, 0, 0, 0.0, false)
+            }
         };
         segments.push(Segment {
             timeline_start: a,
@@ -166,9 +209,10 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             fade_out_frames: fade_out.min(frames),
             gain_db,
             mute,
+            dissolve_in,
+            dissolve_in_samples,
         });
     }
-    let sr = s.sample_rate;
     let plan_start = fps.frames_to_samples(from, sr);
     let plan_end = fps.frames_to_samples(to, sr);
     let mut audio_layers = Vec::new();
@@ -207,6 +251,9 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
         start_frame: from,
         total_frames: to - from,
         total_samples: fps.frames_to_samples(to - from, s.sample_rate),
+        pre_roll: from - rf,
+        post_roll: rt - to,
+        pre_roll_samples: pos(from),
         segments,
         audio_layers,
         content_id: project.content_id(),
@@ -368,6 +415,64 @@ mod tests {
         assert!(plan(&p, Some((0, 30))).unwrap().audio_layers.is_empty());
         p.clips.get_mut("bed").unwrap().mute = true;
         assert!(plan(&p, None).unwrap().audio_layers.is_empty());
+    }
+
+    #[test]
+    fn dissolves_overlap_segments_and_extend_ranges() {
+        use crate::project::TransitionKind;
+        let mut p = project();
+        // 29.97 fps: c1 60f, dissolve 15f, c2 45f (gap removed) = 90 frames.
+        p.main_track_mut().items = vec![
+            Item::Clip { clip: "c1".into() },
+            Item::Transition {
+                kind: TransitionKind::Dissolve,
+                duration: Time::from_millis(500),
+            },
+            Item::Clip { clip: "c2".into() },
+        ];
+        let fps = p.settings.fps;
+        let full = plan(&p, None).unwrap();
+        assert_eq!(full.total_frames, 90);
+        assert_eq!(
+            (full.pre_roll, full.post_roll, full.pre_roll_samples),
+            (0, 0, 0)
+        );
+        let [a, b] = [&full.segments[0], &full.segments[1]];
+        assert_eq!((a.frames, a.dissolve_in), (60, 0));
+        assert_eq!((b.timeline_start, b.frames, b.dissolve_in), (45, 45, 15));
+        assert_eq!(
+            b.dissolve_in_samples,
+            fps.frames_to_samples(60, 48_000) - fps.frames_to_samples(45, 48_000)
+        );
+        let frames: i64 = full.segments.iter().map(|s| s.frames - s.dissolve_in).sum();
+        let samples: i64 = full
+            .segments
+            .iter()
+            .map(|s| s.samples - s.dissolve_in_samples)
+            .sum();
+        assert_eq!((frames, samples), (full.total_frames, full.total_samples));
+
+        // A range starting inside the dissolve renders all of it and trims 5 frames.
+        let r = plan(&p, Some((50, 80))).unwrap();
+        assert_eq!((r.start_frame, r.total_frames), (50, 30));
+        assert_eq!((r.pre_roll, r.post_roll), (5, 0));
+        assert_eq!(r.pre_roll_samples, fps.frames_to_samples(5, 48_000));
+        assert_eq!(
+            r.segments[0].frames, 15,
+            "the tail of c1 under the dissolve"
+        );
+        assert_eq!(r.segments[1].dissolve_in, 15);
+        // A range ending inside the dissolve renders all of it and trims the end.
+        let r = plan(&p, Some((10, 50))).unwrap();
+        assert_eq!((r.pre_roll, r.post_roll), (0, 10));
+        assert_eq!(
+            r.segments[1].frames, 15,
+            "the head of c2 under the dissolve"
+        );
+        // A range starting exactly at the end of the dissolve has no dissolve.
+        let r = plan(&p, Some((60, 90))).unwrap();
+        assert_eq!(r.segments.len(), 1);
+        assert_eq!((r.segments[0].dissolve_in, r.pre_roll), (0, 0));
     }
 
     #[test]

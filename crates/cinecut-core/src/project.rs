@@ -6,7 +6,9 @@
 //! timeline frames (nearest, ties to even); the effective source out point is
 //! `src_in + frames / fps`, which is what renders.
 //!
-//! Tracks: `V1` (always `tracks[0]`) is magnetic video with linked source audio. `A2`, present
+//! Tracks: `V1` (always `tracks[0]`) is magnetic video with linked source audio; a `transition`
+//! item between two clips overlaps them (a dissolve of d frames starts the next clip d frames
+//! before the previous one ends, so the timeline gets d frames shorter). `A2`, present
 //! only while it has items, holds *positioned* audio items (music, ambience): each plays its
 //! clip's exact source range from timeline time `at`, sample-accurate and not frame-quantized.
 
@@ -268,6 +270,26 @@ pub enum Item {
         clip: String,
         at: Time,
     },
+    /// A transition between the neighbouring V1 clips, overlapping them by `duration`.
+    Transition {
+        kind: TransitionKind,
+        duration: Time,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TransitionKind {
+    /// Cross-dissolve of picture and sound.
+    Dissolve,
+}
+
+impl TransitionKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            TransitionKind::Dissolve => "dissolve",
+        }
+    }
 }
 
 /// A persistent, timestamped observation about source media.
@@ -318,6 +340,12 @@ pub enum PlacedKind {
         src_out: Time,
     },
     Gap,
+    /// The overlap of two clips: `start..end` is shown by both `from` and `to`.
+    Transition {
+        kind: TransitionKind,
+        from: String,
+        to: String,
+    },
 }
 
 /// An audio-track item resolved to exact timeline times: it plays the clip's source range
@@ -343,6 +371,7 @@ impl Placed {
         match &self.kind {
             PlacedKind::Clip { clip, .. } => clip,
             PlacedKind::Gap => "gap",
+            PlacedKind::Transition { kind, .. } => kind.name(),
         }
     }
 }
@@ -439,12 +468,15 @@ impl Project {
     }
 
     /// Resolve the main track into absolute frame positions. Unknown clips are skipped
-    /// (validation reports them).
+    /// (validation reports them). A transition is placed over the overlap of its neighbours
+    /// and moves the next clip back by its length; a transition that does not sit between
+    /// two known clips is ignored here (validation reports it).
     pub fn layout(&self) -> Vec<Placed> {
         let fps = self.settings.fps;
-        let mut out = Vec::new();
+        let items = &self.main_track().items;
+        let mut out: Vec<Placed> = Vec::new();
         let mut cursor: i64 = 0;
-        for (index, item) in self.main_track().items.iter().enumerate() {
+        for (index, item) in items.iter().enumerate() {
             match item {
                 Item::Clip { clip } => {
                     let Some(c) = self.clips.get(clip) else {
@@ -476,13 +508,52 @@ impl Project {
                 }
                 // Positioned items belong to audio tracks; validation reports them on V1.
                 Item::Placed { .. } => {}
+                Item::Transition { kind, duration } => {
+                    let prev = match (index.checked_sub(1).map(|i| &items[i]), out.last()) {
+                        (Some(Item::Clip { .. }), Some(p)) if p.index + 1 == index => match &p.kind
+                        {
+                            PlacedKind::Clip { clip, .. } => Some((clip.clone(), p.frames)),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    let next = match items.get(index + 1) {
+                        Some(Item::Clip { clip }) => self
+                            .clips
+                            .get(clip)
+                            .map(|c| (c.id.clone(), c.frames(fps).max(0))),
+                        _ => None,
+                    };
+                    let (Some((from, prev_frames)), Some((to, next_frames))) = (prev, next) else {
+                        continue;
+                    };
+                    let frames = fps
+                        .time_to_frames_round(*duration)
+                        .min(prev_frames)
+                        .min(next_frames)
+                        .max(0);
+                    if frames == 0 {
+                        continue;
+                    }
+                    cursor = cursor.saturating_sub(frames);
+                    out.push(Placed {
+                        index,
+                        start: cursor,
+                        frames,
+                        kind: PlacedKind::Transition {
+                            kind: *kind,
+                            from,
+                            to,
+                        },
+                    });
+                }
             }
         }
         out
     }
 
     pub fn total_frames(&self) -> i64 {
-        self.layout().last().map(|p| p.end()).unwrap_or(0)
+        self.layout().iter().map(|p| p.end()).max().unwrap_or(0)
     }
 
     pub fn duration(&self) -> Time {
@@ -490,20 +561,71 @@ impl Project {
     }
 
     /// Map a timeline frame to the item that shows it and, for clips, the source time.
+    /// Frames inside a transition map to the transition (both clips are visible).
     pub fn locate(&self, frame: i64) -> Option<(Placed, Option<Time>)> {
         let fps = self.settings.fps;
-        self.layout()
-            .into_iter()
-            .find(|p| frame >= p.start && frame < p.end())
+        let layout = self.layout();
+        let hit = |p: &&Placed| frame >= p.start && frame < p.end();
+        layout
+            .iter()
+            .filter(|p| matches!(p.kind, PlacedKind::Transition { .. }))
+            .find(hit)
+            .or_else(|| layout.iter().find(hit))
+            .cloned()
             .map(|p| {
                 let src = match &p.kind {
                     PlacedKind::Clip { src_in, .. } => {
                         Some(src_in.saturating_add(fps.frames_to_time(frame - p.start)))
                     }
-                    PlacedKind::Gap => None,
+                    PlacedKind::Gap | PlacedKind::Transition { .. } => None,
                 };
                 (p, src)
             })
+    }
+
+    /// Remove every use of clip `id` from all tracks, together with the V1 transitions that
+    /// touched a removed use (a dissolve needs both neighbours). Empty audio tracks are
+    /// dropped. Returns the number of clip uses removed.
+    pub fn remove_clip_uses(&mut self, id: &str) -> usize {
+        let v1 = &self.main_track().items;
+        let hits: Vec<usize> = (0..v1.len())
+            .filter(|&i| matches!(&v1[i], Item::Clip { clip } if clip == id))
+            .collect();
+        self.remove_v1_items(&hits);
+        let mut placed = 0;
+        for track in self.timeline.tracks.iter_mut().skip(1) {
+            let before = track.items.len();
+            track
+                .items
+                .retain(|i| !matches!(i, Item::Placed { clip, .. } if clip == id));
+            placed += before - track.items.len();
+        }
+        self.prune_empty_tracks();
+        hits.len() + placed
+    }
+
+    /// Remove the V1 items at `indices`; a removed clip takes its adjacent transitions with
+    /// it. Returns the number of extra (transition) items removed.
+    pub fn remove_v1_items(&mut self, indices: &[usize]) -> usize {
+        let items = &self.main_track().items;
+        let mut drop = vec![false; items.len()];
+        for &i in indices.iter().filter(|&&i| i < items.len()) {
+            drop[i] = true;
+            if matches!(items[i], Item::Clip { .. }) {
+                for j in [i.wrapping_sub(1), i + 1] {
+                    if matches!(items.get(j), Some(Item::Transition { .. })) {
+                        drop[j] = true;
+                    }
+                }
+            }
+        }
+        let extra = drop.iter().filter(|d| **d).count() - indices.len().min(items.len());
+        let mut k = 0;
+        self.main_track_mut().items.retain(|_| {
+            k += 1;
+            !drop[k - 1]
+        });
+        extra
     }
 
     /// Stable 64-bit content identity of the project (FNV-1a over canonical JSON).
@@ -727,6 +849,84 @@ mod tests {
         // The first track must be V1.
         let swapped = text.replacen("\"kind\": \"video\"", "\"kind\": \"audio\"", 1);
         assert!(Project::from_json(&swapped).unwrap_err().contains("V1"));
+    }
+
+    #[test]
+    fn dissolves_overlap_their_neighbours() {
+        let mut p = Project::new("x");
+        p.assets.insert("a".into(), asset("a", 60));
+        for (id, from) in [("c1", 0), ("c2", 10), ("c3", 20)] {
+            p.clips.insert(
+                id.into(),
+                Clip::new(id, "a", Time::from_secs(from), Time::from_secs(from + 2)),
+            );
+        }
+        let dissolve = |ms| Item::Transition {
+            kind: TransitionKind::Dissolve,
+            duration: Time::from_millis(ms),
+        };
+        p.main_track_mut().items = vec![
+            Item::Clip { clip: "c1".into() },
+            dissolve(500),
+            Item::Clip { clip: "c2".into() },
+            Item::Clip { clip: "c3".into() },
+        ];
+        let l = p.layout();
+        assert_eq!(
+            l.iter().map(|x| (x.start, x.frames)).collect::<Vec<_>>(),
+            vec![(0, 60), (45, 15), (45, 60), (105, 60)]
+        );
+        assert_eq!(
+            l[1].kind,
+            PlacedKind::Transition {
+                kind: TransitionKind::Dissolve,
+                from: "c1".into(),
+                to: "c2".into()
+            }
+        );
+        assert_eq!(l[1].label(), "dissolve");
+        assert_eq!(p.total_frames(), 165, "180 minus the 15-frame overlap");
+        // Frames in the overlap map to the dissolve; others to their clip.
+        assert_eq!(p.locate(50).unwrap().0.label(), "dissolve");
+        assert_eq!(p.locate(44).unwrap().0.label(), "c1");
+        let (c2, src) = p.locate(60).unwrap();
+        assert_eq!(
+            (c2.label(), src),
+            ("c2", Some(Time::parse_secs("10.5").unwrap()))
+        );
+        let text = p.to_json();
+        assert!(
+            text.contains("\"type\": \"transition\"") && text.contains("\"kind\": \"dissolve\"")
+        );
+        assert_eq!(Project::from_json(&text).unwrap(), p);
+
+        // A dissolve that does not sit between two clips is ignored by the layout.
+        p.main_track_mut().items.insert(0, dissolve(500));
+        assert_eq!(p.total_frames(), 165);
+
+        // Removing a clip takes the dissolves touching it along.
+        let mut q = p.clone();
+        assert_eq!(q.remove_clip_uses("c2"), 1);
+        assert_eq!(
+            q.main_track().items,
+            vec![
+                dissolve(500),
+                Item::Clip { clip: "c1".into() },
+                Item::Clip { clip: "c3".into() }
+            ]
+        );
+        assert_eq!(
+            p.remove_v1_items(&[1]),
+            2,
+            "c1 and the dissolves on both sides"
+        );
+        assert_eq!(
+            p.main_track().items,
+            vec![
+                Item::Clip { clip: "c2".into() },
+                Item::Clip { clip: "c3".into() }
+            ]
+        );
     }
 
     #[test]

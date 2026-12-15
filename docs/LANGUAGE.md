@@ -43,10 +43,11 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 |---|---|
 | `project(name?, fps=, size=(w,h), sample_rate=)` | timeline settings (`fps` accepts `30`, `29.97`, `"30000/1001"`) |
 | `load(path)` | import a media file (relative to the project file / working dir; must be inside `--root`) |
-| `timeline(items...)` | replace V1 with items in order; items are clips, assets (whole file), `gap(d)` or lists |
+| `timeline(items...)` | replace V1 with items in order; items are clips, assets (whole file), `gap(d)`, `dissolve(d)` or lists |
 | `append(items...)` | add to the end |
 | `insert(item, at=N \| before=clip \| after=clip)` | insert (1-based `at`) |
-| `remove(clip \| N)` | remove every use of a clip, or the item at position N (the clip stays in the project) |
+| `remove(clip \| N)` | remove every use of a clip, or the item at position N (the clip stays in the project); a removed clip takes the dissolves touching it along |
+| `dissolve(d)` | a cross-dissolve of length `d`, used as an item between two clips; see [Dissolves](#dissolves) |
 | `music(source, at=0s, volume=-18db, fade_in=, fade_out=)` | place a clip on the A2 music track at timeline time `at` (`source`: an asset = its whole audio, or a clip); see [Audio track](#audio-track-a2) |
 | `remove_music(clip)` / `remove_music()` | take a clip off A2 (the clip stays in the project) / clear A2 |
 | `del("name")` | delete a clip (and its uses on every track), value, annotation, or an unused asset |
@@ -72,8 +73,24 @@ An operation applied to an asset (other than `trim`/`shot`) first takes the whol
 - Different source frame rates are resampled to the project rate; different sizes/aspects are fitted and letterboxed (`LETTERBOX`, `RATE_CONVERSION` infos).
 - A source without audio contributes silence (`NO_AUDIO` info).
 - A2 (music) items are positioned, not magnetic; see below.
+- `dissolve(d)` between two clips overlaps them by `d` (the timeline gets `d` shorter); see below.
 - Evaluation is atomic. In strict mode (default) the resulting project must have no `ERROR` diagnostics.
 - The language cannot run commands, write files or open the network.
+
+## Dissolves
+
+```python
+timeline(a, dissolve(0.5s), b, c)     # a cross-dissolves into b, hard cut to c
+append(dissolve(12f), d)
+insert(dissolve(1s), after=b)          # a dissolve at the cut after b
+```
+
+- The clips overlap by `d`: `b` starts `d` before `a` ends, so the timeline is `d` shorter than the sum of its clips. The dissolve uses the last `d` of `a` and the first `d` of `b`; no media beyond the trims is needed.
+- Picture: a linear blend (FFmpeg `xfade=transition=fade`). Sound: a linear crossfade over the same span, sample-exact.
+- Rules (validated): a dissolve sits between two clips — not first or last, not next to a gap or another dissolve, at least one frame (`BAD_TRANSITION`); a clip must be at least as long as the dissolves on both its sides (`TRANSITION_TOO_LONG`).
+- `remove(clip)` and `del("clip")` also remove the dissolves touching that clip; `remove(N)` on a dissolve removes only it.
+- A range render that starts or ends inside a dissolve renders the whole dissolve and trims the result, so the blend continues exactly.
+- Observations show `V1: a[00:00.000+60f] dissolve[15f] b[00:01.500+60f]`; `watch target="timeline"` labels frames inside a dissolve `a>b`.
 
 ## Audio track (A2)
 

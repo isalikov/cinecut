@@ -215,10 +215,31 @@ pub fn compile(
     } else {
         "abed"
     };
-    graph.push(format!(
-        "{concat_in}concat=n={}:v=1:a=1[vout][{concat_audio}]",
-        plan.segments.len()
-    ));
+    let dissolves = plan.segments.iter().any(|s| s.dissolve_in > 0);
+    let roll = plan.pre_roll > 0 || plan.post_roll > 0;
+    if !dissolves && !roll {
+        graph.push(format!(
+            "{concat_in}concat=n={}:v=1:a=1[vout][{concat_audio}]",
+            plan.segments.len()
+        ));
+    } else {
+        let (v, a) = join_dissolves(plan, &mut graph);
+        if roll {
+            let end = plan.pre_roll + plan.total_frames;
+            let aend = plan.pre_roll_samples + plan.total_samples;
+            graph.push(format!(
+                "[{v}]trim=start_frame={}:end_frame={end},setpts=PTS-STARTPTS[vout]",
+                plan.pre_roll
+            ));
+            graph.push(format!(
+                "[{a}]apad=whole_len={aend},atrim=start_sample={}:end_sample={aend},asetpts=PTS-STARTPTS[{concat_audio}]",
+                plan.pre_roll_samples
+            ));
+        } else {
+            graph.push(format!("[{v}]null[vout]"));
+            graph.push(format!("[{a}]anull[{concat_audio}]"));
+        }
+    }
     if !plan.audio_layers.is_empty() {
         let mut mix_in = String::from("[abed]");
         for (j, layer) in plan.audio_layers.iter().enumerate() {
@@ -314,6 +335,55 @@ pub fn compile(
     );
     args.push(out.as_os_str().to_os_string());
     Ok(args)
+}
+
+/// Join the segment streams `[v{i}][a{i}]`: runs separated by hard cuts are concatenated,
+/// runs are joined by `xfade` (picture) and `acrossfade` (sound) over each dissolve. Returns
+/// the labels of the joined picture and sound.
+fn join_dissolves(plan: &RenderPlan, graph: &mut Vec<String>) -> (String, String) {
+    let fps = plan.fps;
+    // xfade needs equal time bases; concat outputs microseconds, segments 1/fps.
+    let tb = format!("{}/{}", fps.den, fps.num);
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for (i, seg) in plan.segments.iter().enumerate() {
+        match runs.last_mut() {
+            Some(r) if seg.dissolve_in == 0 => r.1 = i + 1,
+            _ => runs.push((i, i + 1)),
+        }
+    }
+    let mut acc: Option<(String, String, i64)> = None;
+    for (r, &(lo, hi)) in runs.iter().enumerate() {
+        let frames: i64 = plan.segments[lo..hi].iter().map(|s| s.frames).sum();
+        let (v, a) = if hi - lo == 1 {
+            (format!("v{lo}"), format!("a{lo}"))
+        } else {
+            let ins: String = (lo..hi).map(|i| format!("[v{i}][a{i}]")).collect();
+            graph.push(format!("{ins}concat=n={}:v=1:a=1[rc{r}][ra{r}]", hi - lo));
+            graph.push(format!("[rc{r}]settb=expr={tb}[rv{r}]"));
+            (format!("rv{r}"), format!("ra{r}"))
+        };
+        acc = Some(match acc {
+            None => (v, a, frames),
+            Some((av, aa, af)) => {
+                let seg = &plan.segments[lo];
+                let d = seg.dissolve_in;
+                graph.push(format!(
+                    "[{av}][{v}]xfade=transition=fade:duration={}:offset={}[xv{r}]",
+                    fps.frames_to_time(d).decimal_secs(),
+                    fps.frames_to_time(af - d).decimal_secs()
+                ));
+                graph.push(format!(
+                    "[{aa}][{a}]acrossfade=ns={}:c1=tri:c2=tri[xa{r}]",
+                    seg.dissolve_in_samples
+                ));
+                (format!("xv{r}"), format!("xa{r}"), af + frames - d)
+            }
+        });
+    }
+    match acc {
+        Some((v, a, _)) => (v, a),
+        None => ("v0".into(), "a0".into()),
+    }
 }
 
 fn render_timeout(plan: &RenderPlan, profile: Profile) -> Duration {
@@ -501,6 +571,9 @@ mod tests {
             start_frame: 0,
             total_frames: 90,
             total_samples: 144000,
+            pre_roll: 0,
+            post_roll: 0,
+            pre_roll_samples: 0,
             segments: vec![
                 Segment {
                     timeline_start: 0,
@@ -517,6 +590,8 @@ mod tests {
                     fade_out_frames: 0,
                     gain_db: -6.0,
                     mute: false,
+                    dissolve_in: 0,
+                    dissolve_in_samples: 0,
                 },
                 Segment {
                     timeline_start: 60,
@@ -528,6 +603,8 @@ mod tests {
                     fade_out_frames: 0,
                     gain_db: 0.0,
                     mute: false,
+                    dissolve_in: 0,
+                    dissolve_in_samples: 0,
                 },
             ],
             audio_layers: Vec::new(),
@@ -618,6 +695,60 @@ mod tests {
                 "[abed][m0][m1]amix=inputs=3:normalize=0:duration=longest,atrim=end_sample=144000[aout]"
             ),
             "{g}"
+        );
+    }
+
+    #[test]
+    fn dissolves_join_runs_with_xfade_and_trim_rolls() {
+        let mut p = plan();
+        // seg0 (60f) dissolves into seg1 (30f, a gap here for brevity), then a hard cut to a
+        // copy of seg0: runs [0] and [1, 2].
+        let mut third = p.segments[0].clone();
+        third.timeline_start = 75;
+        p.segments.push(third);
+        p.segments[1].dissolve_in = 15;
+        p.segments[1].dissolve_in_samples = 24_000;
+        p.total_frames = 135;
+        p.total_samples = 216_000;
+        let g = |p: &RenderPlan| {
+            let args = compile(p, Profile::Final, "libx264", Path::new("/o.mp4")).unwrap();
+            let joined: Vec<String> = args
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            joined[joined.iter().position(|a| a == "-filter_complex").unwrap() + 1].clone()
+        };
+        let graph = g(&p);
+        assert!(
+            graph.contains("[v1][a1][v2][a2]concat=n=2:v=1:a=1[rc1][ra1]"),
+            "{graph}"
+        );
+        assert!(graph.contains("[rc1]settb=expr=1/30[rv1]"), "{graph}");
+        assert!(
+            graph.contains(
+                "[v0][rv1]xfade=transition=fade:duration=0.500000000:offset=1.500000000[xv1]"
+            ),
+            "{graph}"
+        );
+        assert!(
+            graph.contains("[a0][ra1]acrossfade=ns=24000:c1=tri:c2=tri[xa1]"),
+            "{graph}"
+        );
+        assert!(
+            graph.ends_with("[xv1]null[vout];[xa1]anull[aout]"),
+            "{graph}"
+        );
+
+        // Pre/post-roll (a range boundary inside a dissolve) is trimmed after joining.
+        p.pre_roll = 5;
+        p.post_roll = 3;
+        p.pre_roll_samples = 8_000;
+        p.total_frames = 127;
+        p.total_samples = 203_200;
+        let graph = g(&p);
+        assert!(
+            graph.ends_with("[xv1]trim=start_frame=5:end_frame=132,setpts=PTS-STARTPTS[vout];[xa1]apad=whole_len=211200,atrim=start_sample=8000:end_sample=211200,asetpts=PTS-STARTPTS[aout]"),
+            "{graph}"
         );
     }
 

@@ -29,7 +29,7 @@ when an item lands.
   (`FUNCTIONS`/`PIPE_OPS`, `Ev::call`/`Ev::pipe`), the GBNF if syntax changes
   (`grammar/cine_pipe.gbnf`), `docs/LANGUAGE.md`, and either `SPEC` or a topic in
   `cinecut-lang/src/lib.rs`. Keep `SPEC` under ~1.7 KB (test `spec_is_compact`); put detail in topics.
-- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1 and is 1,089 after P1.1
+- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1, 1,089 after P1.1 and is 1,110 after P1.2
   (measure with `benchmarks/schema_tokens.py`); do not grow it by more than ~150 tokens per
   milestone. Prefer new `watch` modes / `inspect` queries / language functions over new tools.
 - **Verification is mandatory**: renders are probed against the plan (`media/render.rs::verify`).
@@ -108,7 +108,17 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
   - Tests: fixture tone at 660 Hz as music under red/blue clips; read back that both 440/880 and
     660 Hz components are present (Goertzel instead of zero crossings — add a helper in
     `tests/common`); music fades measured by RMS at start/end; range renders offset music correctly.
-- [ ] **P1.2 Crossfades between V1 clips.**
+- [x] **P1.2 Crossfades between V1 clips.** Done with the *overlap* model the acceptance test
+  describes (frame count = sum − overlap): `Item::Transition { kind: Dissolve, duration }`,
+  `PlacedKind::Transition`, layout moves the next clip back by d. Because the dissolve uses
+  only frames inside the trims, no handles are needed: instead of `NO_HANDLE` the rules are
+  `BAD_TRANSITION` (not between two clips, < 1 frame) and `TRANSITION_TOO_LONG` (a clip
+  shorter than its dissolves); see D12. Render: hard-cut runs `concat` + `settb`, runs joined
+  by `xfade=transition=fade` / `acrossfade=ns=…:c1=tri:c2=tri`; no dissolve keeps the single
+  `concat`. Range boundaries inside a dissolve render the whole dissolve and trim
+  (`pre_roll`/`post_roll`). `remove(clip)`/`del` drop adjacent dissolves. Tests:
+  `tests/transitions.rs` (golden frames, midpoint blend, audio −6 dB at the midpoint, ranges).
+  Topic `transitions`. Schema 1,089 → 1,110 tokens. Original design notes:
   - Model: `Item::Transition { kind: Dissolve, duration }` between two clips; layout overlaps the
     neighbours (timeline shortens by the duration); validation: both neighbours must be clips and
     each needs ≥ duration of handle (source media beyond the cut) → error `NO_HANDLE` otherwise.

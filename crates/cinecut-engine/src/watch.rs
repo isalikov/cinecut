@@ -385,6 +385,10 @@ impl Engine {
                                 "gap".to_string(),
                                 json!({ "gap": true, "item": placed.index + 1 }),
                             ),
+                            PlacedKind::Transition { kind, from, to } => (
+                                format!("{from}>{to}"),
+                                json!({ "transition": kind.name(), "from": from, "to": to, "item": placed.index + 1 }),
+                            ),
                         },
                         None => ("end".to_string(), Value::Null),
                     };

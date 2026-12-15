@@ -31,7 +31,8 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 ## Milestone 3 — Nonlinear editing 🟡
 - ✅ Music/ambience bed on A2: positioned, sample-accurate, mixed under V1 without normalization
 - ⬜ More video/audio tracks, overlays, ducking
-- ⬜ Transitions (crossfade), speed changes, crop/scale/position, text and subtitles (rendered by Cinecut, not `drawtext`)
+- ✅ Dissolves between V1 clips (picture `xfade` + sound `acrossfade`, frame- and sample-exact, range renders never cut one)
+- ⬜ Other transitions, speed changes, crop/scale/position, text and subtitles (rendered by Cinecut, not `drawtext`)
 - ⬜ Ripple/roll/slip edits, markers, nested sequences
 - ⬜ Revision-aware incremental render planning
 

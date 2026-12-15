@@ -148,6 +148,7 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
                 (TrackKind::Video, Item::Placed { .. }) => Some("a positioned item"),
                 (TrackKind::Audio, Item::Clip { .. }) => Some("a magnetic clip"),
                 (TrackKind::Audio, Item::Gap { .. }) => Some("a gap"),
+                (TrackKind::Audio, Item::Transition { .. }) => Some("a transition"),
                 _ => None,
             };
             if let Some(what) = misplaced {
@@ -196,9 +197,60 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
         .iter()
         .filter_map(|i| match i {
             Item::Clip { clip } => Some(clip.as_str()),
-            Item::Gap { .. } | Item::Placed { .. } => None,
+            Item::Gap { .. } | Item::Placed { .. } | Item::Transition { .. } => None,
         })
         .collect();
+
+    // Transitions on V1: between two clips, at least one frame, and no clip shorter than the
+    // dissolves that overlap it.
+    let v1 = &p.main_track().items;
+    let trans_frames = |i: usize| match v1.get(i) {
+        Some(Item::Transition { duration, .. }) => fps.time_to_frames_round(*duration).max(0),
+        _ => 0,
+    };
+    for (i, item) in v1.iter().enumerate() {
+        match item {
+            Item::Transition { kind, duration } => {
+                let is_clip =
+                    |j: Option<usize>| matches!(j.and_then(|j| v1.get(j)), Some(Item::Clip { .. }));
+                if !is_clip(i.checked_sub(1)) || !is_clip(Some(i + 1)) {
+                    out.push(Diagnostic::new(
+                        Severity::Error,
+                        "BAD_TRANSITION",
+                        format!("item{i}"),
+                        format!("a {} must sit between two clips on V1", kind.name()),
+                    ));
+                } else if trans_frames(i) < 1 {
+                    out.push(Diagnostic::new(
+                        Severity::Error,
+                        "BAD_TRANSITION",
+                        format!("item{i}"),
+                        format!("{} of {duration} is shorter than one frame", kind.name()),
+                    ));
+                }
+            }
+            Item::Clip { clip } => {
+                let (din, dout) = (
+                    i.checked_sub(1).map(trans_frames).unwrap_or(0),
+                    trans_frames(i + 1),
+                );
+                if let Some(c) = p.clips.get(clip) {
+                    let n = c.frames(fps);
+                    if din + dout > n {
+                        out.push(Diagnostic::new(
+                            Severity::Error,
+                            "TRANSITION_TOO_LONG",
+                            clip.clone(),
+                            format!(
+                                "dissolves of {din}f + {dout}f are longer than the clip ({n}f)"
+                            ),
+                        ));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
     let audio = p.audio_layout();
     let on_audio: BTreeSet<&str> = audio.iter().map(|x| x.clip.as_str()).collect();
 
@@ -452,6 +504,7 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
                     }
                 }
             }
+            PlacedKind::Transition { .. } => {}
             PlacedKind::Gap => {
                 out.push(
                     Diagnostic::new(
@@ -810,6 +863,68 @@ mod tests {
             c.contains(&"UNKNOWN_CLIP") && c.contains(&"BAD_TRACK"),
             "{c:?}"
         );
+    }
+
+    #[test]
+    fn transition_rules() {
+        use crate::project::TransitionKind;
+        let mut p = project();
+        for (id, secs) in [("x", 2), ("y", 1)] {
+            p.clips.insert(
+                id.into(),
+                Clip::new(id, "a", Time::ZERO, Time::from_secs(secs)),
+            );
+        }
+        let clip = |id: &str| Item::Clip { clip: id.into() };
+        let dissolve = |ms| Item::Transition {
+            kind: TransitionKind::Dissolve,
+            duration: Time::from_millis(ms),
+        };
+        p.main_track_mut().items = vec![clip("x"), dissolve(500), clip("y")];
+        assert!(validate(&p).is_empty(), "{:?}", validate(&p));
+
+        let objects = |p: &Project, code: &str| -> Vec<String> {
+            validate(p)
+                .into_iter()
+                .filter(|d| d.code == code)
+                .map(|d| d.object)
+                .collect()
+        };
+        // At the ends, next to a gap, next to another dissolve, shorter than a frame.
+        p.main_track_mut().items = vec![
+            dissolve(500),
+            clip("x"),
+            dissolve(500),
+            Item::Gap {
+                duration: Time::from_secs(1),
+            },
+            clip("y"),
+            dissolve(500),
+            dissolve(500),
+            clip("x"),
+            dissolve(10),
+            clip("y"),
+            dissolve(500),
+        ];
+        assert_eq!(
+            objects(&p, "BAD_TRANSITION"),
+            vec!["item0", "item2", "item5", "item6", "item8", "item10"]
+        );
+        // y (30 frames) between two 20-frame dissolves.
+        p.main_track_mut().items = vec![
+            clip("x"),
+            dissolve(667),
+            clip("y"),
+            dissolve(667),
+            clip("x"),
+        ];
+        assert_eq!(objects(&p, "TRANSITION_TOO_LONG"), vec!["y"]);
+        p.main_track_mut().items = vec![clip("x"), dissolve(1500), clip("y")];
+        assert_eq!(objects(&p, "TRANSITION_TOO_LONG"), vec!["y"]);
+        // Transitions belong to V1.
+        p.main_track_mut().items = vec![clip("x")];
+        p.audio_track_mut().items = vec![dissolve(500)];
+        assert_eq!(objects(&p, "BAD_ITEM"), vec!["A2"]);
     }
 
     #[test]

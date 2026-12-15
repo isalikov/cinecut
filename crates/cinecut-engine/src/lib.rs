@@ -314,15 +314,14 @@ impl Engine {
         let p = self.project();
         let fps = p.settings.fps;
         let layout = p.layout();
-        let clips = layout
-            .iter()
-            .filter(|x| matches!(x.kind, PlacedKind::Clip { .. }))
-            .count();
-        let gaps = layout.len() - clips;
+        let count = |f: fn(&PlacedKind) -> bool| layout.iter().filter(|x| f(&x.kind)).count();
+        let clips = count(|k| matches!(k, PlacedKind::Clip { .. }));
+        let gaps = count(|k| matches!(k, PlacedKind::Gap));
+        let dissolves = count(|k| matches!(k, PlacedKind::Transition { .. }));
         let total = layout.last().map(|x| x.end()).unwrap_or(0);
         let music = p.audio_layout().len();
         let mut t = format!(
-            "OK rev={} dur={} ({total}f @{fps}fps {}x{}) V1: {clips} clip{}{}{}",
+            "OK rev={} dur={} ({total}f @{fps}fps {}x{}) V1: {clips} clip{}{}{}{}",
             self.rev(),
             fps.frames_to_time(total).clock_short(),
             p.settings.width,
@@ -330,6 +329,14 @@ impl Engine {
             if clips == 1 { "" } else { "s" },
             if gaps > 0 {
                 format!(", {gaps} gap{}", if gaps == 1 { "" } else { "s" })
+            } else {
+                String::new()
+            },
+            if dissolves > 0 {
+                format!(
+                    ", {dissolves} dissolve{}",
+                    if dissolves == 1 { "" } else { "s" }
+                )
             } else {
                 String::new()
             },
@@ -363,6 +370,9 @@ impl Engine {
                         x.frames
                     ),
                     PlacedKind::Gap => format!("gap[{}f]", x.frames),
+                    PlacedKind::Transition { kind, .. } => {
+                        format!("{}[{}f]", kind.name(), x.frames)
+                    }
                 })
                 .collect();
             if !line.is_empty() {
@@ -804,6 +814,14 @@ impl Engine {
                         PlacedKind::Gap => lines.push(format!(
                             "{}. gap T {}-{} ({}f)",
                             x.index + 1,
+                            start.clock_short(),
+                            end.clock_short(),
+                            x.frames
+                        )),
+                        PlacedKind::Transition { kind, from, to } => lines.push(format!(
+                            "{}. {} T {}-{} ({}f) {from} -> {to}",
+                            x.index + 1,
+                            kind.name(),
                             start.clock_short(),
                             end.clock_short(),
                             x.frames

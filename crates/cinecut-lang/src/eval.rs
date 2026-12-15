@@ -6,7 +6,9 @@
 
 use crate::ast::{Arg, BinOp, Call, Expr, ExprKind, Program, Span, StmtKind};
 use crate::error::{LangError, suggest};
-use cinecut_core::project::{AUDIO_TRACK, Annotation, Asset, Clip, Item, Project, Scalar};
+use cinecut_core::project::{
+    AUDIO_TRACK, Annotation, Asset, Clip, Item, Project, Scalar, TransitionKind,
+};
 use cinecut_core::time::{Rate, Time, div_round};
 
 /// Services the evaluator needs from the engine.
@@ -40,6 +42,7 @@ pub const FUNCTIONS: &[&str] = &[
     "shots",
     "music",
     "remove_music",
+    "dissolve",
 ];
 pub const PIPE_OPS: &[&str] = &[
     "trim", "shot", "mute", "volume", "fade_in", "fade_out", "fade",
@@ -68,6 +71,8 @@ enum Val {
     Asset(String),
     Clip(ClipVal),
     Gap(Time),
+    /// A dissolve of the given length, placed between two clips by timeline()/append()/insert().
+    Dissolve(Time),
     Ann(String),
     Unit,
 }
@@ -83,6 +88,7 @@ impl Val {
             Val::Asset(_) => "asset",
             Val::Clip(_) => "clip",
             Val::Gap(_) => "gap",
+            Val::Dissolve(_) => "dissolve",
             Val::Ann(_) => "annotation",
             Val::Unit => "nothing",
         }
@@ -301,10 +307,10 @@ impl Ev<'_> {
             Val::Bool(_) => {
                 return Err(LangError::new(span, "booleans cannot be stored in a name"));
             }
-            Val::Gap(_) => {
+            Val::Gap(_) | Val::Dissolve(_) => {
                 return Err(LangError::new(
                     span,
-                    "gap() can only be used inside timeline()/append()/insert()",
+                    "gap() and dissolve() can only be used inside timeline()/append()/insert()",
                 ));
             }
             Val::List(_) => {
@@ -353,6 +359,7 @@ impl Ev<'_> {
             Val::Bool(b) => Some(format!("{label} = {b}")),
             Val::Clip(c) => Some(format!("{label} = {}", self.clip_summary(&c.clip))),
             Val::Gap(t) => Some(format!("{label} = gap({t})")),
+            Val::Dissolve(t) => Some(format!("{label} = dissolve({t})")),
             Val::List(l) => Some(format!("{label} = list of {}", l.len())),
         }
     }
@@ -649,14 +656,21 @@ impl Ev<'_> {
                 let path = self.to_str(&v, sp, "path")?.to_string();
                 self.load(&path, bind, sp)
             }
-            "gap" => {
+            "gap" | "dissolve" => {
                 a.check(1, &["dur"])?;
                 let (v, sp) = a.req(0, "dur")?;
-                let t = self.to_time(&v, sp, "gap duration")?;
+                let t = self.to_time(&v, sp, &format!("{} duration", call.name))?;
                 if t.0 <= 0 {
-                    return Err(LangError::new(sp, "gap duration must be positive"));
+                    return Err(LangError::new(
+                        sp,
+                        format!("{} duration must be positive", call.name),
+                    ));
                 }
-                Ok(Val::Gap(t))
+                Ok(if call.name == "gap" {
+                    Val::Gap(t)
+                } else {
+                    Val::Dissolve(t)
+                })
             }
             "timeline" | "append" => {
                 a.check(usize::MAX, &[])?;
@@ -706,24 +720,28 @@ impl Ev<'_> {
             "remove" => {
                 a.check(1, &["item"])?;
                 let (v, sp) = a.req(0, "item")?;
+                // A removed clip takes the dissolves that touched it along.
                 match &v {
                     Val::Clip(ClipVal { id: Some(id), .. }) => {
-                        let track = &mut self.p.main_track_mut().items;
-                        let before = track.len();
-                        track.retain(|i| !matches!(i, Item::Clip { clip } if clip == id));
-                        if track.len() == before {
+                        let hits: Vec<usize> = (0..self.p.main_track().items.len())
+                            .filter(|&i| {
+                                matches!(&self.p.main_track().items[i], Item::Clip { clip } if clip == id)
+                            })
+                            .collect();
+                        if hits.is_empty() {
                             return Err(LangError::new(
                                 sp,
                                 format!("clip '{id}' is not on the timeline"),
                             ));
                         }
+                        self.p.remove_v1_items(&hits);
                     }
                     Val::Num(n, _) => {
                         let len = self.p.main_track().items.len();
                         if n.fract() != 0.0 || *n < 1.0 || *n > len as f64 {
                             return Err(LangError::new(sp, format!("position must be 1..{len}")));
                         }
-                        self.p.main_track_mut().items.remove(*n as usize - 1);
+                        self.p.remove_v1_items(&[*n as usize - 1]);
                     }
                     other => {
                         return Err(LangError::new(
@@ -1114,6 +1132,10 @@ impl Ev<'_> {
                 }
             }
             Val::Gap(t) => out.push(Item::Gap { duration: t }),
+            Val::Dissolve(t) => out.push(Item::Transition {
+                kind: TransitionKind::Dissolve,
+                duration: t,
+            }),
             Val::Clip(cv) => {
                 let id = match cv.id {
                     Some(id) if self.p.clips.get(&id) == Some(&cv.clip) => id,
@@ -1139,7 +1161,7 @@ impl Ev<'_> {
                 return Err(LangError::new(
                     sp,
                     format!(
-                        "timeline items must be clips, assets or gap(...), got a {}",
+                        "timeline items must be clips, assets, gap(...) or dissolve(...), got a {}",
                         other.kind()
                     ),
                 ));
@@ -1171,12 +1193,7 @@ impl Ev<'_> {
 
     fn delete(&mut self, name: &str, sp: Span) -> Result<(), LangError> {
         if self.p.clips.remove(name).is_some() {
-            for track in &mut self.p.timeline.tracks {
-                track.items.retain(|i| {
-                    !matches!(i, Item::Clip { clip } | Item::Placed { clip, .. } if clip == name)
-                });
-            }
-            self.p.prune_empty_tracks();
+            self.p.remove_clip_uses(name);
             return Ok(());
         }
         if self.p.values.remove(name).is_some() || self.p.annotations.remove(name).is_some() {
