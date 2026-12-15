@@ -12,7 +12,7 @@ pub mod probe;
 pub mod process;
 pub mod render;
 
-pub use backend::{Backend, Capabilities};
+pub use backend::{Backend, Capabilities, MIN_FFMPEG, VersionCheck};
 pub use error::MediaError;
 pub use process::CancelToken;
 pub use render::{Profile, RenderReport};

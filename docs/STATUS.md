@@ -10,11 +10,12 @@ acceptance criteria is **[docs/PLAN.md](PLAN.md)** — start there.
 - Agent session over MCP recorded in docs/DEMO.md; measured benchmarks in README.md and benchmarks/README.md.
 - Repository: branch `master`, MIT license.
 
-## Recently fixed
-- P0.1: the process runner kills the whole process group and never blocks on pipes held by grandchildren (Linux CI failure: dash forks the last command of `sh -c`). Verified with `scripts/ci_linux.sh` (Ubuntu 24.04, FFmpeg 6.1): fmt, clippy and 86 tests green.
+## Recently done
+- P0.1: the process runner kills the whole process group and never blocks on pipes held by grandchildren (Linux CI failure: dash forks the last command of `sh -c`).
+- P0.2: minimum supported FFmpeg is 6.0 (README); `cinecut doctor` / `inspect q=doctor` warn below it and note development builds that cannot be checked. 90 tests green locally (FFmpeg 9.0.2) and in `scripts/ci_linux.sh` (Ubuntu 24.04, FFmpeg 6.1).
 
 ## Next
-- Continue with docs/PLAN.md from P0.2 (minimum FFmpeg version warning), then P1 (audio track, crossfades, loudness).
+- Continue with docs/PLAN.md from P1.1 (second audio track / music bed), then P1.2 (crossfades), P1.3 (loudness target).
 
 ## Known limitations
 - Single video track with linked audio; no transitions, speed, overlays, text, multi-track audio.

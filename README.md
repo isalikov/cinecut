@@ -22,11 +22,11 @@ A recorded agent session that edits four raw clips into a 13-second sequence thr
 
 ## Install
 
-Requirements: Rust 1.87+, FFmpeg and FFprobe on `PATH` (or `CINECUT_FFMPEG` / `CINECUT_FFPROBE`). Cinecut calls FFmpeg as a subprocess; it does not link or bundle it.
+Requirements: Rust 1.87+, **FFmpeg 6.0 or newer** with FFprobe on `PATH` (or `CINECUT_FFMPEG` / `CINECUT_FFPROBE`). Cinecut calls FFmpeg as a subprocess; it does not link or bundle it. CI tests FFmpeg 6.1 (Ubuntu 24.04) and the current Homebrew release (macOS); older versions are not tested, and `cinecut doctor` warns when it detects one (a development build whose version is not a release number cannot be checked and gets a note instead).
 
 ```bash
 cargo build --release          # -> target/release/cinecut (~1.8 MB)
-target/release/cinecut doctor  # checks FFmpeg, encoders, filters, cache
+target/release/cinecut doctor  # checks FFmpeg version, encoders, filters, cache
 ```
 
 ## Quickstart (CLI)
@@ -90,7 +90,7 @@ Why this shape and what was learned from Sculta: [docs/ARCHITECTURE.md](docs/ARC
 - Frame accuracy: integration tests render real timelines and read back the source frame number encoded in each output frame (golden frames), the source identity, and the per-segment audio frequency.
 - Every render is probed after encoding (frame count, duration, size, rate, audio stream); a render that does not match the plan is deleted and reported, never moved into place.
 - Integrated loudness matches FFmpeg's `ebur128` filter on the demo output (−14.9 LUFS both).
-- 86 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
+- 90 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
 
 ## Benchmarks (measured)
 

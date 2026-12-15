@@ -146,3 +146,66 @@ fn init_eval_export_with_relative_paths() {
     assert_eq!(lint.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&lint.stdout).contains("GAP"));
 }
+
+/// `doctor` warns (but still succeeds) when FFmpeg is older than the supported minimum.
+/// A wrapper script reports version 5.1.4 and forwards everything else to the real FFmpeg.
+#[cfg(unix)]
+#[test]
+fn doctor_warns_below_minimum_ffmpeg() {
+    use std::os::unix::fs::PermissionsExt;
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|d| d.join("ffmpeg"))
+        .find(|p| p.is_file())
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("cinecut-cli-doctor-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |ffmpeg: Option<&std::path::Path>, json: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cinecut"));
+        cmd.arg("doctor")
+            .current_dir(&dir)
+            .env("CINECUT_CACHE", dir.join(".cache"));
+        if json {
+            cmd.arg("--json");
+        }
+        match ffmpeg {
+            Some(p) => cmd.env("CINECUT_FFMPEG", p),
+            None => cmd.env_remove("CINECUT_FFMPEG"),
+        };
+        cmd.output().unwrap()
+    };
+
+    let current = run(None, true);
+    assert_eq!(current.status.code(), Some(0));
+    let v: serde_json::Value = serde_json::from_slice(&current.stdout).unwrap();
+    assert!(!v["text"].as_str().unwrap().contains("WARN"), "{v}");
+    assert_ne!(v["data"]["ffmpeg_version_ok"], false, "{v}");
+    assert_eq!(v["data"]["ffmpeg_min"], "6.0");
+
+    let fake = dir.join("ffmpeg-5.1");
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"-version\" ]; then\n    \
+             echo 'ffmpeg version 5.1.4 Copyright (c) 2000-2023 the FFmpeg developers'\n    \
+             exit 0\n  fi\ndone\nexec '{}' \"$@\"\n",
+            real.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let old = run(Some(&fake), false);
+    let text = String::from_utf8_lossy(&old.stdout);
+    assert_eq!(old.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("WARN ffmpeg 5.1.4 is older than the minimum supported 6.0"),
+        "{text}"
+    );
+    assert!(text.contains("render: OK"), "{text}");
+    let old_json = run(Some(&fake), true);
+    let v: serde_json::Value = serde_json::from_slice(&old_json.stdout).unwrap();
+    assert_eq!(v["data"]["ffmpeg_version_ok"], false);
+    let _ = std::fs::remove_dir_all(&dir);
+}

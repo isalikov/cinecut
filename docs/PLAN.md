@@ -70,9 +70,12 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
   open, and wait for stderr with a bounded grace period.
   Accept: unit tests with a forking shell script (`sh -c 'sleep 30; :'`) return within 2 s on
   timeout and on cancel; no orphan `sleep` remains (`pgrep -f` check); CI green on Linux and macOS.
-- [~] **P0.2 Local Linux CI parity.** Done: `scripts/ci_linux.sh` runs fmt/clippy/tests in
-  `ubuntu:24.04` with apt FFmpeg (6.1) — green. Remaining: document the minimum supported FFmpeg
-  (6.0) in README and make `cinecut doctor` warn below it (parse `Capabilities.version`).
+- [x] **P0.2 Local Linux CI parity.** `scripts/ci_linux.sh` runs fmt/clippy/tests in
+  `ubuntu:24.04` with apt FFmpeg (6.1). The minimum supported FFmpeg (6.0) is documented in
+  README; `cinecut doctor` (and `inspect q=doctor`) prints `WARN` below it and a note for
+  development builds whose version is not a release number (`media/backend.rs::parse_version`,
+  `Capabilities::version_check`; JSON `ffmpeg_version_ok`). Tested with a wrapper script that
+  reports 5.1.4 (`cli.rs::doctor_warns_below_minimum_ffmpeg`).
 - [x] **P0.3 Cargo test robustness.** CI uses `cargo test --workspace --no-fail-fast` so one
   failing crate does not hide the others.
 

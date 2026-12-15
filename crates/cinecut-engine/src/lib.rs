@@ -17,7 +17,7 @@ use cinecut_core::time::Time;
 use cinecut_core::validate::{self, Diagnostic, Severity};
 use cinecut_core::{Session, plan};
 use cinecut_media::render::{self, Profile, RenderReport};
-use cinecut_media::{Backend, CancelToken};
+use cinecut_media::{Backend, CancelToken, VersionCheck};
 use fs::FsPolicy;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -1081,6 +1081,20 @@ impl Engine {
                     "ffmpeg {} at {}\nffprobe at {}\n",
                     c.version, c.ffmpeg, c.ffprobe
                 ));
+                let (min_major, min_minor) = cinecut_media::MIN_FFMPEG;
+                match c.version_check() {
+                    VersionCheck::Supported => {}
+                    VersionCheck::TooOld => t.push_str(&format!(
+                        "WARN ffmpeg {} is older than the minimum supported {min_major}.{min_minor}; \
+                         renders or analysis may fail (upgrade FFmpeg)\n",
+                        c.version
+                    )),
+                    VersionCheck::Unknown => t.push_str(&format!(
+                        "note: ffmpeg version '{}' is not a release number (development build?); \
+                         cannot check the {min_major}.{min_minor} minimum\n",
+                        c.version
+                    )),
+                }
                 t.push_str(&format!(
                     "video encoder: {}\naac: {}\n",
                     c.video_encoder.as_deref().unwrap_or("NONE"),
@@ -1113,7 +1127,21 @@ impl Engine {
             self.fs.describe()
         ));
         let ok = self.backend.as_ref().is_some_and(|b| b.caps.can_render()) && cache_ok;
-        let data = json!({ "ok": ok, "caps": self.backend.as_ref().map(|b| &b.caps) });
+        let (min_major, min_minor) = cinecut_media::MIN_FFMPEG;
+        let version_ok = self
+            .backend
+            .as_ref()
+            .and_then(|b| match b.caps.version_check() {
+                VersionCheck::Supported => Some(true),
+                VersionCheck::TooOld => Some(false),
+                VersionCheck::Unknown => None,
+            });
+        let data = json!({
+            "ok": ok,
+            "caps": self.backend.as_ref().map(|b| &b.caps),
+            "ffmpeg_min": format!("{min_major}.{min_minor}"),
+            "ffmpeg_version_ok": version_ok,
+        });
         Reply {
             ok,
             text: t,

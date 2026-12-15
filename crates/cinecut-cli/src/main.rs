@@ -12,7 +12,7 @@ use std::process::ExitCode;
 const USAGE: &str = "cinecut — agent-native headless video editing engine
 
 USAGE:
-  cinecut doctor                                   check FFmpeg, encoders, filters, cache
+  cinecut doctor                                   check FFmpeg version, encoders, filters, cache
   cinecut spec [topic]                             Cine-Pipe reference (topics: time, lint, watch, annotations)
   cinecut init <project.cinecut> [--fps 30] [--size 1920x1080] [--name NAME]
   cinecut probe <media>...                         media inventory

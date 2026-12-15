@@ -32,7 +32,7 @@ Rejected (after finding these problems in Sculta 0.4.x):
 
 ## D3. FFmpeg as a subprocess for v0.1
 
-Simplest reliable option: no unsafe FFI, no build-time native deps, any FFmpeg build works, crashes are isolated, cancellation is a kill. Costs: process start per operation (~10-30 ms), frame transfer through pipes, capability differences between builds (detected by `doctor`: encoders/filters). Bindings (`ffmpeg-next`), GStreamer and Rust-native decoders stay candidates for Milestone 5 behind the same `cinecut-media` interface.
+Simplest reliable option: no unsafe FFI, no build-time native deps, any FFmpeg build from 6.0 on works, crashes are isolated, cancellation is a kill. Costs: process start per operation (~10-30 ms), frame transfer through pipes, capability differences between builds (detected by `doctor`: version below the 6.0 minimum, encoders, filters). Bindings (`ffmpeg-next`), GStreamer and Rust-native decoders stay candidates for Milestone 5 behind the same `cinecut-media` interface.
 
 ## D4. Own MCP implementation instead of the Rust SDK
 

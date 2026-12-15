@@ -31,7 +31,7 @@ preview: stale (rev 6) | export: none
 With `preview: true` the reply also contains a rendered contact sheet of the new cut (8 frames) — edit and look in one call. Errors: `ERR line L:C: ...` plus `rolled back: rev=N unchanged`.
 
 ### inspect `{q, id?, tag?, text?, topic?, analyze?, limit?, offset?}`
-`status` · `assets` · `asset` (`id`; `analyze=true` runs shot/audio analysis) · `timeline` · `annotations` (`id`=asset, `tag`, `text`) · `lint` · `spec` (`topic`: time, lint, watch, annotations) · `doctor`. Lists paginate with `limit`/`offset`.
+`status` · `assets` · `asset` (`id`; `analyze=true` runs shot/audio analysis) · `timeline` · `annotations` (`id`=asset, `tag`, `text`) · `lint` · `spec` (`topic`: time, lint, watch, annotations) · `doctor` (FFmpeg version against the 6.0 minimum, encoders, filters, cache). Lists paginate with `limit`/`offset`.
 
 ### watch `{target, mode?, from?, to?, n?, size?, times?, format?}`
 Returns standard image content blocks (`{"type":"image","data":<base64>,"mimeType":"image/jpeg"}`) plus a text mapping and `structuredContent.frames[]` (`i`, source/clip/timeline times, shot, item).
