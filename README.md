@@ -31,7 +31,7 @@ Manual installation, other MCP clients, requirements and optional speech transcr
 - **Critique**: lint flags cuts inside words, text outside the safe area, blurry shots, clipping and more.
 - **Delivery**: an MP4 that is checked after encoding (frames, duration, audio), SRT/VTT subtitles, OpenTimelineIO, EDL and FCPXML for other editors.
 
-Status: v0.1, in active development — see [ROADMAP.md](ROADMAP.md) and [docs/STATUS.md](docs/STATUS.md).
+Status: v0.2, in active development — see [ROADMAP.md](ROADMAP.md) and [docs/STATUS.md](docs/STATUS.md).
 
 ## Without an agent
 
