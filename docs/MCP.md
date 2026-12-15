@@ -11,9 +11,14 @@ cinecut mcp [--root DIR]... [--project FILE.cinecut] [--cache DIR] [--save-image
 - `--save-images` — also write every returned image to a directory and mention the path (for clients that cannot display image content).
 - `--log` — append one JSON line per tool call (tool, args, ok, ms, text/image bytes) for evaluation.
 
-Protocol: `initialize` with versions 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25 (the client's version is echoed when supported; otherwise 2025-11-25). `server/discover` (2026-07-28 era) returns method-not-found so clients fall back to `initialize`. `ping`, `tools/list`, `tools/call`, empty `resources/list` and `prompts/list` are supported. Tool failures are results with `isError: true` (so the model can read and fix them); unknown tools and malformed arguments are JSON-RPC errors (-32602); invalid JSON gets -32700. `structuredContent` is included for protocol ≥ 2025-06-18.
+Protocol, both eras:
 
-Requests run one at a time. `notifications/cancelled` with the request id stops a running render or analysis (the FFmpeg process is killed, temporary files are removed, and the destination file is left untouched).
+- **2026-07-28 (stateless).** No handshake: every request carries `params._meta` with `io.modelcontextprotocol/protocolVersion` = `"2026-07-28"` and `io.modelcontextprotocol/clientCapabilities` (`clientInfo` optional). `server/discover` returns `supportedVersions: ["2026-07-28"]`, the tools capability, the server instructions, `ttlMs` (one hour) and `cacheScope: "public"`; `tools/list` carries the same caching hints. Every result has `resultType: "complete"` and `_meta["io.modelcontextprotocol/serverInfo"]`; `structuredContent` is included. Another version in `_meta` gets `-32022` with `data: { supported: ["2026-07-28"], requested }`; a missing or malformed `clientCapabilities` gets `-32602`. `ping`, `resources/list` and `prompts/list` were removed from this revision and get `-32601`.
+- **`initialize`-based (2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25).** The client's version is echoed when supported, otherwise 2025-11-25; `ping`, `tools/list`, `tools/call`, empty `resources/list` and `prompts/list`. `structuredContent` for ≥ 2025-06-18. Requests without protocol `_meta` are served this way even without `initialize`; `server/discover` without `_meta` gets `-32602`.
+
+Tool failures, including invalid arguments, are results with `isError: true` (so the model can read and fix them); an unknown tool is a JSON-RPC error (`-32602`); invalid JSON gets `-32700`.
+
+Order and concurrency. Calls that change the project (`eval`, `tx`) run one at a time, in the order they arrive, and every call sees the changes of the calls sent before it. While a call that leaves the project unchanged runs — an `export`, a `watch` (a timeline watch renders a preview), an `inspect` with analysis or transcription — read-only calls that arrive after it (`inspect`, `watch` of an asset or clip) are answered at once from the same state, in parallel; other calls wait. So an agent can look at footage while a long export renders. `notifications/cancelled` with a request id stops that request: a running render or analysis is killed (temporary files removed, the destination left untouched), a waiting call is dropped, and the cancelled request gets no response.
 
 ## Tools (1,345 o200k tokens in total)
 

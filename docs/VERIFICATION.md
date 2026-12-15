@@ -17,7 +17,8 @@
 - Integrated loudness matches FFmpeg's `ebur128` filter on the demo output (−14.9 LUFS both).
 - Transcripts: a stub `whisper-cli` in CI checks what whisper.cpp receives (16 kHz mono, long silences removed) and that word times map back to source time; with a real model (`CINECUT_WHISPER_MODEL`) a test finds the words of synthetic speech and the first word where the speech starts, after 2 s of silence, and `phrase("lazy dog")` selects exactly those words. A mock backend tests `phrase()`, `CUT_IN_SPEECH`, transcript lines in `watch` (including timeline times on a rendered preview) and search.
 - Colour: integration tests read rendered pixels of an anamorphic source (720x576 at 64:45 fills a 1024x576 frame), a BT.601 source, an untagged HD source, a full-range source and a title over them (each converted to BT.709; outputs tagged BT.709, limited range), and of PQ and HLG sources tone-mapped on V1 and as an overlay (CI runs this on Ubuntu, whose FFmpeg has `zscale`; elsewhere `HDR_UNSUPPORTED` is checked); `watch` frames of the same sources match the render.
-- 190 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
+- MCP: protocol tests drive `cinecut mcp` over stdio like a client — the `initialize` versions and stateless 2026-07-28 requests (`server/discover`, caching hints, `-32022` for another version), tool errors, cancelling a 4K render (no partial output, no response for it), and `inspect` plus a source frame answered within 0.2 s during a 4K export while an `eval` waits for it.
+- 194 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
 
 ## Benchmarks (measured)
 

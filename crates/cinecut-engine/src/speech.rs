@@ -265,7 +265,7 @@ impl Engine {
         if t.is_none() {
             self.transcriber_err = "disabled".into();
         }
-        self.transcriber = t;
+        self.transcriber = t.map(std::sync::Arc::from);
     }
 
     /// Transcript of an asset's audio, cached per source content and model; transcribed on

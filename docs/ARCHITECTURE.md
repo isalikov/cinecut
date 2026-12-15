@@ -22,8 +22,12 @@
 | `cinecut-perception` | frame statistics → cuts/black/freeze/motion/exposure; PCM → peak/RMS/silence/BS.1770 loudness; raster + 5x7 diagnostic font; contact sheets; waveforms; `text` (titles/subtitles: bundled Inter Bold, `ab_glyph` rasterizer, GPOS kerning, outline, box, wrapping → RGBA); JPEG/PNG (RGB and RGBA)/base64 | decode media |
 | `cinecut-media` | FFmpeg/FFprobe discovery and capabilities, `process` (no shell, deadline, cancel, bounded stderr), probe + fingerprint, frame extraction, analysis decodes, render compile/execute/verify, `transcribe` (the `Transcriber` trait, whisper.cpp CLI) | define editing semantics |
 | `cinecut-engine` | the session API (`eval`, `inspect`, `watch`, `tx`, `export`), `FsPolicy`, content-addressed `Cache`, media-aware lint, preview/export artifacts and staleness | contain interface-specific code |
-| `cinecut-mcp` | stdio JSON-RPC, tool schemas, image content blocks, cancellation, journal | contain business logic |
+| `cinecut-mcp` | stdio JSON-RPC (2026-07-28 stateless requests and the `initialize` versions), tool schemas, image content blocks, request ordering (read-only calls beside a running one on an engine snapshot), cancellation, journal | contain business logic |
 | `cinecut-cli` | argument parsing, exit codes, image files | contain business logic |
+
+## Requests over MCP
+
+A reader thread parses stdin into events; the main thread owns the engine and writes every response. A tool call takes the engine to a worker thread; when that call leaves the project unchanged (`export`, `watch`, `inspect`), the main thread keeps a snapshot (`Engine::snapshot`: the project, its history and the backend are shared, so copying is cheap) and answers later read-only calls — `inspect`, `watch` of sources — from copies of it on their own threads. Calls that change the project, or that need the engine, wait in a queue and start in order when it comes back. Cancellation reaches running calls through their tokens (FFmpeg is killed) and removes waiting ones.
 
 ## Data flow of one edit
 

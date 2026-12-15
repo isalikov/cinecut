@@ -65,5 +65,6 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ⬜ Profiling; native bindings evaluation
 - ✅ One-command install (`install.sh`: FFmpeg, Rust, a source build, MCP server + skill for Claude Code and Codex)
 - ⬜ Release binaries (macOS, Linux, Windows), downloaded by the installer
-- ⬜ MCP 2026-07-28 (`server/discover`) support; persistent checkpoints
+- ✅ MCP 2026-07-28 (stateless requests, `server/discover`) next to the `initialize` versions; `inspect`/`watch` of sources answered while a render runs
+- ⬜ Persistent undo history and checkpoints
 - ⬜ Stable API and project schema

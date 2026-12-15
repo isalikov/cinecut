@@ -80,6 +80,14 @@ struct Shot {
     meta: Value,
 }
 
+impl WatchReq {
+    /// The rendered timeline is watched: needs a preview render (otherwise only sources are
+    /// read, see `Engine::snapshot`).
+    pub fn renders(&self) -> bool {
+        self.target == "timeline"
+    }
+}
+
 impl Engine {
     pub fn watch(&mut self, req: &WatchReq, cancel: &CancelToken) -> Reply {
         match self.watch_inner(req, cancel) {

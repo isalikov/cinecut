@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// A speech-to-text backend.
-pub trait Transcriber: Send {
+pub trait Transcriber: Send + Sync {
     /// Backend, version and model file, recorded in every transcript.
     fn model(&self) -> &str;
     /// Cache identity: changes with the backend, the model file, the language setting and

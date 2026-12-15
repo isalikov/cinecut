@@ -384,8 +384,26 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
   probe cache version. Decision D26. Schema unchanged (1,345 tokens). Original: tag outputs
   BT.709; detect HDR (PQ/HLG) and tone-map via `zscale` when available, else ERROR
   `HDR_UNSUPPORTED`; honour SAR for anamorphic sources.
-- [ ] **P7.4** MCP: support the 2026-07-28 protocol (`server/discover`, per-request metadata);
-  allow read-only requests (`inspect`, `watch` of sources) while a render runs.
+- [x] **P7.4 MCP 2026-07-28 and reads during renders.** Done: the server picks the era per
+  request — `params._meta` with `io.modelcontextprotocol/protocolVersion` (`2026-07-28`) and
+  `clientCapabilities` is served statelessly (`server/discover` with `supportedVersions`,
+  capabilities, instructions, `ttlMs`/`cacheScope`; `tools/list` caching hints; `resultType` and
+  `_meta` serverInfo on every result; `-32022` + `data.supported` for other versions, `-32602`
+  for missing capabilities, `-32601` for the removed `ping`/`resources/list`/`prompts/list`),
+  `initialize` keeps the older versions. The main loop owns the engine and an event channel; a
+  call runs on a worker thread with the engine; while it keeps the project unchanged (`export`,
+  `watch`, `inspect`), later read-only calls (`inspect`, `watch` of sources, `WatchReq::renders`)
+  run on copies of `Engine::snapshot` (sessions cloneable, transcriber `Arc<dyn Transcriber +
+  Sync>`), provided nothing earlier waits; others queue in order. Cancelled requests get no
+  response (running: token, waiting: dropped); invalid arguments are `isError` results. Tests:
+  `mcp_stdio.rs` `stateless_protocol_needs_no_handshake`, `reads_are_answered_while_a_render_runs`
+  (inspect + a source frame during a 4K export in 0.2 s, an eval waits until the cancelled
+  render stops, no response for it), the cancel test now uses a queued `tx` as the barrier;
+  unit tests for `era_of` and the read-only rule. Spec read from modelcontextprotocol.io
+  (2026-07-28: changelog, basic, versioning, discover, caching, stdio, cancellation, tools).
+  Decision D27. Schema unchanged (1,345 tokens). Original: support the 2026-07-28 protocol
+  (`server/discover`, per-request metadata); allow read-only requests (`inspect`, `watch` of
+  sources) while a render runs.
 - [ ] **P7.5** Persist undo history and checkpoints in a sidecar (`<project>.history/`) with a size cap.
 - [~] **P7.6** Release workflow: macOS (arm64/x86_64), Linux (x86_64/aarch64 musl), Windows
   binaries on tag; install script; README install section. FFmpeg stays external.

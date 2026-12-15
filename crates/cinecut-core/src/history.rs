@@ -25,7 +25,8 @@ struct Checkpoint {
     seq: u64,
 }
 
-#[derive(Debug)]
+/// Cloning is cheap: projects are shared snapshots (`Arc`).
+#[derive(Debug, Clone)]
 pub struct Session {
     project: Arc<Project>,
     rev: u64,

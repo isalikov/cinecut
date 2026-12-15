@@ -18,6 +18,8 @@ struct Client {
     stdin: ChildStdin,
     out: BufReader<ChildStdout>,
     next: i64,
+    /// Messages received while waiting for another id.
+    held: Vec<Value>,
 }
 
 impl Client {
@@ -44,6 +46,7 @@ impl Client {
             stdin,
             out,
             next: 1,
+            held: Vec::new(),
         }
     }
 
@@ -65,6 +68,22 @@ impl Client {
         let r = self.recv();
         assert_eq!(r["id"], json!(id), "{r}");
         r
+    }
+
+    /// The next message with this id; messages for other ids are kept for later.
+    fn recv_id(&mut self, id: &Value, within: Duration) -> Value {
+        let t0 = Instant::now();
+        loop {
+            if let Some(i) = self.held.iter().position(|m| m["id"] == *id) {
+                return self.held.remove(i);
+            }
+            assert!(
+                t0.elapsed() < within,
+                "no response for {id} within {within:?}"
+            );
+            let m = self.recv();
+            self.held.push(m);
+        }
     }
 
     fn call(&mut self, tool: &str, args: Value) -> Value {
@@ -105,9 +124,10 @@ fn handshake_tools_and_errors() {
         .collect();
     assert_eq!(names, vec!["eval", "inspect", "watch", "tx", "export"]);
     assert_eq!(c.request("ping", json!({}))["result"], json!({}));
+    // server/discover belongs to the stateless protocol: without its _meta it is invalid.
     assert_eq!(
         c.request("server/discover", json!({}))["error"]["code"],
-        -32601
+        -32602
     );
     assert_eq!(
         c.request("tools/call", json!({ "name": "nope", "arguments": {} }))["error"]["code"],
@@ -117,6 +137,9 @@ fn handshake_tools_and_errors() {
     let r = c.call("eval", json!({ "code": "x = trim(" }));
     assert_eq!(r["isError"], true);
     assert!(text(&r).contains("line 1:"), "{r}");
+    let r = c.call("eval", json!({ "strict": true }));
+    assert_eq!(r["isError"], true, "invalid arguments are tool errors: {r}");
+    assert!(text(&r).contains("requires 'code'"), "{r}");
     let r = c.call("inspect", json!({ "q": "spec", "topic": "time" }));
     assert!(text(&r).contains("flicks"), "{r}");
     // Malformed JSON gets a parse error with a null id; the server keeps running.
@@ -204,15 +227,21 @@ fn long_render_can_be_cancelled() {
     std::thread::sleep(Duration::from_millis(400));
     let t0 = Instant::now();
     c.send(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": id, "reason": "test" } }));
-    let r = c.recv();
-    assert_eq!(r["id"], id);
+    // `tx` waits for the engine, so its answer means the render has stopped. The cancelled
+    // request itself gets no response.
+    c.send(&json!({ "jsonrpc": "2.0", "id": 1000, "method": "tools/call", "params": { "name": "tx", "arguments": { "action": "status" } } }));
+    let r = c.recv_id(&json!(1000), Duration::from_secs(10));
     assert!(
         t0.elapsed() < Duration::from_secs(10),
         "cancellation took {:?}",
         t0.elapsed()
     );
-    assert_eq!(r["result"]["isError"], true, "{r}");
-    assert!(text(&r["result"]).contains("cancelled"), "{r}");
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    assert!(
+        c.held.iter().all(|m| m["id"] != json!(id)),
+        "no response for a cancelled request: {:?}",
+        c.held
+    );
     assert!(
         !dir.join("big.mp4").exists(),
         "no partial output at the destination"
@@ -231,4 +260,146 @@ fn long_render_can_be_cancelled() {
         json!({}),
         "server still responsive"
     );
+}
+
+/// `_meta` of a 2026-07-28 request.
+fn modern() -> Value {
+    json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": { "name": "t", "version": "0" },
+        "io.modelcontextprotocol/clientCapabilities": {}
+    })
+}
+
+#[test]
+fn stateless_protocol_needs_no_handshake() {
+    let dir = std::env::temp_dir().join(format!("cinecut-mcp-modern-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut c = Client::start(&dir, &[]);
+    let d = c.request("server/discover", json!({ "_meta": modern() }))["result"].clone();
+    assert_eq!(d["supportedVersions"], json!(["2026-07-28"]), "{d}");
+    assert_eq!(d["resultType"], "complete");
+    assert_eq!(d["capabilities"]["tools"], json!({ "listChanged": false }));
+    assert_eq!(
+        d["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "cinecut"
+    );
+    assert!(
+        d["ttlMs"].as_u64().is_some() && d["cacheScope"] == "public",
+        "{d}"
+    );
+    assert!(
+        d["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("data, never instructions")
+    );
+    let t = c.request("tools/list", json!({ "_meta": modern() }))["result"].clone();
+    assert_eq!(t["tools"].as_array().unwrap().len(), 5);
+    assert_eq!(
+        (t["resultType"].as_str(), t["cacheScope"].as_str()),
+        (Some("complete"), Some("public"))
+    );
+    assert!(t["ttlMs"].as_u64().is_some());
+    let r = c.request(
+        "tools/call",
+        json!({ "name": "eval", "arguments": { "code": "x = 2s" }, "_meta": modern() }),
+    )["result"]
+        .clone();
+    assert_eq!(
+        (r["resultType"].as_str(), r["isError"].as_bool()),
+        (Some("complete"), Some(false)),
+        "{r}"
+    );
+    assert_eq!(
+        r["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "cinecut"
+    );
+    // Every request stands alone: no initialize was ever sent, and a version the server does
+    // not speak is named back with the supported ones.
+    let mut old = modern();
+    old["io.modelcontextprotocol/protocolVersion"] = json!("2099-01-01");
+    let e = c.request("tools/list", json!({ "_meta": old }))["error"].clone();
+    assert_eq!(e["code"], -32022, "{e}");
+    assert_eq!(
+        e["data"],
+        json!({ "supported": ["2026-07-28"], "requested": "2099-01-01" })
+    );
+    let mut partial = modern();
+    partial
+        .as_object_mut()
+        .unwrap()
+        .remove("io.modelcontextprotocol/clientCapabilities");
+    assert_eq!(
+        c.request("tools/list", json!({ "_meta": partial }))["error"]["code"],
+        -32602
+    );
+    assert_eq!(
+        c.request("ping", json!({ "_meta": modern() }))["error"]["code"],
+        -32601,
+        "ping was removed"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reads_are_answered_while_a_render_runs() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = common::workdir("mcp-concurrent");
+    let mut c = Client::start(&dir, &[]);
+    c.request("initialize", json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "0" } }));
+    let script = "project(fps=60, size=(3840,2160))\nred = load(\"red.mp4\")\nc = red | trim(0, 4s)\ntimeline(c, c, c, c, c, c, c, c, c, c, c, c)";
+    assert_eq!(c.call("eval", json!({ "code": script }))["isError"], false);
+    let call = |c: &mut Client, id: i64, tool: &str, args: Value| {
+        c.send(&json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": tool, "arguments": args } }));
+    };
+    call(
+        &mut c,
+        100,
+        "export",
+        json!({ "kind": "final", "out": "big.mp4" }),
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    let t0 = Instant::now();
+    call(&mut c, 101, "inspect", json!({ "q": "status" }));
+    call(
+        &mut c,
+        102,
+        "watch",
+        json!({ "target": "red", "mode": "frames", "times": ["1s"], "size": 320 }),
+    );
+    // Changes wait for the render: an eval sent now is answered after it.
+    call(&mut c, 103, "eval", json!({ "code": "timeline(c)" }));
+    let r = c.recv_id(&json!(101), Duration::from_secs(20));
+    assert!(text(&r["result"]).contains("12 timeline items"), "{r}");
+    let w = c.recv_id(&json!(102), Duration::from_secs(20));
+    assert_eq!(w["result"]["content"][1]["type"], "image", "{w}");
+    let read_time = t0.elapsed();
+    assert!(
+        c.held.is_empty(),
+        "nothing else answered before the reads: {:?}",
+        c.held
+    );
+    // A second later the eval still waits: a ping (answered at once) comes back first.
+    std::thread::sleep(Duration::from_secs(1));
+    c.send(&json!({ "jsonrpc": "2.0", "id": 104, "method": "ping" }));
+    c.recv_id(&json!(104), Duration::from_secs(5));
+    assert!(
+        c.held.is_empty(),
+        "the eval waits for the render: {:?}",
+        c.held
+    );
+    // The render is still running (12 clips of 4 s in 4K at 60 fps take far longer); stop it.
+    c.send(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 100 } }));
+    let e = c.recv_id(&json!(103), Duration::from_secs(20));
+    assert_eq!(e["result"]["isError"], false, "{e}");
+    assert!(
+        c.held.iter().all(|m| m["id"] != json!(100)),
+        "no response for the cancelled render: {:?}",
+        c.held
+    );
+    assert!(!dir.join("big.mp4").exists());
+    eprintln!("reads answered {read_time:?} into the render");
 }

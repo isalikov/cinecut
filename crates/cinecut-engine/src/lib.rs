@@ -23,6 +23,7 @@ use fs::FsPolicy;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub use watch::WatchReq;
 
@@ -144,7 +145,7 @@ pub struct Engine {
     base_dir: PathBuf,
     preview: Option<Artifact>,
     export: Option<Artifact>,
-    transcriber: Option<Box<dyn Transcriber>>,
+    transcriber: Option<Arc<dyn Transcriber>>,
     transcriber_err: String,
 }
 
@@ -163,10 +164,10 @@ impl Engine {
             .map(|b| b.caps.version.clone())
             .unwrap_or_default();
         let cache = Cache::new(cfg.cache_dir.clone(), &version);
-        let (transcriber, transcriber_err): (Option<Box<dyn Transcriber>>, String) = match &backend
+        let (transcriber, transcriber_err): (Option<Arc<dyn Transcriber>>, String) = match &backend
         {
             Some(b) => match WhisperCpp::from_env(&b.ffmpeg) {
-                Ok(w) => (Some(Box::new(w)), String::new()),
+                Ok(w) => (Some(Arc::new(w)), String::new()),
                 Err(e) => (None, e),
             },
             None => (None, "needs FFmpeg".into()),
@@ -239,6 +240,28 @@ impl Engine {
         self.backend
             .as_ref()
             .ok_or_else(|| format!("media backend unavailable: {}", self.backend_err))
+    }
+
+    /// A copy for read-only work on another thread while this engine runs a request. `inspect`
+    /// and `watch` of sources (assets and clips, not the timeline) on the copy answer exactly as
+    /// this engine would, as long as its project does not change meanwhile — `export`,
+    /// `inspect` and `watch` never change it; `eval` and `tx` do. Both may write the shared
+    /// cache (atomically). Whatever the copy itself changes is discarded with it. Cheap: the
+    /// project and its history are shared snapshots.
+    pub fn snapshot(&self) -> Engine {
+        Engine {
+            fs: self.fs.clone(),
+            cache: self.cache.clone(),
+            backend: self.backend.clone(),
+            backend_err: self.backend_err.clone(),
+            session: self.session.clone(),
+            project_path: self.project_path.clone(),
+            base_dir: self.base_dir.clone(),
+            preview: self.preview.clone(),
+            export: self.export.clone(),
+            transcriber: self.transcriber.clone(),
+            transcriber_err: self.transcriber_err.clone(),
+        }
     }
 
     fn lint_now(&self, p: &Project) -> Vec<Diagnostic> {
