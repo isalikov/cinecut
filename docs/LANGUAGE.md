@@ -52,6 +52,8 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 | `remove_music(clip)` / `remove_music()` | take a clip off A2 (the clip stays in the project) / clear A2 |
 | `title("text", at=0s, dur=3s, pos=, size=0.07, color=, bg=, fade=)` | a text title on track T1; see [Titles](#titles) |
 | `remove_title(t)` / `remove_title()` | take a title off T1 (it stays in the project) / clear T1 |
+| `subtitles("file.srt", offset=)` / `subtitles(from=asset \| "timeline")` | subtitle cues from a SubRip/WebVTT file or from transcripts; see [Subtitles](#subtitles) |
+| `remove_subtitles()` | drop the subtitles |
 | `del("name")` | delete a clip (and its uses on every track), title, value, annotation, or an unused asset |
 | `annotate(asset, from, to, "text", tags=[], confidence=, method="agent", model=, evidence=[t...])` | persistent observation; `annotate(clip, "text")` uses the clip's source range |
 | `lint_policy(min_clip=, ignore=["CODE"...])` | configure lint |
@@ -130,6 +132,20 @@ remove_title(corner)
 - `color`/`bg`: `"#rrggbb"`, `"#rrggbbaa"` or `white`/`black`/`yellow`/`red`/`green`/`blue`/`gray`. Without `bg` the text gets a dark outline.
 - `fade` (both), `fade_in`, `fade_out`: alpha fades, frame-exact; a range render that starts inside a fade continues it.
 - Lint: `TEXT_OUTSIDE_SAFE_AREA` (the box leaves the central 90 %), `TEXT_TOO_SMALL` (font height < 3.5 % of the frame), `TEXT_MISSING_GLYPHS` (the font lacks a character, such as an emoji), `TITLE_PAST_END` (info); `BAD_TITLE` errors for empty text, a duration under one frame, a size outside 0.01–0.5, a position outside the frame, or fades longer than the title.
+
+## Subtitles
+
+```python
+subtitles("subs.srt")                         # cues from a .srt/.vtt file, times = timeline times
+subtitles("subs.vtt", offset=1.5s, burn=false) # shifted; exported only, not drawn
+subtitles(from=interview)                     # from interview's transcript, where V1 plays it
+subtitles(from="timeline", size=0.06, bg="#000000aa")   # from every V1 clip's transcript
+```
+
+- Burned in by default (`burn=true`): each cue is drawn like a title (bundled font, `pos="bottom"`, `size=0.055`, white with a dark outline unless `bg=`), frame-exact, over everything else. `export kind=subtitles out="x.srt"|"x.vtt"` writes them (with `from`/`to`, shifted to the range start).
+- Transcript cues are rebuilt at the end of every `eval`, so they follow the cut. A cue ends at a pause of 0.5 s, after a sentence, or before exceeding two lines of 42 characters or 6 s. Assets without a transcript contribute nothing (`from=asset` without one is an error).
+- File cues are fixed — they belong to the edit they were written for. Markup (`<i>`, `{\an8}`) is dropped; only one set of subtitles exists at a time.
+- Lint `SUBTITLE_OVERFLOW` (WARN): more than 2 lines, a line over 42 characters, or more than 20 characters per second. `BAD_SUBTITLES` errors for empty cues or a size outside 0.01–0.5.
 
 ## Speech
 

@@ -10,6 +10,7 @@ pub mod diff;
 pub mod history;
 pub mod plan;
 pub mod project;
+pub mod subtitle;
 pub mod time;
 pub mod transcript;
 pub mod validate;

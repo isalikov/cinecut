@@ -297,6 +297,31 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             fade_out_frames: fps.time_to_frames_round(t.fade_out).clamp(0, x.frames),
         });
     }
+    // Burned-in subtitle cues draw like titles, on top of them, without fades.
+    if let Some(st) = project.subtitles.as_ref().filter(|st| st.burn) {
+        for (i, c) in st.cues.iter().enumerate() {
+            let start = fps.time_to_frames_round(c.start);
+            let end = fps.time_to_frames_round(c.end);
+            let (lo, hi) = (start.max(from), end.min(to));
+            if hi <= lo {
+                continue;
+            }
+            titles.push(PlannedTitle {
+                id: format!("cue{}", i + 1),
+                text: c.text.clone(),
+                pos: st.pos,
+                size: st.size,
+                color: st.color,
+                bg: st.bg,
+                total_frames: end - start,
+                head: lo - start,
+                frames: hi - lo,
+                offset: lo - from,
+                fade_in_frames: 0,
+                fade_out_frames: 0,
+            });
+        }
+    }
     Ok(RenderPlan {
         width: s.width,
         height: s.height,

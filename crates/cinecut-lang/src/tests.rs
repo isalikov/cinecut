@@ -107,6 +107,16 @@ impl Host for FakeHost {
         })
     }
 
+    fn read_subtitles(&mut self, path: &str) -> Result<(String, String), String> {
+        match path {
+            "subs.srt" => Ok((
+                "/media/subs.srt".into(),
+                "1\n00:00:01,000 --> 00:00:02,500\nHello\n\n2\n00:00:03,000 --> 00:00:04,000\nWorld\n".into(),
+            )),
+            _ => Err(format!("cannot read '{path}'")),
+        }
+    }
+
     fn shots(&mut self, _asset: &Asset) -> Option<Vec<(Time, Time)>> {
         self.analyzed.then(|| {
             vec![
@@ -771,4 +781,71 @@ fn titles_on_t1() {
         [0x11, 0x22, 0x33, 0x44]
     );
     assert_eq!(eval::parse_color("White").unwrap(), [255, 255, 255, 255]);
+}
+
+#[test]
+fn subtitles_from_files_and_transcripts() {
+    use cinecut_core::subtitle::SubtitleSource;
+    let p = run("subtitles(\"subs.srt\", offset=0.5s, burn=false)")
+        .unwrap()
+        .project;
+    let st = p.subtitles.as_ref().unwrap();
+    assert_eq!(
+        st.source,
+        SubtitleSource::File {
+            path: "/media/subs.srt".into(),
+            offset: Time::from_millis(500)
+        }
+    );
+    assert!(!st.burn);
+    assert_eq!(
+        st.cues
+            .iter()
+            .map(|c| (c.start, c.end, c.text.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (Time::from_millis(1500), Time::from_secs(3), "Hello"),
+            (Time::from_millis(3500), Time::from_millis(4500), "World")
+        ]
+    );
+    // From a transcript: the words of the V1 clips, at their timeline times.
+    let src =
+        "talk = load(\"talk.mp4\")\nc = talk | trim(8s, 10s)\ntimeline(c)\nsubtitles(from=talk)";
+    let p = run(src).unwrap().project;
+    let st = p.subtitles.as_ref().unwrap();
+    assert_eq!(
+        st.source,
+        SubtitleSource::Transcripts {
+            assets: vec!["talk".into()]
+        }
+    );
+    assert_eq!(
+        st.cues
+            .iter()
+            .map(|c| (c.start, c.end, c.text.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(Time::ZERO, Time::parse_secs("1.6").unwrap(), "a lazy dog.")]
+    );
+    // They follow the cut: a re-trim in a later eval rebuilds them.
+    let mut host = FakeHost::new();
+    let q = eval_source(&p, "c = talk | trim(7s, 10s)", &mut host)
+        .unwrap()
+        .project;
+    assert_eq!(
+        q.subtitles.as_ref().unwrap().cues[0].start,
+        Time::from_secs(1)
+    );
+    let q = eval_source(&p, "remove_subtitles()", &mut host)
+        .unwrap()
+        .project;
+    assert!(q.subtitles.is_none());
+    assert_eq!(cinecut_core::diff::diff(&p, &q), vec!["-subtitles"]);
+    // Errors.
+    let mut err = |s: &str| eval_source(&p, s, &mut host).unwrap_err();
+    assert!(err("subtitles()").contains("needs a file"));
+    assert!(err("subtitles(\"subs.srt\", from=talk)").contains("not both"));
+    assert!(err("subtitles(\"other.srt\")").contains("cannot read"));
+    assert!(err("o = load(\"other.mp4\")\nsubtitles(from=o)").contains("no transcript yet"));
+    assert!(err("subtitles(from=3)").contains("from= takes an asset"));
+    assert!(err("subtitles(\"subs.srt\", pos=\"left\")").contains("pos must be"));
 }

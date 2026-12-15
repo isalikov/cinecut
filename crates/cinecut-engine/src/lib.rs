@@ -341,7 +341,7 @@ impl Engine {
         let music = p.audio_layout().len();
         let titles = p.title_layout().len();
         let mut t = format!(
-            "OK rev={} dur={} ({total}f @{fps}fps {}x{}) V1: {clips} clip{}{}{}{}{}",
+            "OK rev={} dur={} ({total}f @{fps}fps {}x{}) V1: {clips} clip{}{}{}{}{}{}",
             self.rev(),
             fps.frames_to_time(total).clock_short(),
             p.settings.width,
@@ -369,6 +369,10 @@ impl Engine {
                 format!("; T1: {titles} title{}", if titles == 1 { "" } else { "s" })
             } else {
                 String::new()
+            },
+            match &p.subtitles {
+                Some(st) => format!("; subtitles: {} cues", st.cues.len()),
+                None => String::new(),
             }
         );
         let d = cinecut_core::diff::diff(before, p);
@@ -376,6 +380,13 @@ impl Engine {
             t.push_str("\ndiff: none");
         } else {
             t.push_str(&format!("\ndiff: {}", d.join(" ")));
+        }
+        if d.iter().any(|x| x.ends_with("subtitles"))
+            || (p.subtitles.is_some() && d.iter().any(|x| x == "~timeline"))
+        {
+            if let Some(line) = subtitles_line(p) {
+                t.push_str(&format!("\n{line}"));
+            }
         }
         for id in d.iter().filter_map(|x| x.strip_prefix('+')) {
             if let Some(a) = p.assets.get(id) {
@@ -634,6 +645,12 @@ impl Engine {
                 Err(e) => Reply::err(format!("ERR {e}")),
             };
         }
+        if kind == "subtitles" {
+            return match self.export_subtitles(req) {
+                Ok(t) => Reply::ok(t),
+                Err(e) => Reply::err(format!("ERR {e}")),
+            };
+        }
         let profile = match kind {
             "final" => Profile::Final,
             "preview" => Profile::Preview,
@@ -679,6 +696,43 @@ impl Engine {
                 out.display()
             )),
         }
+    }
+
+    /// Write the subtitle cues as SubRip or WebVTT (by the extension of `out`), shifted to the
+    /// range start when `from`/`to` are given.
+    fn export_subtitles(&self, req: &ExportReq) -> Result<String, String> {
+        let st = self.project().subtitles.as_ref().ok_or(
+            "the project has no subtitles; add them with subtitles(\"file.srt\") or subtitles(from=asset)",
+        )?;
+        let out = req
+            .out
+            .as_deref()
+            .ok_or("export kind=subtitles needs out=\"name.srt\" or \"name.vtt\"")?;
+        let path = self.fs.output(&self.base_dir, out, &["srt", "vtt"], &[])?;
+        let fps = self.project().settings.fps;
+        let (origin, end) = match self.frame_range(&req.from, &req.to)? {
+            Some((a, b)) => (fps.frames_to_time(a), fps.frames_to_time(b)),
+            None => (Time::ZERO, self.project().duration()),
+        };
+        let vtt = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("vtt"));
+        let text = if vtt {
+            cinecut_core::subtitle::to_vtt(&st.cues, origin, end)
+        } else {
+            cinecut_core::subtitle::to_srt(&st.cues, origin, end)
+        };
+        let n = st
+            .cues
+            .iter()
+            .filter(|c| c.end > origin && c.start < end)
+            .count();
+        fs::write_atomic(&path, text.as_bytes())?;
+        Ok(format!(
+            "OK wrote {n} cues to {} ({})",
+            path.display(),
+            if vtt { "WebVTT" } else { "SubRip" }
+        ))
     }
 
     fn preview_key(&self, range: Option<(i64, i64)>) -> String {
@@ -986,6 +1040,24 @@ impl Engine {
                             fps.frames_to_time(x.start + x.frames).clock_short(),
                             tt.text.replace('\n', " / "),
                             title_flags(tt).join(", ")
+                        ));
+                    }
+                }
+                if let (Some(line), Some(st)) = (subtitles_line(&p), &p.subtitles) {
+                    t.push_str(&format!("\n{line}"));
+                    for (i, c) in st.cues.iter().enumerate().take(10) {
+                        t.push_str(&format!(
+                            "\n{}. {}-{} {}",
+                            i + 1,
+                            c.start.clock_short(),
+                            c.end.clock_short(),
+                            c.text.replace('\n', " / ")
+                        ));
+                    }
+                    if st.cues.len() > 10 {
+                        t.push_str(&format!(
+                            "\n…(+{} cues; export kind=subtitles to read them all)",
+                            st.cues.len() - 10
                         ));
                     }
                 }
@@ -1413,6 +1485,35 @@ fn title_flags(t: &cinecut_core::project::Title) -> Vec<String> {
         });
     }
     f
+}
+
+/// `subtitles: 12 cues from the transcripts of V1 (burned in, 5.5%)`.
+fn subtitles_line(p: &Project) -> Option<String> {
+    use cinecut_core::subtitle::SubtitleSource;
+    let st = p.subtitles.as_ref()?;
+    let source = match &st.source {
+        SubtitleSource::File { path, offset } => format!(
+            "file {}{}",
+            path.rsplit(['/', '\\']).next().unwrap_or(path),
+            if offset.0 != 0 {
+                format!(" (offset {})", offset.short())
+            } else {
+                String::new()
+            }
+        ),
+        SubtitleSource::Transcripts { assets } if assets.is_empty() => {
+            "the transcripts of V1".to_string()
+        }
+        SubtitleSource::Transcripts { assets } => {
+            format!("the transcript of {}", assets.join(", "))
+        }
+    };
+    Some(format!(
+        "subtitles: {} cues from {source} ({}, {:.1}%)",
+        st.cues.len(),
+        if st.burn { "burned in" } else { "export only" },
+        st.size * 100.0
+    ))
 }
 
 /// One-line view of the title track: `T1: t1[00:02.000+3s "Hello"]`.

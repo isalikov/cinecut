@@ -238,6 +238,21 @@ pub fn lint(p: &Project, cache: &Cache, transcript_key: Option<&str>) -> Vec<Dia
             );
         }
     }
+    if let Some(st) = &p.subtitles {
+        for (i, c) in st.cues.iter().enumerate() {
+            if let Some(why) = cinecut_core::subtitle::overflow(c) {
+                out.push(
+                    Diagnostic::new(
+                        Severity::Warn,
+                        "SUBTITLE_OVERFLOW",
+                        format!("cue{}", i + 1),
+                        format!("\"{}\": {why}", c.text.replace('\n', " / ")),
+                    )
+                    .at(c.start, c.end),
+                );
+            }
+        }
+    }
     if let Some(t) = p.settings.loudness {
         if let Some(l) = cache
             .loudness("render", &p.content_id())

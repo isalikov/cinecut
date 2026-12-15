@@ -10,6 +10,7 @@ use cinecut_core::project::{
     AUDIO_TRACK, Annotation, Asset, Clip, Item, Project, Scalar, TEXT_TRACK, Title, TitlePos,
     TransitionKind,
 };
+use cinecut_core::subtitle::{self, SubtitleSource, Subtitles};
 use cinecut_core::time::{Rate, Time, div_round};
 use cinecut_core::transcript::{Transcript, find_phrase};
 
@@ -22,6 +23,9 @@ pub trait Host {
     /// The asset's speech transcript, or `None` when it has not been transcribed (never
     /// transcribes during evaluation).
     fn transcript(&mut self, asset: &Asset) -> Option<Transcript>;
+    /// Read a subtitle file (`.srt`/`.vtt`) allowed by the filesystem policy: its canonical
+    /// path and its text.
+    fn read_subtitles(&mut self, path: &str) -> Result<(String, String), String>;
 }
 
 #[derive(Debug, Clone)]
@@ -50,6 +54,8 @@ pub const FUNCTIONS: &[&str] = &[
     "dissolve",
     "title",
     "remove_title",
+    "subtitles",
+    "remove_subtitles",
 ];
 pub const PIPE_OPS: &[&str] = &[
     "trim", "shot", "phrase", "mute", "volume", "fade_in", "fade_out", "fade",
@@ -129,6 +135,15 @@ pub fn eval_program(
                     ev.notes.push(note);
                 }
             }
+        }
+    }
+    // Subtitles built from transcripts follow the edit: rebuild them from the final V1.
+    if let Some(SubtitleSource::Transcripts { assets }) =
+        ev.p.subtitles.as_ref().map(|s| s.source.clone())
+    {
+        let cues = ev.transcript_cues(&assets);
+        if let Some(st) = ev.p.subtitles.as_mut() {
+            st.cues = cues;
         }
     }
     Ok(Outcome {
@@ -805,6 +820,12 @@ impl Ev<'_> {
             }
             "annotate" => self.annotate(a, bind),
             "music" => self.music(a, bind),
+            "subtitles" => self.subtitles(a),
+            "remove_subtitles" => {
+                a.check(0, &[])?;
+                self.p.subtitles = None;
+                Ok(Val::Unit)
+            }
             "title" => self.title(a, bind),
             "remove_title" => {
                 a.check(1, &["title"])?;
@@ -1396,6 +1417,169 @@ impl Ev<'_> {
             return Ok(());
         }
         Err(LangError::new(sp, format!("nothing named '{name}'")))
+    }
+
+    /// Cues from the transcripts of `assets` (all V1 assets when empty) at their V1 times.
+    /// Assets without a transcript contribute nothing.
+    fn transcript_cues(&mut self, assets: &[String]) -> Vec<subtitle::Cue> {
+        let mut ids: Vec<String> = if assets.is_empty() {
+            self.p
+                .layout()
+                .iter()
+                .filter_map(|x| match &x.kind {
+                    cinecut_core::project::PlacedKind::Clip { asset, .. } => Some(asset.clone()),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            assets.to_vec()
+        };
+        ids.sort();
+        ids.dedup();
+        let mut transcripts = Vec::new();
+        for id in ids {
+            if let Some(a) = self.p.assets.get(&id).cloned() {
+                if let Some(t) = self.host.transcript(&a) {
+                    transcripts.push((id, t.words));
+                }
+            }
+        }
+        subtitle::cues_from_words(&subtitle::timeline_words(&self.p, &transcripts))
+    }
+
+    /// `subtitles("file.srt", offset=, burn=true, size=0.055, pos="bottom", color=, bg=)` or
+    /// `subtitles(from=asset | "timeline", ...)`: cues in timeline time.
+    fn subtitles(&mut self, a: Args) -> Result<Val, LangError> {
+        a.check(
+            1,
+            &[
+                "file", "from", "offset", "burn", "size", "pos", "color", "bg",
+            ],
+        )?;
+        let source = match (a.get(0, "file"), a.kw("from")) {
+            (Some(_), Some((_, sp))) => {
+                return Err(LangError::new(
+                    sp,
+                    "subtitles() takes a file or from=, not both",
+                ));
+            }
+            (None, None) => {
+                return Err(LangError::new(
+                    a.span,
+                    "subtitles() needs a file (\"subs.srt\") or from=asset / from=\"timeline\"",
+                ));
+            }
+            (Some((v, sp)), None) => {
+                let path = self.to_str(&v, sp, "subtitle file")?.to_string();
+                let offset = match a.kw("offset") {
+                    Some((v, sp)) => self.to_time(&v, sp, "offset")?,
+                    None => Time::ZERO,
+                };
+                let (abs, text) = self
+                    .host
+                    .read_subtitles(&path)
+                    .map_err(|e| LangError::new(sp, e))?;
+                let cues = subtitle::parse(&text)
+                    .map_err(|e| LangError::new(sp, format!("{path}: {e}")))?
+                    .into_iter()
+                    .filter_map(|c| {
+                        let (s, e) = (c.start.saturating_add(offset), c.end.saturating_add(offset));
+                        (e > Time::ZERO).then(|| subtitle::Cue {
+                            start: s.max(Time::ZERO),
+                            end: e,
+                            text: c.text,
+                        })
+                    })
+                    .collect();
+                (SubtitleSource::File { path: abs, offset }, Some(cues))
+            }
+            (None, Some((v, sp))) => {
+                let assets = match &v {
+                    Val::Str(s) if s == "timeline" => Vec::new(),
+                    Val::Asset(id) => {
+                        let asset = self.asset(id).clone();
+                        if self.host.transcript(&asset).is_none() {
+                            return Err(LangError::new(
+                                sp,
+                                format!(
+                                    "'{id}' has no transcript yet; run inspect(q=\"transcript\", id=\"{id}\") first"
+                                ),
+                            ));
+                        }
+                        vec![id.clone()]
+                    }
+                    other => {
+                        return Err(LangError::new(
+                            sp,
+                            format!(
+                                "from= takes an asset or \"timeline\", got a {}",
+                                other.kind()
+                            ),
+                        ));
+                    }
+                };
+                (SubtitleSource::Transcripts { assets }, None)
+            }
+        };
+        let (source, cues) = source;
+        let burn = match a.kw("burn") {
+            Some((v, sp)) => self.to_bool(&v, sp, "burn")?,
+            None => true,
+        };
+        let size = match a.kw("size") {
+            Some((v, sp)) => self.to_num(&v, sp, "size (fraction of the frame height)")?,
+            None => 0.055,
+        };
+        let pos = match a.kw("pos") {
+            None => TitlePos::Bottom,
+            Some((Val::Str(s), sp)) => match s.as_str() {
+                "bottom" => TitlePos::Bottom,
+                "top" => TitlePos::Top,
+                "center" | "centre" | "middle" => TitlePos::Center,
+                other => {
+                    return Err(LangError::new(
+                        sp,
+                        format!("pos must be \"bottom\", \"top\" or \"center\", got \"{other}\""),
+                    ));
+                }
+            },
+            Some((other, sp)) => {
+                return Err(LangError::new(
+                    sp,
+                    format!(
+                        "pos must be \"bottom\", \"top\" or \"center\", got a {}",
+                        other.kind()
+                    ),
+                ));
+            }
+        };
+        let color = match a.kw("color") {
+            Some((v, sp)) => {
+                parse_color(self.to_str(&v, sp, "color")?).map_err(|m| LangError::new(sp, m))?
+            }
+            None => [255, 255, 255, 255],
+        };
+        let bg = match a.kw("bg") {
+            Some((Val::Bool(false), _)) | None => None,
+            Some((v, sp)) => {
+                Some(parse_color(self.to_str(&v, sp, "bg")?).map_err(|m| LangError::new(sp, m))?)
+            }
+        };
+        let mut st = Subtitles {
+            source,
+            cues: cues.unwrap_or_default(),
+            burn,
+            size,
+            pos,
+            color,
+            bg,
+        };
+        if let SubtitleSource::Transcripts { assets } = &st.source {
+            let assets = assets.clone();
+            st.cues = self.transcript_cues(&assets);
+        }
+        self.p.subtitles = Some(st);
+        Ok(Val::Unit)
     }
 
     /// `title("text", at=0s, dur=3s, pos="center", size=0.07, color="white", bg=, fade=)`: a

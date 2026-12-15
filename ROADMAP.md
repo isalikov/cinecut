@@ -35,7 +35,8 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ✅ Dissolves between V1 clips (picture `xfade` + sound `acrossfade`, frame- and sample-exact, range renders never cut one)
 - ✅ Text rasterizer for titles/subtitles: bundled Inter Bold (OFL), kerning, outline, box, wrapping, RGBA PNG (rendered by Cinecut, not `drawtext`)
 - ✅ Titles on track T1 (`title()`: position, size relative to the frame, box or outline, frame-exact fades, safe-area/size/glyph lint)
-- ⬜ Subtitles, other transitions, speed changes, crop/scale/position
+- ✅ Subtitles: from SRT/VTT or transcripts (following the cut), burned in or exported as SRT/VTT, `SUBTITLE_OVERFLOW` lint
+- ⬜ Other transitions, speed changes, crop/scale/position
 - ⬜ Ripple/roll/slip edits, markers, nested sequences
 - ⬜ Revision-aware incremental render planning
 
@@ -44,7 +45,8 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ⬜ Color adjustments and color management (currently SDR passthrough, no conversion)
 - ✅ Loudness normalization targets (`project(loudness=-14)`: measured mix, one gain, −1 dBFS limiter, verified export)
 - ⬜ Keyframes, beat/music timing
-- ⬜ OpenTimelineIO export, SRT/WebVTT, EDL
+- ✅ SRT/WebVTT subtitle export
+- ⬜ OpenTimelineIO export, EDL
 - ⬜ Agent benchmark against raw FFmpeg on licensed real footage
 
 ## Milestone 5 — Performance and distribution ⬜

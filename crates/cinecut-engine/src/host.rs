@@ -8,6 +8,9 @@ use cinecut_core::transcript::Transcript;
 use cinecut_media::{Backend, CancelToken, probe};
 use std::path::Path;
 
+/// Largest subtitle file read by `subtitles("…")`.
+pub const MAX_SUBTITLE_FILE: u64 = 2 << 20;
+
 pub struct EngineHost<'a> {
     pub backend: Option<&'a Backend>,
     pub backend_err: &'a str,
@@ -64,5 +67,25 @@ impl cinecut_lang::Host for EngineHost<'_> {
     fn transcript(&mut self, asset: &Asset) -> Option<Transcript> {
         self.cache
             .transcript(&asset.fingerprint, self.transcript_key?)
+    }
+
+    fn read_subtitles(&mut self, path: &str) -> Result<(String, String), String> {
+        let p = self.fs.input(self.base, path)?;
+        let ext = p
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if ext != "srt" && ext != "vtt" {
+            return Err(format!("'{path}' is not a subtitle file (.srt or .vtt)"));
+        }
+        let len = std::fs::metadata(&p).map_err(|e| e.to_string())?.len();
+        if len > MAX_SUBTITLE_FILE {
+            return Err(format!("'{path}' is larger than {MAX_SUBTITLE_FILE} bytes"));
+        }
+        let bytes = std::fs::read(&p).map_err(|e| format!("cannot read '{path}': {e}"))?;
+        Ok((
+            p.to_string_lossy().into_owned(),
+            String::from_utf8_lossy(&bytes).into_owned(),
+        ))
     }
 }

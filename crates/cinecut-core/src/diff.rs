@@ -11,6 +11,12 @@ pub fn diff(old: &Project, new: &Project) -> Vec<String> {
     keyed(&old.annotations, &new.annotations, "", &mut out);
     keyed(&old.titles, &new.titles, "", &mut out);
     keyed(&old.values, &new.values, "$", &mut out);
+    match (&old.subtitles, &new.subtitles) {
+        (None, Some(_)) => out.push("+subtitles".into()),
+        (Some(_), None) => out.push("-subtitles".into()),
+        (Some(a), Some(b)) if a != b => out.push("~subtitles".into()),
+        _ => {}
+    }
     if old.settings != new.settings {
         out.push("~settings".into());
     }

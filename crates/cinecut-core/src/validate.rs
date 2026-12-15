@@ -429,6 +429,35 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
             ));
         }
     }
+    if let Some(st) = &p.subtitles {
+        if !st.size.is_finite() || !(TITLE_SIZE.0..=TITLE_SIZE.1).contains(&st.size) {
+            out.push(Diagnostic::new(
+                Severity::Error,
+                "BAD_SUBTITLES",
+                "subtitles",
+                format!(
+                    "size {} must be within {}..{} of the frame height",
+                    st.size, TITLE_SIZE.0, TITLE_SIZE.1
+                ),
+            ));
+        }
+        for (i, c) in st.cues.iter().enumerate() {
+            if c.start.is_negative() || c.end <= c.start {
+                out.push(
+                    Diagnostic::new(
+                        Severity::Error,
+                        "BAD_SUBTITLES",
+                        format!("cue{}", i + 1),
+                        format!(
+                            "cue {}..{} is empty or before the timeline start",
+                            c.start, c.end
+                        ),
+                    )
+                    .at(c.start.max(Time::ZERO), c.end.max(Time::ZERO)),
+                );
+            }
+        }
+    }
     let total_frames = p.total_frames();
     for x in p.title_layout() {
         if x.start + x.frames > total_frames {

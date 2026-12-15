@@ -55,20 +55,21 @@ pub fn parse_time(text: &str, fps: cinecut_core::Rate) -> Result<cinecut_core::T
 }
 
 /// Compact language reference (shown in the MCP `eval` tool description and `cinecut spec`).
-pub const SPEC: &str = r#"Cine-Pipe v0.1 — one statement per line, # comments, a line starting with | continues the previous one.
-Time: 2.5s 500ms 48f (timeline frames) 1.5min 01:15.5 (MM:SS.mmm, as printed on contact sheets); bare numbers are seconds. Ranges are [from,to).
+pub const SPEC: &str = r#"Cine-Pipe: one statement per line, # comments, a leading | continues the previous line.
+Time: 2.5s 500ms 48f (frames) 1.5min 01:15.5 (as on contact sheets); bare numbers are seconds; ranges are [from,to).
 a = load("a.mp4")                 import: probe + fingerprint (sources are never modified)
 c = a | trim(from, to)            clip by source time; trim(from, dur=3s); on a clip, trim is clip-relative
-c = a | shot(3)                   3rd detected shot (needs watch mode="shots" or `cinecut scan` first)
+c = a | shot(3)                   3rd detected shot (needs watch mode="shots" first)
 c = a | phrase("lazy dog", n=2, pad=0.1s)   the spoken words (needs inspect q=transcript first)
 | mute | volume(-6db) | fade_in(0.5s) | fade_out(1s) | fade(0.3s)
-timeline(c1, gap(1s), c2, dissolve(0.5s), c3)   set V1 in order (an asset = whole file); append(c3) insert(c, after=c1|before=c1|at=N) remove(c|N)
+timeline(c1, gap(1s), c2, dissolve(0.5s), c3)   set V1 (an asset = whole file); append(c3) insert(c, after=|before=|at=N) remove(c|N)
 bed = music(song, at=2s, volume=-18db, fade_in=1s, fade_out=2s)   music on A2 (positioned, not magnetic); remove_music(bed)
 t = title("Hi", at=2s, dur=3s, pos="bottom", size=0.07, fade=0.3s)   text on T1; remove_title(t)
-annotate(a, from, to, "text", tags=["b-roll"], confidence=0.8, evidence=[12.4s])   annotate(c, "text")
+subtitles("subs.srt") or subtitles(from=a)   cues, burned in; export kind=subtitles out=x.srt|x.vtt
+annotate(a, from, to, "text", tags=["b-roll"], evidence=[12.4s])   annotate(c, "text")
 project("Name", fps=30, size=(1920,1080), loudness=-14)   lint_policy(min_clip=0.3s, ignore=["GAP"])   del("name")
 dur(x) dur() shots(a); t0 = 12.4s (named values persist); + - * / on times
-Re-assigning a name updates that clip in place (stable id). V1 is magnetic: clips butt together, gap() inserts black+silence, dissolve(d) overlaps its neighbours by d. Other fps/sizes are resampled and letterboxed. Topics: time, lint, watch, annotations, audio, transitions, speech, titles."#;
+Re-assigning a name updates it in place. V1 is magnetic: clips butt together, gap() inserts black+silence, dissolve(d) overlaps its neighbours by d. Other fps/sizes are resampled and letterboxed. Topics: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles."#;
 
 /// Progressive documentation topics.
 pub fn topic(name: &str) -> Option<&'static str> {
@@ -81,6 +82,7 @@ pub fn topic(name: &str) -> Option<&'static str> {
         "transitions" | "transition" | "dissolve" => TOPIC_TRANSITIONS,
         "speech" | "transcript" | "phrase" => TOPIC_SPEECH,
         "titles" | "title" | "text" => TOPIC_TITLES,
+        "subtitles" | "subtitle" | "srt" => TOPIC_SUBTITLES,
         _ => return None,
     })
 }
@@ -94,6 +96,7 @@ pub const TOPICS: &[&str] = &[
     "transitions",
     "speech",
     "titles",
+    "subtitles",
 ];
 
 const TOPIC_TIME: &str = r#"Time semantics
@@ -105,8 +108,8 @@ const TOPIC_TIME: &str = r#"Time semantics
 - Audio sample counts derive from cumulative frame positions, so A/V stay in sync within one sample at any length."#;
 
 const TOPIC_LINT: &str = r#"Lint codes (ERROR blocks strict eval; WARN/INFO never block and can be ignored via lint_policy)
-ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN NO_VIDEO NO_AUDIO_STREAM AUDIO_OVERLAP BAD_PLACEMENT BAD_ITEM BAD_TRACK BAD_TRANSITION TRANSITION_TOO_LONG BAD_TITLE UNKNOWN_TITLE BAD_LOUDNESS BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS
-WARN: SHORT_CLIP (below min_clip) BLACK_FRAMES FROZEN_FRAMES AUDIO_CLIPPING LOUD_AUDIO QUIET_AUDIO LOUDNESS_OFF_TARGET CUT_IN_SPEECH TEXT_OUTSIDE_SAFE_AREA TEXT_TOO_SMALL TEXT_MISSING_GLYPHS
+ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN NO_VIDEO NO_AUDIO_STREAM AUDIO_OVERLAP BAD_PLACEMENT BAD_ITEM BAD_TRACK BAD_TRANSITION TRANSITION_TOO_LONG BAD_TITLE UNKNOWN_TITLE BAD_SUBTITLES BAD_LOUDNESS BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS
+WARN: SHORT_CLIP (below min_clip) BLACK_FRAMES FROZEN_FRAMES AUDIO_CLIPPING LOUD_AUDIO QUIET_AUDIO LOUDNESS_OFF_TARGET CUT_IN_SPEECH TEXT_OUTSIDE_SAFE_AREA TEXT_TOO_SMALL TEXT_MISSING_GLYPHS SUBTITLE_OVERFLOW
 INFO: NO_AUDIO RATE_CONVERSION VFR_SOURCE LETTERBOX GAP EMPTY_TIMELINE AUDIO_PAST_END TITLE_PAST_END
 Analysis-based checks (BLACK_FRAMES, FROZEN_FRAMES, AUDIO_CLIPPING, LOUD_AUDIO, QUIET_AUDIO) run only for assets that have been analyzed (watch mode="shots" or `cinecut scan`); CUT_IN_SPEECH only for transcribed ones (inspect q=transcript).
 Each finding names the object and its timeline range; fix it with trim/remove/volume or suppress it with lint_policy(ignore=[...])."#;
@@ -166,6 +169,16 @@ t = title("Hello, world", at=2s, dur=3s, pos="bottom", size=0.07, color="white",
 - Re-running `t = title(...)` updates it in place; remove_title(t) takes it off T1 (the title stays; del("t") deletes); remove_title() clears T1.
 - Lint: TEXT_OUTSIDE_SAFE_AREA (box leaves the central 90%), TEXT_TOO_SMALL (< 3.5% of the height), TEXT_MISSING_GLYPHS (the font lacks a character, e.g. emoji), TITLE_PAST_END (info).
 - Check placement with watch target="timeline" mode="frames" times=[...] (the preview includes titles)."##;
+
+const TOPIC_SUBTITLES: &str = r##"Subtitles: cues in timeline time, drawn like titles (bundled font) and exported as SubRip/WebVTT.
+subtitles("subs.srt", offset=0s)          read a .srt/.vtt file (times are timeline times, shifted by offset)
+subtitles(from=a)                          build cues from a's transcript where V1 plays it (inspect q=transcript first)
+subtitles(from="timeline")                 from the transcripts of every V1 clip
+options: burn=true (draw into renders; false = export only), size=0.055, pos="bottom"|"top"|"center", color=, bg="#000000aa"
+remove_subtitles()                         export(kind="subtitles", out="x.srt"|"x.vtt", from=, to=) writes them (a range shifts them to 0)
+- Transcript cues are rebuilt after every eval, so they follow the cut; a cue ends at a pause (0.5 s), a sentence end, 2 lines of 42 characters or 6 s.
+- File cues are fixed: they belong to the edit they were written for. Markup (<i>, {n8}) is dropped.
+- SUBTITLE_OVERFLOW (WARN): more than 2 lines, a line over 42 characters, or more than 20 characters per second."##;
 
 #[cfg(test)]
 mod tests;

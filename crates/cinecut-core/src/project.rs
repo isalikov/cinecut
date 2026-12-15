@@ -35,6 +35,9 @@ pub struct Project {
     /// Text titles shown by the `T1` track (omitted from the file when there are none).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub titles: BTreeMap<String, Title>,
+    /// Subtitle cues in timeline time (omitted when there are none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitles: Option<crate::subtitle::Subtitles>,
     /// Named scalar values bound by Cine-Pipe statements (`t0 = 12.4s`).
     #[serde(default)]
     pub values: BTreeMap<String, Scalar>,
@@ -455,6 +458,7 @@ impl Project {
             timeline: Timeline::default(),
             annotations: BTreeMap::new(),
             titles: BTreeMap::new(),
+            subtitles: None,
             values: BTreeMap::new(),
             counters: Counters::default(),
             saved_rev: 0,

@@ -29,7 +29,7 @@ when an item lands.
   (`FUNCTIONS`/`PIPE_OPS`, `Ev::call`/`Ev::pipe`), the GBNF if syntax changes
   (`grammar/cine_pipe.gbnf`), `docs/LANGUAGE.md`, and either `SPEC` or a topic in
   `cinecut-lang/src/lib.rs`. Keep `SPEC` under ~1.7 KB (test `spec_is_compact`); put detail in topics.
-- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1, 1,115 after P1, 1,198 after P2 and is 1,243 after P3.2. `SPEC` is at 1,666 of its 1,700 bytes: consolidate it before adding P3.3's line
+- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1, 1,115 after P1, 1,198 after P2 1,243 after P3.2 and is 1,252 after P3 (P3.3 consolidated `SPEC` to 1,665 of its 1,700 bytes; consolidate again before adding more lines)
   (measure with `benchmarks/schema_tokens.py`); do not grow it by more than ~150 tokens per
   milestone. Prefer new `watch` modes / `inspect` queries / language functions over new tools.
 - **Verification is mandatory**: renders are probed against the plan (`media/render.rs::verify`).
@@ -196,7 +196,13 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
   per frame, fade alpha, range inside the fade, lint, persistence). Decision D17. Original: `title("text", at=, dur=, pos=center|top|bottom|(x,y), size=, color=, bg=)`
   on an overlay track; render as PNG inputs + `overlay=enable='between(t,a,b)'` (with fades).
   Lint `TEXT_OUTSIDE_SAFE_AREA` (WARN, 90 % title-safe), `TEXT_TOO_SMALL`.
-- [ ] **P3.3 Subtitles.** `subtitles("file.srt")` / from transcript (`subtitles(from=asset)`),
+- [x] **P3.3 Subtitles.** Done: `core::subtitle` (`Cue`, `Subtitles`, `SubtitleSource`, SRT/VTT
+  `parse`/`to_srt`/`to_vtt`, `timeline_words`, `cues_from_words`, `overflow`); `Project.subtitles`;
+  `subtitles("file", offset=)` / `subtitles(from=asset|"timeline")` with `burn`, `size`, `pos`,
+  `color`, `bg`; `remove_subtitles()`; transcript cues rebuilt after every eval; burn-in planned as
+  titles (D18); `export kind=subtitles` (.srt/.vtt, ranges shift); `Host::read_subtitles`
+  (policy, .srt/.vtt, ≤ 2 MB); lint `SUBTITLE_OVERFLOW`, `BAD_SUBTITLES`. Tests:
+  `tests/subtitles.rs`, lang `subtitles_from_files_and_transcripts`, core parser tests. Original: `subtitles("file.srt")` / from transcript (`subtitles(from=asset)`),
   burn-in via the same overlay path; export `.srt`/`.vtt` sidecar from `export kind=subtitles`.
   Lint `SUBTITLE_OVERFLOW` (line length / reading speed).
 
