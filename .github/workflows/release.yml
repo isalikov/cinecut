@@ -15,54 +15,64 @@ permissions:
 
 jobs:
   build:
-    name: build (${{ matrix.target }})
+    # One job per runner type: macOS builds both of its targets on one runner, because
+    # several macOS jobs at once were repeatedly left without a runner and cancelled.
+    name: build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { target: aarch64-apple-darwin, os: macos-latest }
-          - { target: x86_64-apple-darwin, os: macos-latest, cross: true }
-          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, musl: true }
-          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm, musl: true }
-          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+          - { os: macos-latest, targets: 'aarch64-apple-darwin,x86_64-apple-darwin', native: aarch64-apple-darwin }
+          - { os: ubuntu-latest, targets: x86_64-unknown-linux-musl, native: x86_64-unknown-linux-musl, musl: true }
+          - { os: ubuntu-24.04-arm, targets: aarch64-unknown-linux-musl, native: aarch64-unknown-linux-musl, musl: true }
+          - { os: windows-latest, targets: x86_64-pc-windows-msvc, native: x86_64-pc-windows-msvc }
+    env:
+      TARGETS: ${{ matrix.targets }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
       - name: musl tools
         if: matrix.musl
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: Build
-        run: cargo build --release --locked -p cinecut-cli --target ${{ matrix.target }}
+        shell: bash
+        run: |
+          for t in ${TARGETS//,/ }; do
+            cargo build --release --locked -p cinecut-cli --target "$t"
+          done
       - name: Package
         shell: bash
         run: |
-          name=cinecut-${{ matrix.target }}
-          mkdir -p "dist/$name"
-          exe=target/${{ matrix.target }}/release/cinecut
-          [ -f "$exe.exe" ] && exe="$exe.exe"
-          cp "$exe" LICENSE README.md "dist/$name/"
-          cd dist
-          if [ "$RUNNER_OS" = Windows ]; then
-            7z a -tzip "$name.zip" "$name" >/dev/null
-          else
-            tar -czf "$name.tar.gz" "$name"
-          fi
-          ls -l
+          mkdir -p dist
+          for t in ${TARGETS//,/ }; do
+            name="cinecut-$t"
+            mkdir -p "dist/$name"
+            exe="target/$t/release/cinecut"
+            [ -f "$exe.exe" ] && exe="$exe.exe"
+            cp "$exe" LICENSE README.md "dist/$name/"
+            if [ "$RUNNER_OS" = Windows ]; then
+              (cd dist && 7z a -tzip "$name.zip" "$name" >/dev/null)
+            else
+              tar -czf "dist/$name.tar.gz" -C dist "$name"
+            fi
+          done
+          ls -l dist
       - name: Smoke test
-        if: ${{ !matrix.cross }}
         shell: bash
         run: |
-          dir=dist/cinecut-${{ matrix.target }}
+          dir=dist/cinecut-${{ matrix.native }}
           "$dir"/cinecut* --version
           "$dir"/cinecut* spec time | head -n 1
       - uses: actions/upload-artifact@v4
         with:
-          name: cinecut-${{ matrix.target }}
-          path: dist/cinecut-${{ matrix.target }}.*
+          name: cinecut-${{ matrix.os }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
           if-no-files-found: error
 
   publish:

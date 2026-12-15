@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main, master]
+    # The release workflow checks its own changes; this one would only compete for runners.
+    paths-ignore: ['.github/workflows/release.yml']
 
 jobs:
   rust:
