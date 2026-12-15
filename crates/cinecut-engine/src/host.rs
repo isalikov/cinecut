@@ -4,6 +4,7 @@ use crate::cache::Cache;
 use crate::fs::FsPolicy;
 use cinecut_core::project::Asset;
 use cinecut_core::time::Time;
+use cinecut_core::transcript::Transcript;
 use cinecut_media::{Backend, CancelToken, probe};
 use std::path::Path;
 
@@ -14,6 +15,8 @@ pub struct EngineHost<'a> {
     pub base: &'a Path,
     pub cache: &'a Cache,
     pub cancel: &'a CancelToken,
+    /// Cache key of the configured transcriber (`None`: no transcripts).
+    pub transcript_key: Option<&'a str>,
 }
 
 /// Probe (or fetch from cache) an input path that already passed the filesystem policy.
@@ -56,5 +59,10 @@ impl cinecut_lang::Host for EngineHost<'_> {
         self.cache
             .video(&asset.fingerprint)
             .map(|v| v.shots.iter().map(|s| (s.start, s.end)).collect())
+    }
+
+    fn transcript(&mut self, asset: &Asset) -> Option<Transcript> {
+        self.cache
+            .transcript(&asset.fingerprint, self.transcript_key?)
     }
 }

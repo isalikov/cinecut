@@ -605,7 +605,12 @@ impl Engine {
                 if silences.len() > 20 { " …" } else { "" }
             ));
         }
-        t.push_str("\ntranscript: no transcription backend configured (planned: optional local whisper.cpp)");
+        let asset = match subject {
+            Subject::Source { id, .. } => Some(id.as_str()),
+            Subject::Timeline => None,
+        };
+        t.push('\n');
+        t.push_str(&self.watch_transcript(asset, a0, a1));
         if let Some(n) = note {
             t.push_str(&format!("\n{n}"));
         }

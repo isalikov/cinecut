@@ -1,10 +1,12 @@
 //! Media-aware lint: structural validation plus checks that need the filesystem or cached
-//! analysis (missing/changed sources, black or frozen frames, clipping, very quiet audio).
-//! Analysis-based checks only run for assets that have been analyzed; nothing is inferred.
+//! analysis (missing/changed sources, black or frozen frames, clipping, very quiet audio,
+//! cuts inside spoken words). Analysis-based checks only run for assets that have been
+//! analyzed or transcribed; nothing is inferred.
 
 use crate::cache::Cache;
 use cinecut_core::project::{PlacedKind, Project};
 use cinecut_core::time::Time;
+use cinecut_core::transcript;
 use cinecut_core::validate::{self, Diagnostic, Severity};
 use std::path::Path;
 
@@ -14,7 +16,12 @@ fn overlap(a: (Time, Time), b: (Time, Time)) -> Option<(Time, Time)> {
     (e > s).then_some((s, e))
 }
 
-pub fn lint(p: &Project, cache: &Cache) -> Vec<Diagnostic> {
+/// A cut must lie at least this far inside a word to be reported (word times are estimates).
+pub const WORD_CUT_MARGIN: Time = Time(35_280_000);
+
+/// `transcript_key` is the configured transcriber's cache key; without one, transcripts are
+/// not consulted.
+pub fn lint(p: &Project, cache: &Cache, transcript_key: Option<&str>) -> Vec<Diagnostic> {
     let mut out = validate::validate(p);
     for a in p.assets.values() {
         let path = Path::new(&a.path);
@@ -58,6 +65,32 @@ pub fn lint(p: &Project, cache: &Cache) -> Vec<Diagnostic> {
         let tl0 = fps.frames_to_time(placed.start);
         let to_tl = |t: Time| tl0.saturating_add(t.saturating_sub(*src_in));
         let src = (*src_in, *src_out);
+        if let (false, Some(_), Some(t)) = (
+            c.mute,
+            a.media.audio.as_ref(),
+            transcript_key.and_then(|k| cache.transcript(&a.fingerprint, k)),
+        ) {
+            for (edge, at) in [("starts", *src_in), ("ends", *src_out)] {
+                if let Some(w) = transcript::word_cut_at(&t.words, at, WORD_CUT_MARGIN) {
+                    let (s, e) = (w.start.max(*src_in), w.end.min(*src_out));
+                    out.push(
+                        Diagnostic::new(
+                            Severity::Warn,
+                            "CUT_IN_SPEECH",
+                            clip.clone(),
+                            format!(
+                                "{edge} inside the spoken word \"{}\" ({}-{} in {}); move the cut to a pause",
+                                w.text,
+                                w.start.clock_short(),
+                                w.end.clock_short(),
+                                a.id
+                            ),
+                        )
+                        .at(to_tl(s), to_tl(e)),
+                    );
+                }
+            }
+        }
         if let Some(v) = cache.video(&a.fingerprint) {
             for r in &v.black {
                 if let Some((s, e)) = overlap(src, *r) {

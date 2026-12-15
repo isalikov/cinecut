@@ -15,7 +15,7 @@ Protocol: `initialize` with versions 2024-11-05, 2025-03-26, 2025-06-18, 2025-11
 
 Requests run one at a time. `notifications/cancelled` with the request id stops a running render or analysis (the FFmpeg process is killed, temporary files are removed, and the destination file is left untouched).
 
-## Tools (1,153 o200k tokens in total)
+## Tools (1,198 o200k tokens in total)
 
 ### eval `{code, strict?=true, preview?=false}`
 Runs Cine-Pipe atomically. Reply:
@@ -31,12 +31,12 @@ preview: stale (rev 6) | export: none
 Dissolves appear in the V1 line as `dissolve[15f]` and in the counts (`V1: 3 clips, 1 dissolve`). When the A2 music track has items the first line adds `; A2: N items` and a line `A2: bed[00:00.500+13s -18.0dB]` follows the V1 line. With `preview: true` the reply also contains a rendered contact sheet of the new cut (8 frames) — edit and look in one call. Errors: `ERR line L:C: ...` plus `rolled back: rev=N unchanged`.
 
 ### inspect `{q, id?, tag?, text?, topic?, from?, to?, analyze?, limit?, offset?}`
-`status` · `assets` · `asset` (`id`; `analyze=true` runs shot/audio analysis) · `timeline` (V1, then A2 with positions, gains and fades) · `annotations` (`id`=asset, `tag`, `text`) · `transcript` (`id`=asset, `from`/`to`; transcribes with the optional whisper.cpp backend on first use, then cached; lines `00:02.010-00:04.800 The quick brown fox …`, all words in `structuredContent.words`) · `lint` · `spec` (`topic`: time, lint, watch, annotations, audio, transitions) · `doctor` (FFmpeg version against the 6.0 minimum, encoders, filters, transcription backend, cache). Lists paginate with `limit`/`offset`.
+`status` · `assets` · `asset` (`id`; `analyze=true` runs shot/audio analysis) · `timeline` (V1, then A2 with positions, gains and fades) · `annotations` (`id`=asset, `tag`, `text`) · `transcript` (`id`=asset, `from`/`to`; transcribes with the optional whisper.cpp backend on first use, then cached; lines `00:02.010-00:04.800 The quick brown fox …`, all words in `structuredContent.words`) · `search` (`text`: the phrase in every transcribed asset, with `on V1: clip@time`, and in annotation texts) · `lint` · `spec` (`topic`: time, lint, watch, annotations, audio, transitions) · `doctor` (FFmpeg version against the 6.0 minimum, encoders, filters, transcription backend, cache). Lists paginate with `limit`/`offset`.
 
 ### watch `{target, mode?, from?, to?, n?, size?, times?, format?}`
 Returns standard image content blocks (`{"type":"image","data":<base64>,"mimeType":"image/jpeg"}`) plus a text mapping and `structuredContent.frames[]` (`i`, source/clip/timeline times, shot, item).
 - `target`: asset id, clip id, or `"timeline"` (uses a real preview render of the current state, rendered on demand and cached by content).
-- `mode`: `sheet` (n frames, default 12, max 48), `shots` (asset: one frame per detected shot, analyzing on first use; timeline: one frame per item), `frames` (`times`, up to 8 separate large frames, `size` up to 1280), `audio` (waveform image + peak/RMS/LUFS/silences; on the timeline it analyzes the rendered mix).
+- `mode`: `sheet` (n frames, default 12, max 48), `shots` (asset: one frame per detected shot, analyzing on first use; timeline: one frame per item), `frames` (`times`, up to 8 separate large frames, `size` up to 1280), `audio` (waveform image + peak/RMS/LUFS/silences, plus transcript lines when the source is transcribed; on the timeline it analyzes the rendered mix and shows the V1 words at timeline times).
 - Times are strings (`"12.4s"`, `"01:15.5"`, `"48f"`) or numbers (seconds).
 
 ### tx `{action, name?, path?}`

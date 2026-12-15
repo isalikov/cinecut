@@ -25,7 +25,7 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ✅ Waveforms, silence detection, sample peak, clipping, BS.1770 integrated loudness
 - ✅ Agent-authored annotations; tag/text queries
 - ✅ Optional transcription backend (whisper.cpp CLI), word timestamps, `inspect q=transcript`, cached per source and model
-- ⬜ Transcript search, `phrase()` selection, transcript lines in `watch mode=audio`, `CUT_IN_SPEECH` lint
+- ✅ Transcript search (`inspect q=search`, also annotations), `phrase()` selection, transcript lines in `watch mode=audio` (also on the timeline), `CUT_IN_SPEECH` lint
 - ⬜ Dissolve/fade detection, blur metric
 - ⬜ Cross-project annotation library keyed by fingerprint; SQLite index when needed
 

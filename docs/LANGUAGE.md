@@ -61,11 +61,12 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 |---|---|---|
 | `trim(from, to)` / `trim(from, dur=d)` / `trim(from)` | asset → source time; clip → clip-relative | new clip range |
 | `shot(n)` | asset | clip covering detected shot n (needs analysis) |
+| `phrase("text", n=, pad=)` | asset/clip | clip covering the spoken words (needs a transcript); see [Speech](#speech) |
 | `mute` / `mute(false)` | clip/asset | silence the clip's audio |
 | `volume(db)` | clip/asset | gain in dB (−100..40) |
 | `fade_in(d)`, `fade_out(d)`, `fade(d)` | clip/asset | video fade from/to black + audio fade, frame- and sample-exact |
 
-An operation applied to an asset (other than `trim`/`shot`) first takes the whole asset as a clip.
+An operation applied to an asset (other than `trim`/`shot`/`phrase`) first takes the whole asset as a clip.
 
 ## Semantics
 
@@ -110,6 +111,21 @@ remove_music(bed)                                                      # off A2;
 - Rules (validated): items on A2 must not overlap (`AUDIO_OVERLAP`); the source needs an audio stream (`NO_AUDIO_STREAM`); `at` must not be negative; audio past the timeline end is cut (`AUDIO_PAST_END`, info).
 - Bound to a name, re-running `bed = music(...)` updates the clip and its position. Options go inside `music()`; piping `music(...)` into another operation is an error. The empty A2 track disappears, so adding and removing music returns the project to the identical state.
 - Observations show the track as `A2: bed[00:02.000+45s -18.0dB, fade_in 1s, fade_out 3s]`.
+
+## Speech
+
+With a transcription backend (see [PERCEPTION.md](PERCEPTION.md#speech-transcripts-optional)) and a transcript (`inspect q=transcript id=a`):
+
+```python
+answer = interview | phrase("we shipped it")            # from the first matched word's start to the last one's end
+answer = interview | phrase("we shipped it", n=2, pad=0.15s)
+tail   = answer | phrase("it")                          # on a clip: only its range, its volume/fades kept
+```
+
+- Matching ignores case and punctuation and works on the model's words (check them with `inspect q=transcript`).
+- Several occurrences need `n=` (the error lists their times); no occurrence, or no transcript, is an error — `phrase()` never transcribes and never guesses.
+- `pad=` widens both ends (clamped to the asset or clip).
+- Lint `CUT_IN_SPEECH` (WARN) flags a clip that starts or ends inside a transcribed word by at least 50 ms.
 
 ## Loudness target
 

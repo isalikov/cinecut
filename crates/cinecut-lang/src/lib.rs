@@ -60,13 +60,14 @@ Time: 2.5s 500ms 48f (timeline frames) 1.5min 01:15.5 (MM:SS.mmm, as printed on 
 a = load("a.mp4")                 import: probe + fingerprint (sources are never modified)
 c = a | trim(from, to)            clip by source time; trim(from, dur=3s); on a clip, trim is clip-relative
 c = a | shot(3)                   3rd detected shot (needs watch mode="shots" or `cinecut scan` first)
+c = a | phrase("lazy dog", n=2, pad=0.1s)   the spoken words (needs inspect q=transcript first)
 | mute | volume(-6db) | fade_in(0.5s) | fade_out(1s) | fade(0.3s)
 timeline(c1, gap(1s), c2, dissolve(0.5s), c3)   set V1 in order (an asset = whole file); append(c3) insert(c, after=c1|before=c1|at=N) remove(c|N)
 bed = music(song, at=2s, volume=-18db, fade_in=1s, fade_out=2s)   music on A2 (positioned, not magnetic); remove_music(bed)
 annotate(a, from, to, "text", tags=["b-roll"], confidence=0.8, evidence=[12.4s])   annotate(c, "text")
 project("Name", fps=30, size=(1920,1080), loudness=-14)   lint_policy(min_clip=0.3s, ignore=["GAP"])   del("name")
 dur(x) dur() shots(a); t0 = 12.4s (named values persist); + - * / on times
-Re-assigning a name updates that clip in place (stable id). V1 is magnetic: clips butt together, gap() inserts black+silence, dissolve(d) overlaps its neighbours by d. Other fps/sizes are resampled and letterboxed. Topics: time, lint, watch, annotations, audio, transitions."#;
+Re-assigning a name updates that clip in place (stable id). V1 is magnetic: clips butt together, gap() inserts black+silence, dissolve(d) overlaps its neighbours by d. Other fps/sizes are resampled and letterboxed. Topics: time, lint, watch, annotations, audio, transitions, speech."#;
 
 /// Progressive documentation topics.
 pub fn topic(name: &str) -> Option<&'static str> {
@@ -77,6 +78,7 @@ pub fn topic(name: &str) -> Option<&'static str> {
         "annotations" | "annotate" => TOPIC_ANNOTATIONS,
         "audio" | "music" => TOPIC_AUDIO,
         "transitions" | "transition" | "dissolve" => TOPIC_TRANSITIONS,
+        "speech" | "transcript" | "phrase" => TOPIC_SPEECH,
         _ => return None,
     })
 }
@@ -88,6 +90,7 @@ pub const TOPICS: &[&str] = &[
     "annotations",
     "audio",
     "transitions",
+    "speech",
 ];
 
 const TOPIC_TIME: &str = r#"Time semantics
@@ -100,9 +103,9 @@ const TOPIC_TIME: &str = r#"Time semantics
 
 const TOPIC_LINT: &str = r#"Lint codes (ERROR blocks strict eval; WARN/INFO never block and can be ignored via lint_policy)
 ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN NO_VIDEO NO_AUDIO_STREAM AUDIO_OVERLAP BAD_PLACEMENT BAD_ITEM BAD_TRACK BAD_TRANSITION TRANSITION_TOO_LONG BAD_LOUDNESS BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS
-WARN: SHORT_CLIP (below min_clip) BLACK_FRAMES FROZEN_FRAMES AUDIO_CLIPPING LOUD_AUDIO QUIET_AUDIO LOUDNESS_OFF_TARGET CUT_IN_SPEECH*
+WARN: SHORT_CLIP (below min_clip) BLACK_FRAMES FROZEN_FRAMES AUDIO_CLIPPING LOUD_AUDIO QUIET_AUDIO LOUDNESS_OFF_TARGET CUT_IN_SPEECH
 INFO: NO_AUDIO RATE_CONVERSION VFR_SOURCE LETTERBOX GAP EMPTY_TIMELINE AUDIO_PAST_END
-Analysis-based checks (BLACK_FRAMES, FROZEN_FRAMES, AUDIO_CLIPPING, LOUD_AUDIO, QUIET_AUDIO) run only for assets that have been analyzed (watch mode="shots" or `cinecut scan`). *planned
+Analysis-based checks (BLACK_FRAMES, FROZEN_FRAMES, AUDIO_CLIPPING, LOUD_AUDIO, QUIET_AUDIO) run only for assets that have been analyzed (watch mode="shots" or `cinecut scan`); CUT_IN_SPEECH only for transcribed ones (inspect q=transcript).
 Each finding names the object and its timeline range; fix it with trim/remove/volume or suppress it with lint_policy(ignore=[...])."#;
 
 const TOPIC_WATCH: &str = r#"watch: actual images of source footage or of the rendered timeline
@@ -136,6 +139,18 @@ timeline(a, dissolve(0.5s), b)   append(dissolve(12f), c)   insert(dissolve(1s),
 - Rules: a dissolve must sit between two clips (BAD_TRANSITION: not first/last, not next to a gap or another dissolve, at least one frame); a clip must be at least as long as the dissolves on both its sides (TRANSITION_TOO_LONG).
 - remove(clip)/del() also remove the dissolves touching that clip; remove(N) on a dissolve removes only it.
 - Range renders that start or end inside a dissolve render the whole dissolve and trim it, so the blend continues exactly. watch target="timeline" labels frames inside a dissolve as a>b."#;
+
+const TOPIC_SPEECH: &str = r#"Speech (optional backend: whisper.cpp with CINECUT_WHISPER_MODEL; inspect q=doctor shows it)
+inspect(q="transcript", id="a", from=, to=)   transcribe on first use (cached per file and model); lines "00:02.010-00:04.800 The quick brown fox …"
+inspect(q="search", text="lazy dog")          the phrase in every transcribed asset (and where V1 plays it) and in annotation texts
+c = a | phrase("lazy dog")                    clip from the first matched word's start to the last one's end
+c = a | phrase("lazy dog", n=2, pad=0.1s)     n picks an occurrence (required when there are several); pad widens both ends
+c | phrase("dog")                             searches within a clip's range and keeps its volume/fades
+- Matching ignores case and punctuation; words are the model's ("Seneca" for "Cinecut" happens), so check with inspect q=transcript.
+- phrase() never transcribes: without a transcript it is an error, never a guess.
+- watch mode="audio" adds transcript lines for the range (asset/clip: source time; timeline: words of the unmuted V1 clips at their timeline times).
+- CUT_IN_SPEECH (WARN): a clip starts or ends inside a spoken word (by at least 50 ms); move the cut to a pause.
+- Word times are the model's estimates (about 0.1 s with ggml-tiny.en on clean speech); long silences are skipped before transcription so they do not shift the times."#;
 
 #[cfg(test)]
 mod tests;

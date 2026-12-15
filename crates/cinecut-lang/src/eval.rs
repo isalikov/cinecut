@@ -10,6 +10,7 @@ use cinecut_core::project::{
     AUDIO_TRACK, Annotation, Asset, Clip, Item, Project, Scalar, TransitionKind,
 };
 use cinecut_core::time::{Rate, Time, div_round};
+use cinecut_core::transcript::{Transcript, find_phrase};
 
 /// Services the evaluator needs from the engine.
 pub trait Host {
@@ -17,6 +18,9 @@ pub trait Host {
     fn import(&mut self, path: &str) -> Result<Asset, String>;
     /// Indexed shot ranges for an asset, or `None` when it has not been analyzed yet.
     fn shots(&mut self, asset: &Asset) -> Option<Vec<(Time, Time)>>;
+    /// The asset's speech transcript, or `None` when it has not been transcribed (never
+    /// transcribes during evaluation).
+    fn transcript(&mut self, asset: &Asset) -> Option<Transcript>;
 }
 
 #[derive(Debug, Clone)]
@@ -45,7 +49,7 @@ pub const FUNCTIONS: &[&str] = &[
     "dissolve",
 ];
 pub const PIPE_OPS: &[&str] = &[
-    "trim", "shot", "mute", "volume", "fade_in", "fade_out", "fade",
+    "trim", "shot", "phrase", "mute", "volume", "fade_in", "fade_out", "fade",
 ];
 const UNITS: &str = "s, ms, f (timeline frames), min, db, %";
 const MAX_STEPS: usize = 200_000;
@@ -914,7 +918,7 @@ impl Ev<'_> {
         let (base, bsp) = a.pos[0].clone();
         // Operations on assets other than trim/shot first take the whole asset as a clip.
         let mut cv = match (&base, op.name.as_str()) {
-            (Val::Asset(_), "trim" | "shot") => None,
+            (Val::Asset(_), "trim" | "shot" | "phrase") => None,
             (Val::Asset(id), _) => {
                 let len = self.asset(id).video_duration();
                 Some(ClipVal {
@@ -1006,6 +1010,7 @@ impl Ev<'_> {
                 let (n, nsp) = rest.req(0, "n")?;
                 self.shot(base, bsp, n, nsp)
             }
+            "phrase" => self.phrase(&base, bsp, &rest),
             "mute" => {
                 rest.check(1, &["on"])?;
                 let on = match rest.get(0, "on") {
@@ -1061,6 +1066,111 @@ impl Ev<'_> {
                 ))
             }
         }
+    }
+
+    /// `x | phrase("text", n=, pad=)`: a clip covering the spoken words that match `text` in
+    /// the asset's transcript (on a clip: within its source range, keeping its settings).
+    fn phrase(&mut self, base: &Val, bsp: Span, a: &Args) -> Result<Val, LangError> {
+        a.check(1, &["text", "n", "pad"])?;
+        let (tv, tsp) = a.req(0, "text")?;
+        let text = self.to_str(&tv, tsp, "phrase text")?.to_string();
+        let (asset_id, origin, limit, template) = match base {
+            Val::Asset(id) => (
+                id.clone(),
+                Time::ZERO,
+                self.asset(id).video_duration(),
+                None,
+            ),
+            Val::Clip(c) => (
+                c.clip.asset.clone(),
+                c.clip.src_in,
+                c.clip.src_out,
+                Some(c.clip.clone()),
+            ),
+            other => {
+                return Err(LangError::new(
+                    bsp,
+                    format!("phrase() needs an asset or clip, got a {}", other.kind()),
+                ));
+            }
+        };
+        let asset = self.asset(&asset_id).clone();
+        let transcript = self.host.transcript(&asset).ok_or_else(|| {
+            LangError::new(
+                bsp,
+                format!(
+                    "'{asset_id}' has no transcript yet; run inspect(q=\"transcript\", id=\"{asset_id}\") first (needs a transcription backend, see doctor)"
+                ),
+            )
+        })?;
+        let words: Vec<_> = transcript
+            .words
+            .iter()
+            .filter(|w| w.start >= origin && w.end <= limit)
+            .cloned()
+            .collect();
+        let hits = find_phrase(&words, &text);
+        let span_of = |&(i, j): &(usize, usize)| (words[i].start, words[j].end);
+        let where_ = if template.is_some() {
+            "the clip"
+        } else {
+            "the transcript"
+        };
+        let (start, end) = match (hits.len(), a.kw("n")) {
+            (0, _) => {
+                return Err(LangError::new(
+                    tsp,
+                    format!(
+                        "\"{text}\" is not in {where_} of '{asset_id}' (by {})",
+                        transcript.model
+                    ),
+                ));
+            }
+            (_, Some((nv, nsp))) => {
+                let n = self.to_num(&nv, nsp, "n")?;
+                if n.fract() != 0.0 || n < 1.0 || n > hits.len() as f64 {
+                    return Err(LangError::new(
+                        nsp,
+                        format!(
+                            "\"{text}\" occurs {} time(s); n must be 1..{}",
+                            hits.len(),
+                            hits.len()
+                        ),
+                    ));
+                }
+                span_of(&hits[n as usize - 1])
+            }
+            (1, None) => span_of(&hits[0]),
+            (k, None) => {
+                let at: Vec<String> = hits
+                    .iter()
+                    .take(10)
+                    .map(|h| span_of(h).0.clock_short())
+                    .collect();
+                return Err(LangError::new(
+                    tsp,
+                    format!(
+                        "\"{text}\" occurs {k} times in {where_} of '{asset_id}' (at {}); pick one with n=",
+                        at.join(", ")
+                    ),
+                ));
+            }
+        };
+        let pad = match a.kw("pad") {
+            Some((v, sp)) => {
+                let p = self.to_time(&v, sp, "pad")?;
+                if p.is_negative() {
+                    return Err(LangError::new(sp, "pad must not be negative"));
+                }
+                p
+            }
+            None => Time::ZERO,
+        };
+        let mut clip =
+            template.unwrap_or_else(|| Clip::new("", asset_id.clone(), Time::ZERO, Time::ZERO));
+        clip.src_in = start.saturating_sub(pad).max(origin);
+        clip.src_out = end.saturating_add(pad).min(limit);
+        Ok(Val::Clip(ClipVal { id: None, clip }))
     }
 
     fn shot(&mut self, v: Val, sp: Span, n: Val, nsp: Span) -> Result<Val, LangError> {

@@ -29,7 +29,7 @@ when an item lands.
   (`FUNCTIONS`/`PIPE_OPS`, `Ev::call`/`Ev::pipe`), the GBNF if syntax changes
   (`grammar/cine_pipe.gbnf`), `docs/LANGUAGE.md`, and either `SPEC` or a topic in
   `cinecut-lang/src/lib.rs`. Keep `SPEC` under ~1.7 KB (test `spec_is_compact`); put detail in topics.
-- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1, 1,115 after P1 (P1.1–P1.3) and is 1,153 after P2.1
+- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1, 1,115 after P1 (P1.1–P1.3), 1,153 after P2.1 and is 1,198 after P2.2
   (measure with `benchmarks/schema_tokens.py`); do not grow it by more than ~150 tokens per
   milestone. Prefer new `watch` modes / `inspect` queries / language functions over new tools.
 - **Verification is mandatory**: renders are probed against the plan (`media/render.rs::verify`).
@@ -159,7 +159,14 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
   model file via `CINECUT_WHISPER_MODEL`), audio extracted to 16 kHz mono WAV in a temp dir.
   Cache by fingerprint + model hash (`engine/cache.rs`). Absent backend → clear message, never a
   fake transcript. `cinecut doctor` reports it.
-- [ ] **P2.2 Use transcripts.** `watch mode=audio` adds transcript lines (timestamps, ≤ budget);
+- [x] **P2.2 Use transcripts.** Done: `core::transcript::{tokens, find_phrase, word_cut_at}`;
+  `Host::transcript` (cached only); `x | phrase("text", n=, pad=)` (asset or clip, errors for no
+  transcript / no match / ambiguous); engine `watch_transcript` (asset in source time, timeline
+  from V1 clips in timeline time, ≤ 12 lines), `inspect q=search` (speech with `on V1:` places +
+  annotation texts, unsearched assets listed), lint `CUT_IN_SPEECH` (≥ 50 ms inside a word,
+  unmuted clips). Nothing transcribes implicitly (D15). Tests: `tests/speech.rs` (mock
+  `Transcriber`), lang `phrase_selects_spoken_words`, real-model `phrase("lazy dog")` in
+  `tests/transcripts.rs`. Topic `speech`. Schema 1,153 → 1,198. Original: `watch mode=audio` adds transcript lines (timestamps, ≤ budget);
   (`inspect q=transcript id=asset from/to` is done in P2.1); text search `inspect q=search text="..."` across
   transcripts and annotations; language `a | phrase("text")` → clip covering the matched words
   (error if not transcribed or ambiguous; `n=` picks the occurrence); lint `CUT_IN_SPEECH` (WARN)

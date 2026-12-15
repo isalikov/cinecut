@@ -3,8 +3,11 @@
 //! fingerprint and the model), like analysis; it is never part of the project.
 
 use crate::{Engine, InspectReq, Reply, page, watch};
+use cinecut_core::project::PlacedKind;
 use cinecut_core::time::Time;
-use cinecut_core::transcript::{MIN_SKIPPED_SILENCE, SPEECH_PAD, Transcript, Word, speech_regions};
+use cinecut_core::transcript::{
+    MIN_SKIPPED_SILENCE, SPEECH_PAD, Transcript, Word, find_phrase, speech_regions,
+};
 use cinecut_media::{CancelToken, Transcriber};
 use serde_json::json;
 use std::path::Path;
@@ -13,6 +16,9 @@ use std::path::Path;
 /// words.
 const LINE_PAUSE: Time = Time(352_800_000);
 const LINE_WORDS: usize = 14;
+
+/// Transcript lines shown by `watch mode=audio`.
+const WATCH_LINES: usize = 12;
 
 /// Group words into readable lines: `00:02.010-00:04.800 The quick brown fox …`.
 pub fn transcript_lines(words: &[&Word]) -> Vec<String> {
@@ -47,6 +53,210 @@ pub fn transcript_lines(words: &[&Word]) -> Vec<String> {
 }
 
 impl Engine {
+    /// Cached transcript of an asset by the configured backend (never transcribes).
+    pub(crate) fn cached_transcript(&self, asset: &str) -> Option<Transcript> {
+        let a = self.project().assets.get(asset)?;
+        self.cache
+            .transcript(&a.fingerprint, self.transcriber.as_ref()?.key())
+    }
+
+    /// Words heard on V1 in timeline time: each unmuted clip's transcribed words, shifted to
+    /// the clip's position and cut to its span. Also returns assets without a transcript.
+    fn timeline_words(&self) -> (Vec<Word>, Vec<String>) {
+        let p = self.project();
+        let fps = p.settings.fps;
+        let mut words = Vec::new();
+        let mut missing = Vec::new();
+        for placed in p.layout() {
+            let PlacedKind::Clip {
+                clip,
+                asset,
+                src_in,
+                src_out,
+            } = &placed.kind
+            else {
+                continue;
+            };
+            let c = &p.clips[clip];
+            if c.mute || p.assets[asset].media.audio.is_none() {
+                continue;
+            }
+            let Some(t) = self.cached_transcript(asset) else {
+                if !missing.contains(asset) {
+                    missing.push(asset.clone());
+                }
+                continue;
+            };
+            let tl0 = fps.frames_to_time(placed.start);
+            let shift = |x: Time| tl0.saturating_add(x.saturating_sub(*src_in));
+            for w in t.words_in(*src_in, *src_out) {
+                words.push(Word {
+                    start: shift(w.start.max(*src_in)),
+                    end: shift(w.end.min(*src_out)),
+                    text: w.text.clone(),
+                    conf: w.conf,
+                });
+            }
+        }
+        words.sort_by_key(|w| w.start);
+        (words, missing)
+    }
+
+    /// Transcript section of `watch mode=audio` for an asset (`Some(id)`, source time) or the
+    /// timeline (`None`, timeline time), limited to `[from, to)`.
+    pub(crate) fn watch_transcript(&self, asset: Option<&str>, from: Time, to: Time) -> String {
+        let Some(tr) = &self.transcriber else {
+            return "transcript: no transcription backend (see inspect q=doctor)".into();
+        };
+        let (words, header, more) = match asset {
+            Some(id) => match self.cached_transcript(id) {
+                Some(t) => (
+                    t.words_in(from, to).cloned().collect::<Vec<_>>(),
+                    format!("transcript ({}):", t.model),
+                    format!("inspect q=transcript id={id}"),
+                ),
+                None => {
+                    return format!(
+                        "transcript: not transcribed yet (inspect q=transcript id={id})"
+                    );
+                }
+            },
+            None => {
+                let (all, missing) = self.timeline_words();
+                let mut header = format!("transcript of V1 ({}):", tr.model());
+                if !missing.is_empty() {
+                    header = format!(
+                        "transcript of V1 ({}; not transcribed: {}):",
+                        tr.model(),
+                        missing.join(", ")
+                    );
+                }
+                let words = all
+                    .into_iter()
+                    .filter(|w| w.end > from && w.start < to)
+                    .collect();
+                (words, header, "inspect q=transcript id=<asset>".into())
+            }
+        };
+        let refs: Vec<&Word> = words.iter().collect();
+        let lines = transcript_lines(&refs);
+        if lines.is_empty() {
+            return format!("{header} no words in this range");
+        }
+        let mut t = header;
+        for l in lines.iter().take(WATCH_LINES) {
+            t.push_str(&format!("\n  {l}"));
+        }
+        if lines.len() > WATCH_LINES {
+            t.push_str(&format!(
+                "\n  …(+{} lines; {more})",
+                lines.len() - WATCH_LINES
+            ));
+        }
+        t
+    }
+
+    /// `inspect q=search text=...`: the phrase in every transcribed asset (with where it is
+    /// heard on V1) and in annotation texts.
+    pub(crate) fn inspect_search(&self, req: &InspectReq) -> Reply {
+        let Some(query) = req.text.as_deref().filter(|q| !q.trim().is_empty()) else {
+            return Reply::err("ERR q=search needs text=\"words to find\"");
+        };
+        let p = self.project();
+        let fps = p.settings.fps;
+        let layout = p.layout();
+        let mut hits: Vec<(Time, String, serde_json::Value)> = Vec::new();
+        let mut missing = Vec::new();
+        for a in p.assets.values().filter(|a| a.media.audio.is_some()) {
+            let Some(t) = self.cached_transcript(&a.id) else {
+                missing.push(a.id.as_str());
+                continue;
+            };
+            for (i, j) in find_phrase(&t.words, query) {
+                let (start, end) = (t.words[i].start, t.words[j].end);
+                let lo = i.saturating_sub(3);
+                let hi = (j + 4).min(t.words.len());
+                let context: Vec<&str> = t.words[lo..hi].iter().map(|w| w.text.as_str()).collect();
+                // Where V1 plays this source time.
+                let on_v1: Vec<String> = layout
+                    .iter()
+                    .filter_map(|x| match &x.kind {
+                        PlacedKind::Clip {
+                            clip,
+                            asset,
+                            src_in,
+                            src_out,
+                        } if asset == &a.id && start >= *src_in && start < *src_out => {
+                            let tl = fps
+                                .frames_to_time(x.start)
+                                .saturating_add(start.saturating_sub(*src_in));
+                            Some(format!("{clip}@{}", tl.clock_short()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                hits.push((
+                    start,
+                    format!(
+                        "speech {} {}-{} \"{}{}{}\"{}",
+                        a.id,
+                        start.clock_short(),
+                        end.clock_short(),
+                        if lo > 0 { "…" } else { "" },
+                        context.join(" "),
+                        if hi < t.words.len() { "…" } else { "" },
+                        if on_v1.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" on V1: {}", on_v1.join(" "))
+                        }
+                    ),
+                    json!({ "kind": "speech", "asset": a.id, "start": start.as_secs_f64(), "end": end.as_secs_f64(), "on_v1": on_v1 }),
+                ));
+            }
+        }
+        let needle = query.to_lowercase();
+        for n in p.annotations.values() {
+            if n.text.to_lowercase().contains(&needle) {
+                hits.push((
+                    n.start,
+                    format!(
+                        "note {} {} {}-{} \"{}\"",
+                        n.id,
+                        n.asset,
+                        n.start.clock_short(),
+                        n.end.clock_short(),
+                        n.text
+                    ),
+                    json!({ "kind": "annotation", "id": n.id, "asset": n.asset, "start": n.start.as_secs_f64(), "end": n.end.as_secs_f64() }),
+                ));
+            }
+        }
+        let limit = req.limit.unwrap_or(50).clamp(1, 500);
+        let offset = req.offset.unwrap_or(0);
+        let lines: Vec<String> = hits
+            .iter()
+            .skip(offset)
+            .take(limit)
+            .map(|h| h.1.clone())
+            .collect();
+        let mut text = page(&format!("\"{query}\""), hits.len(), offset, lines);
+        if !missing.is_empty() {
+            text.push_str(&format!(
+                "\nnot searched (no transcript{}): {}",
+                if self.transcriber.is_some() {
+                    "; inspect q=transcript id=… first"
+                } else {
+                    " and no transcription backend"
+                },
+                missing.join(", ")
+            ));
+        }
+        let data =
+            json!({ "query": query, "hits": hits.iter().map(|h| h.2.clone()).collect::<Vec<_>>() });
+        Reply::ok(text).with_data(data)
+    }
+
     /// Replace the speech backend (`None` disables transcription). The default comes from the
     /// environment (`CINECUT_WHISPER_MODEL`, see `WhisperCpp::from_env`).
     pub fn set_transcriber(&mut self, t: Option<Box<dyn Transcriber>>) {

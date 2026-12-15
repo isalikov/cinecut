@@ -80,6 +80,33 @@ impl Host for FakeHost {
         })
     }
 
+    fn transcript(&mut self, asset: &Asset) -> Option<cinecut_core::transcript::Transcript> {
+        use cinecut_core::transcript::{TRANSCRIPT_VERSION, Transcript, Word};
+        if !self.analyzed || !asset.path.contains("talk") {
+            return None;
+        }
+        let w = |a: &str, b: &str, t: &str| Word {
+            start: Time::parse_secs(a).unwrap(),
+            end: Time::parse_secs(b).unwrap(),
+            text: t.into(),
+            conf: Some(0.9),
+        };
+        Some(Transcript {
+            version: TRANSCRIPT_VERSION,
+            model: "fake 1.0".into(),
+            language: Some("en".into()),
+            regions: vec![],
+            words: vec![
+                w("1", "1.4", "The"),
+                w("1.4", "1.9", "lazy"),
+                w("1.9", "2.5", "dog,"),
+                w("8", "8.5", "a"),
+                w("8.5", "9", "lazy"),
+                w("9", "9.6", "dog."),
+            ],
+        })
+    }
+
     fn shots(&mut self, _asset: &Asset) -> Option<Vec<(Time, Time)>> {
         self.analyzed.then(|| {
             vec![
@@ -581,5 +608,72 @@ fn loudness_target() {
         run("project(loudness=\"-14\")")
             .unwrap_err()
             .contains("loudness (LUFS")
+    );
+}
+
+#[test]
+fn phrase_selects_spoken_words() {
+    let base = run("talk = load(\"talk.mp4\")\nother = load(\"other.mp4\")")
+        .unwrap()
+        .project;
+    let mut host = FakeHost::new();
+    let mut ev = |src: &str| eval_source(&base, src, &mut host);
+    let p = ev("c = talk | phrase(\"Lazy DOG\", n=2)").unwrap().project;
+    let c = &p.clips["c"];
+    assert_eq!(
+        (c.src_in, c.src_out),
+        (
+            Time::parse_secs("8.5").unwrap(),
+            Time::parse_secs("9.6").unwrap()
+        )
+    );
+    let p = ev("c = talk | phrase(\"the lazy\", pad=0.25s)")
+        .unwrap()
+        .project;
+    let c = &p.clips["c"];
+    assert_eq!(
+        (c.src_in, c.src_out),
+        (
+            Time::parse_secs("0.75").unwrap(),
+            Time::parse_secs("2.15").unwrap()
+        )
+    );
+    // On a clip: only its range is searched; its volume is kept.
+    let p = ev("w = talk | trim(7s, 10s) | volume(-6db)\nc = w | phrase(\"lazy dog\")")
+        .unwrap()
+        .project;
+    let c = &p.clips["c"];
+    assert_eq!(c.src_in, Time::parse_secs("8.5").unwrap());
+    assert_eq!(c.gain_db, -6.0);
+    // Errors: ambiguous, not found, out of n, not transcribed.
+    let e = ev("c = talk | phrase(\"lazy dog\")").unwrap_err();
+    assert!(
+        e.contains("occurs 2 times") && e.contains("00:01.400, 00:08.500") && e.contains("n="),
+        "{e}"
+    );
+    assert!(
+        ev("c = talk | phrase(\"cat\")")
+            .unwrap_err()
+            .contains("is not in the transcript of 'talk' (by fake 1.0)")
+    );
+    assert!(
+        ev("c = talk | trim(0, 5s) | phrase(\"a lazy\")")
+            .unwrap_err()
+            .contains("is not in the clip")
+    );
+    assert!(
+        ev("c = talk | phrase(\"dog\", n=3)")
+            .unwrap_err()
+            .contains("n must be 1..2")
+    );
+    assert!(
+        ev("c = other | phrase(\"dog\")")
+            .unwrap_err()
+            .contains("'other' has no transcript yet")
+    );
+    assert!(
+        ev("c = 3s | phrase(\"dog\")")
+            .unwrap_err()
+            .contains("needs an asset or clip")
     );
 }

@@ -48,6 +48,56 @@ impl Transcript {
     }
 }
 
+/// Lower-case alphanumeric tokens of a text (apostrophes kept inside words), for matching
+/// what was said: `"Dog,"` -> `["dog"]`, `"well-known"` -> `["well", "known"]`.
+pub fn tokens(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .map(|t| t.trim_matches('\''))
+        .filter(|t| !t.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// Every occurrence of `query` as consecutive spoken words, as inclusive word index ranges.
+/// Matching ignores case and punctuation; an empty query matches nothing.
+pub fn find_phrase(words: &[Word], query: &str) -> Vec<(usize, usize)> {
+    let q = tokens(query);
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let flat: Vec<(usize, String)> = words
+        .iter()
+        .enumerate()
+        .flat_map(|(i, w)| tokens(&w.text).into_iter().map(move |t| (i, t)))
+        .collect();
+    let mut hits = Vec::new();
+    if flat.len() < q.len() {
+        return hits;
+    }
+    for start in 0..=flat.len() - q.len() {
+        if flat[start..start + q.len()]
+            .iter()
+            .zip(&q)
+            .all(|((_, t), want)| t == want)
+        {
+            let (a, b) = (flat[start].0, flat[start + q.len() - 1].0);
+            if hits.last() != Some(&(a, b)) {
+                hits.push((a, b));
+            }
+        }
+    }
+    hits
+}
+
+/// The word a cut at source time `t` falls inside, at least `margin` from both of its ends
+/// (word times are the model's estimate, so cuts near a boundary are not reported).
+pub fn word_cut_at(words: &[Word], t: Time, margin: Time) -> Option<&Word> {
+    words
+        .iter()
+        .find(|w| t > w.start.saturating_add(margin) && t < w.end.saturating_sub(margin))
+}
+
 /// Source ranges to transcribe within `[0, duration)`: everything except measured silences
 /// of at least `min_gap`, each kept `pad` short on both sides. Ranges are sorted and disjoint.
 pub fn speech_regions(
@@ -149,6 +199,52 @@ mod tests {
         assert_eq!(map_back(&r, s("8")), s("12.4"));
         assert_eq!(map_back(&r, s("99")), s("18.7"));
         assert_eq!(map_back(&[], s("3")), s("3"));
+    }
+
+    fn word(a: &str, b: &str, t: &str) -> Word {
+        Word {
+            start: s(a),
+            end: s(b),
+            text: t.into(),
+            conf: None,
+        }
+    }
+
+    #[test]
+    fn phrases_match_spoken_words() {
+        assert_eq!(
+            tokens("Well-known, \"dog's\" DOG."),
+            vec!["well", "known", "dog's", "dog"]
+        );
+        let words = vec![
+            word("0", "0.3", "The"),
+            word("0.3", "0.6", "lazy"),
+            word("0.6", "0.9", "dog,"),
+            word("1", "1.2", "a"),
+            word("1.2", "1.5", "LAZY"),
+            word("1.5", "1.8", "dog."),
+            word("2", "2.4", "well-known"),
+        ];
+        assert_eq!(find_phrase(&words, "lazy dog"), vec![(1, 2), (4, 5)]);
+        assert_eq!(find_phrase(&words, "Dog, a lazy"), vec![(2, 4)]);
+        assert_eq!(find_phrase(&words, "known"), vec![(6, 6)]);
+        assert_eq!(find_phrase(&words, "well known"), vec![(6, 6)]);
+        assert!(find_phrase(&words, "cat").is_empty());
+        assert!(find_phrase(&words, " ,. ").is_empty());
+        assert!(find_phrase(&[], "dog").is_empty());
+    }
+
+    #[test]
+    fn cuts_inside_words() {
+        let words = vec![word("1", "1.5", "hello"), word("1.5", "2", "world")];
+        let m = Time::from_millis(50);
+        assert_eq!(word_cut_at(&words, s("1.2"), m).unwrap().text, "hello");
+        assert!(word_cut_at(&words, s("1.5"), m).is_none(), "between words");
+        assert!(
+            word_cut_at(&words, s("1.53"), m).is_none(),
+            "within the margin"
+        );
+        assert!(word_cut_at(&words, s("0.5"), m).is_none());
     }
 
     #[test]

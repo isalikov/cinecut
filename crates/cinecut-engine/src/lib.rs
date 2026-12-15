@@ -242,7 +242,7 @@ impl Engine {
     }
 
     fn lint_now(&self, p: &Project) -> Vec<Diagnostic> {
-        lint::lint(p, &self.cache)
+        lint::lint(p, &self.cache, self.transcriber.as_ref().map(|t| t.key()))
     }
 
     fn saved_json(&self) -> String {
@@ -272,6 +272,7 @@ impl Engine {
                 base: &self.base_dir,
                 cache: &self.cache,
                 cancel,
+                transcript_key: self.transcriber.as_ref().map(|t| t.key()),
             };
             cinecut_lang::eval_source(&base, code, &mut host)
         };
@@ -1043,8 +1044,9 @@ impl Engine {
             },
             "doctor" | "caps" => self.doctor(),
             "transcript" => self.inspect_transcript(req, cancel),
+            "search" => self.inspect_search(req),
             other => Reply::err(format!(
-                "ERR unknown query '{other}' (status, assets, asset, timeline, annotations, transcript, lint, spec, doctor)"
+                "ERR unknown query '{other}' (status, assets, asset, timeline, annotations, transcript, search, lint, spec, doctor)"
             )),
         }
     }

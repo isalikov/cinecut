@@ -310,4 +310,23 @@ fn real_whisper_finds_words_where_the_speech_is() {
         "monotonic: {words:?}"
     );
     assert!(words.iter().all(|w| w.0 <= w.1 && w.1 <= 6.0));
+
+    // phrase() on the real transcript selects exactly those words.
+    let r = e.eval(
+        "c = speech | phrase(\"lazy dog\")",
+        &EvalOpts::default(),
+        &c,
+    );
+    assert!(r.ok, "{}", r.text);
+    let clip = &e.project().clips["c"];
+    let lazy = words.iter().find(|w| w.2 == "lazy").unwrap();
+    let dog = words.iter().find(|w| w.2 == "dog").unwrap();
+    assert!(
+        (clip.src_in.as_secs_f64() - lazy.0).abs() < 0.002,
+        "{clip:?} {lazy:?}"
+    );
+    assert!(
+        (clip.src_out.as_secs_f64() - dog.1).abs() < 0.002,
+        "{clip:?} {dog:?}"
+    );
 }
