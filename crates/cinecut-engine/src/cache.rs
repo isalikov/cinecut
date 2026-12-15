@@ -4,6 +4,7 @@
 //! <cache>/v1/probe/<hash(path)>.json        path, size, mtime -> fingerprint + MediaInfo
 //! <cache>/v1/media/<fingerprint>/video-a<N>-ff<M>.json   structural video analysis
 //! <cache>/v1/media/<fingerprint>/audio-a<N>-ff<M>.json   audio analysis
+//! <cache>/v1/media/<fingerprint>/transcript-<model key>.json   speech transcript
 //! <cache>/v1/media/<fingerprint>/frames/<t>_<w>x<h>.ppm  extracted frames
 //! <cache>/v1/previews/<content_id>.mp4                   timeline previews by project state
 //! <cache>/v1/loudness/<kind>-<key>-a<N>-ff<M>.json        mix loudness (before the master
@@ -15,6 +16,7 @@
 use crate::fs::write_atomic;
 use cinecut_core::project::{MediaInfo, fnv1a64};
 use cinecut_core::time::Time;
+use cinecut_core::transcript::{TRANSCRIPT_VERSION, Transcript};
 use cinecut_perception::audio::{AUDIO_ANALYSIS_VERSION, AudioAnalysis};
 use cinecut_perception::image::Image;
 use cinecut_perception::video::{ANALYSIS_VERSION, VideoAnalysis};
@@ -176,6 +178,24 @@ impl Cache {
 
     pub fn put_audio(&self, fp: &str, a: &AudioAnalysis) -> Result<(), String> {
         Self::write_json(&self.audio_path(fp), a)
+    }
+
+    fn transcript_path(&self, fp: &str, model_key: &str) -> PathBuf {
+        let safe: String = model_key
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect();
+        self.media_dir(fp).join(format!("transcript-{safe}.json"))
+    }
+
+    /// Transcript of a source by the model with this cache key (`Transcriber::key`).
+    pub fn transcript(&self, fp: &str, model_key: &str) -> Option<Transcript> {
+        Self::read_json::<Transcript>(&self.transcript_path(fp, model_key))
+            .filter(|t| t.version == TRANSCRIPT_VERSION)
+    }
+
+    pub fn put_transcript(&self, fp: &str, model_key: &str, t: &Transcript) -> Result<(), String> {
+        Self::write_json(&self.transcript_path(fp, model_key), t)
     }
 
     fn loudness_path(&self, kind: &str, key: &str) -> PathBuf {

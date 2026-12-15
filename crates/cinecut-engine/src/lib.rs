@@ -9,6 +9,7 @@ pub mod cache;
 pub mod fs;
 pub mod host;
 pub mod lint;
+pub mod speech;
 pub mod watch;
 
 use cache::Cache;
@@ -17,7 +18,7 @@ use cinecut_core::time::Time;
 use cinecut_core::validate::{self, Diagnostic, Severity};
 use cinecut_core::{Session, plan};
 use cinecut_media::render::{self, Profile, RenderReport};
-use cinecut_media::{Backend, CancelToken, VersionCheck};
+use cinecut_media::{Backend, CancelToken, Transcriber, VersionCheck, WhisperCpp};
 use fs::FsPolicy;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -108,6 +109,9 @@ pub struct InspectReq {
     pub topic: Option<String>,
     pub limit: Option<usize>,
     pub offset: Option<usize>,
+    /// Source range for `transcript` queries.
+    pub from: Option<Value>,
+    pub to: Option<Value>,
     /// Run structural/audio analysis for `asset` queries when it is missing.
     #[serde(default)]
     pub analyze: bool,
@@ -140,6 +144,8 @@ pub struct Engine {
     base_dir: PathBuf,
     preview: Option<Artifact>,
     export: Option<Artifact>,
+    transcriber: Option<Box<dyn Transcriber>>,
+    transcriber_err: String,
 }
 
 const PROJECT_EXTS: &[&str] = &["cinecut", "json"];
@@ -157,6 +163,14 @@ impl Engine {
             .map(|b| b.caps.version.clone())
             .unwrap_or_default();
         let cache = Cache::new(cfg.cache_dir.clone(), &version);
+        let (transcriber, transcriber_err): (Option<Box<dyn Transcriber>>, String) = match &backend
+        {
+            Some(b) => match WhisperCpp::from_env(&b.ffmpeg) {
+                Ok(w) => (Some(Box::new(w)), String::new()),
+                Err(e) => (None, e),
+            },
+            None => (None, "needs FFmpeg".into()),
+        };
         let mut base_dir = cfg.base_dir.canonicalize().unwrap_or(cfg.base_dir.clone());
         let mut project = Project::new("Untitled");
         let mut project_path = None;
@@ -192,6 +206,8 @@ impl Engine {
             base_dir,
             preview: None,
             export: None,
+            transcriber,
+            transcriber_err,
         })
     }
 
@@ -1026,8 +1042,9 @@ impl Engine {
                 },
             },
             "doctor" | "caps" => self.doctor(),
+            "transcript" => self.inspect_transcript(req, cancel),
             other => Reply::err(format!(
-                "ERR unknown query '{other}' (status, assets, asset, timeline, annotations, lint, spec, doctor)"
+                "ERR unknown query '{other}' (status, assets, asset, timeline, annotations, transcript, lint, spec, doctor)"
             )),
         }
     }
@@ -1129,6 +1146,20 @@ impl Engine {
             None if a.media.audio.is_some() => t.push_str("\naudio levels: not analyzed"),
             None => {}
         }
+        if let (Some(tr), true) = (&self.transcriber, a.media.audio.is_some()) {
+            match self.cache.transcript(&a.fingerprint, tr.key()) {
+                Some(tx) => t.push_str(&format!(
+                    "\ntranscript: {} words{} by {} (inspect q=transcript)",
+                    tx.words.len(),
+                    tx.language
+                        .as_deref()
+                        .map(|l| format!(", language {l}"))
+                        .unwrap_or_default(),
+                    tx.model
+                )),
+                None => t.push_str("\ntranscript: not transcribed yet (inspect q=transcript)"),
+            }
+        }
         let notes: Vec<String> = self
             .project()
             .annotations
@@ -1148,6 +1179,33 @@ impl Engine {
             t.push_str(&format!("\nannotations: {}", notes.join("; ")));
         }
         Reply::ok(t).with_data(data)
+    }
+
+    /// Cached audio analysis of an asset, computed on first use. `true` when computed now.
+    pub(crate) fn audio_analysis(
+        &self,
+        a: &cinecut_core::Asset,
+        cancel: &CancelToken,
+    ) -> Result<(cinecut_perception::audio::AudioAnalysis, bool), String> {
+        if let Some(r) = self.cache.audio(&a.fingerprint) {
+            return Ok((r, false));
+        }
+        let au = a
+            .media
+            .audio
+            .as_ref()
+            .ok_or_else(|| format!("asset '{}' has no audio stream", a.id))?;
+        let r = cinecut_media::decode::analyze_audio(
+            self.need_backend()?,
+            Path::new(&a.path),
+            au.sample_rate,
+            au.channels,
+            a.media.duration,
+            cancel,
+        )
+        .map_err(|e| e.to_string())?;
+        self.cache.put_audio(&a.fingerprint, &r)?;
+        Ok((r, true))
     }
 
     /// Run (or reuse) structural video analysis and audio analysis for an asset.
@@ -1180,19 +1238,9 @@ impl Engine {
                 ));
             }
         }
-        if let Some(au) = &a.media.audio {
-            if self.cache.audio(&a.fingerprint).is_none() {
-                let backend = self.need_backend()?;
-                let r = cinecut_media::decode::analyze_audio(
-                    backend,
-                    Path::new(&a.path),
-                    au.sample_rate,
-                    au.channels,
-                    a.media.duration,
-                    cancel,
-                )
-                .map_err(|e| e.to_string())?;
-                self.cache.put_audio(&a.fingerprint, &r)?;
+        if a.media.audio.is_some() {
+            let (r, computed) = self.audio_analysis(&a, cancel)?;
+            if computed {
                 parts.push(format!(
                     "audio: {} windows, {} silences",
                     r.rms_db10.len(),
@@ -1258,6 +1306,13 @@ impl Engine {
                 self.backend_err
             )),
         }
+        match &self.transcriber {
+            Some(tr) => t.push_str(&format!("transcription: {}\n", tr.describe())),
+            None => t.push_str(&format!(
+                "transcription: unavailable ({})\n",
+                self.transcriber_err
+            )),
+        }
         let cache_ok = std::fs::create_dir_all(self.cache.root()).is_ok();
         t.push_str(&format!(
             "cache: {} ({})\nroots: {}",
@@ -1280,6 +1335,7 @@ impl Engine {
             "caps": self.backend.as_ref().map(|b| &b.caps),
             "ffmpeg_min": format!("{min_major}.{min_minor}"),
             "ffmpeg_version_ok": version_ok,
+            "transcriber": self.transcriber.as_ref().map(|t| t.model()),
         });
         Reply {
             ok,
@@ -1347,7 +1403,7 @@ fn ranges(r: &[(Time, Time)]) -> String {
     v.join(" ")
 }
 
-fn page(what: &str, total: usize, offset: usize, lines: Vec<String>) -> String {
+pub(crate) fn page(what: &str, total: usize, offset: usize, lines: Vec<String>) -> String {
     let shown = lines.len();
     let mut t = format!("{what}: {total}");
     if offset > 0 || shown < total {

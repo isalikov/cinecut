@@ -2,7 +2,8 @@
 //!
 //! Exact time (`time`), the versioned project model (`project`), transactional history
 //! (`history`), structural validation and analysis-free lint (`validate`), state diffs
-//! (`diff`) and backend-independent render planning (`plan`). No I/O, no processes, no
+//! (`diff`), backend-independent render planning (`plan`) and speech transcripts
+//! (`transcript`). No I/O, no processes, no
 //! media backend: everything here is deterministic and unit-testable.
 
 pub mod diff;
@@ -10,6 +11,7 @@ pub mod history;
 pub mod plan;
 pub mod project;
 pub mod time;
+pub mod transcript;
 pub mod validate;
 
 pub use history::Session;

@@ -29,7 +29,7 @@ when an item lands.
   (`FUNCTIONS`/`PIPE_OPS`, `Ev::call`/`Ev::pipe`), the GBNF if syntax changes
   (`grammar/cine_pipe.gbnf`), `docs/LANGUAGE.md`, and either `SPEC` or a topic in
   `cinecut-lang/src/lib.rs`. Keep `SPEC` under ~1.7 KB (test `spec_is_compact`); put detail in topics.
-- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1, 1,089 after P1.1, 1,110 after P1.2 and is 1,115 after P1.3
+- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1, 1,115 after P1 (P1.1–P1.3) and is 1,153 after P2.1
   (measure with `benchmarks/schema_tokens.py`); do not grow it by more than ~150 tokens per
   milestone. Prefer new `watch` modes / `inspect` queries / language functions over new tools.
 - **Verification is mandatory**: renders are probed against the plan (`media/render.rs::verify`).
@@ -145,14 +145,22 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
 
 ### P2 — Speech
 
-- [ ] **P2.1 Optional transcription backend.** Trait `Transcriber` in `cinecut-media`
+- [x] **P2.1 Optional transcription backend.** Done: `cinecut_core::transcript` (`Transcript`,
+  `Word`, `speech_regions`, `map_back`), `cinecut_media::transcribe` (`Transcriber`, `WhisperCpp`
+  with `from_env`/`new`, `parse_whisper_json`), engine `transcript()` + `set_transcriber()`,
+  cache `media/<fp>/transcript-<key>.json`, `doctor` line, and — moved here from P2.2 as the
+  first entry point — `inspect q=transcript id= from= to=`. Measured with whisper.cpp 1.9.6 /
+  `ggml-tiny.en`: after 2 s of silence whisper put the first word at 0.00 s, so measured silence
+  ≥ 1 s (0.2 s padding) is removed before transcription (first word then at 2.01 s); DTW
+  timestamps lagged up to 0.5 s and are not used (D14). Tests: stub `whisper-cli` (CI) +
+  real model gated on `CINECUT_WHISPER_MODEL` and macOS `say`. Schema 1,115 → 1,153. Original: Trait `Transcriber` in `cinecut-media`
   (`transcribe(path, range, cancel) -> Transcript { words: [{start,end,text,conf}], language, model }`).
   First implementation: whisper.cpp CLI subprocess (`whisper-cli` / `CINECUT_WHISPER` binary,
   model file via `CINECUT_WHISPER_MODEL`), audio extracted to 16 kHz mono WAV in a temp dir.
   Cache by fingerprint + model hash (`engine/cache.rs`). Absent backend → clear message, never a
   fake transcript. `cinecut doctor` reports it.
 - [ ] **P2.2 Use transcripts.** `watch mode=audio` adds transcript lines (timestamps, ≤ budget);
-  `inspect q=transcript id=asset from/to`; text search `inspect q=search text="..."` across
+  (`inspect q=transcript id=asset from/to` is done in P2.1); text search `inspect q=search text="..."` across
   transcripts and annotations; language `a | phrase("text")` → clip covering the matched words
   (error if not transcribed or ambiguous; `n=` picks the occurrence); lint `CUT_IN_SPEECH` (WARN)
   when a cut lands inside a word.

@@ -9,7 +9,7 @@ Cinecut lets an agent *look at* and *listen to* footage at a cost it controls, f
 | 0 inventory | container, duration, start offset, size, display size after rotation, frame rate (VFR flag), codec, pixel format, color tags, audio codec/rate/channels/layout, stream count, file size, fingerprint | implemented (`load`, `cinecut probe`, `inspect q=asset`) |
 | 1 structure | hard cuts → shots (start, end, representative frame, motion, mean luma); black ranges; frozen ranges; audio peak/RMS per 50 ms, silence ranges, clipped samples, integrated loudness (BS.1770-4) | implemented (`watch mode=shots`, `inspect analyze=true`, `cinecut scan`) |
 | 2 visual | contact sheets (uniform or per shot), arbitrary ranges, large single frames at exact times, configurable count/size/format | implemented (`watch`) |
-| 3 audio | waveform image with silence shading, clip markers and time axis; levels per range | implemented (`watch mode=audio`); transcripts, speakers, beats: planned (optional local whisper.cpp backend) |
+| 3 audio | waveform image with silence shading, clip markers and time axis; levels per range; word-level transcripts from an optional local whisper.cpp model | implemented (`watch mode=audio`, `inspect q=transcript`); transcript search, `phrase()`, speakers, beats: planned |
 | 4 semantic | agent-authored annotations with range, tags, confidence, method, model, evidence frames; tag/text queries | implemented (`annotate`, `inspect q=annotations`); optional vision-model auto-annotation: planned |
 | 5 deep temporal | progressive narrowing: shots → sheet of a range → frames at a cut | implemented (compose `from`/`to`/`n`/`times`) |
 | 6 timeline | everything above on the rendered composition (fit/letterbox, fades, gaps, the actual audio mix) | implemented (`target="timeline"`) |
@@ -32,9 +32,18 @@ Every tile is captioned `#i <asset|clip> MM:SS.mmm` with a second line (`shot n`
 - Black: mean ≤ 24 and std ≤ 10 for ≥ 0.1 s. Frozen: MAD ≤ 0.4 (non-black) for ≥ 1 s, starting at the first frame of the repeated picture.
 - Audio: 50 ms windows; silence = RMS < −45 dBFS for ≥ 0.4 s; clipping = samples ≥ 0.999. Loudness: K-weighting biquads derived per sample rate, 400 ms blocks with 75 % overlap, −70 LUFS absolute and −10 LU relative gates; verified against the BS.1770 calibration tone (−3.01 LKFS) and against FFmpeg `ebur128` on rendered output.
 
+## Speech transcripts (optional)
+
+Transcription is an optional backend; without it nothing is transcribed and `inspect q=transcript` says why. Setup: install whisper.cpp (`whisper-cli`, or point `CINECUT_WHISPER` at it) and set `CINECUT_WHISPER_MODEL` to a ggml model file (for example `ggml-base.en.bin` from the whisper.cpp model repository); `CINECUT_WHISPER_LANG` sets the language (default `auto`). `cinecut doctor` reports the backend, its version and the model.
+
+- `inspect q=transcript id=<asset>` transcribes on first use and caches the result per source content and model (`from`/`to` limit the lines shown; `structuredContent.words` has every word with `start`, `end`, `text`, `conf`). Every transcript records the model (`whisper.cpp 1.9.6 ggml-base.en.bin`).
+- How: FFmpeg joins the speech regions of the first audio stream into a 16 kHz mono WAV; `whisper-cli -ml 1 -sow -ojf` writes one segment per word with token probabilities (`conf` is their mean, special tokens excluded); times are mapped back to source time.
+- Long silences are not sent to the model: measured silence (the audio analysis above: RMS < −45 dBFS) of at least 1 s, kept 0.2 s short on both sides. Whisper models anchor the first timestamp at 0 after a long silence — measured with `ggml-tiny.en`: speech starting at 2.0 s came back at 0.00 s without this, at 2.01 s with it. The reply lists the skipped ranges. Very quiet speech (below −45 dBFS for a second or more) is skipped too.
+- Accuracy is the model's: on synthetic speech `ggml-tiny.en` placed word starts within about 0.1 s of the measured onsets; larger models are expected to do better but have not been measured here. Whisper's DTW token timestamps were measured lagging by up to 0.5 s on the same material and are not used.
+
 ## Cache
 
-Analyses, extracted frames and previews live in a content-addressed cache (`<root>/.cinecut-cache` by default): keyed by fingerprint + algorithm version + FFmpeg major version, so changed files or upgrades never reuse stale results, and unchanged footage is never analyzed twice.
+Analyses, transcripts, extracted frames and previews live in a content-addressed cache (`<root>/.cinecut-cache` by default): keyed by fingerprint + algorithm version + FFmpeg major version, so changed files or upgrades never reuse stale results, and unchanged footage is never analyzed twice.
 
 ## Prompt injection
 

@@ -8,7 +8,7 @@
 
 The agent is the director and editor. Cinecut provides perception, memory, editing primitives, diagnostics and rendering. It does not generate video and does not invent semantic labels.
 
-> Status: **v0.1 (Milestone 1 complete, parts of Milestones 2 and 3).** One video track with linked audio plus a music track (A2), trims, gaps, dissolves, fades, volume, loudness targets, annotations, shot/black/freeze/silence/loudness analysis, contact sheets, timeline previews, MCP + CLI. See [ROADMAP.md](ROADMAP.md) and [docs/STATUS.md](docs/STATUS.md).
+> Status: **v0.1 (Milestone 1 complete, parts of Milestones 2 and 3).** One video track with linked audio plus a music track (A2), trims, gaps, dissolves, fades, volume, loudness targets, optional word-level transcripts (whisper.cpp), annotations, shot/black/freeze/silence/loudness analysis, contact sheets, timeline previews, MCP + CLI. See [ROADMAP.md](ROADMAP.md) and [docs/STATUS.md](docs/STATUS.md).
 
 ## The loop
 
@@ -26,8 +26,10 @@ Requirements: Rust 1.87+, **FFmpeg 6.0 or newer** with FFprobe on `PATH` (or `CI
 
 ```bash
 cargo build --release          # -> target/release/cinecut (~1.8 MB)
-target/release/cinecut doctor  # checks FFmpeg version, encoders, filters, cache
+target/release/cinecut doctor  # checks FFmpeg version, encoders, filters, transcription, cache
 ```
+
+Optional speech transcripts: install whisper.cpp (`whisper-cli`) and set `CINECUT_WHISPER_MODEL=/path/to/ggml-base.en.bin`; see [docs/PERCEPTION.md](docs/PERCEPTION.md#speech-transcripts-optional).
 
 ## Quickstart (CLI)
 
@@ -59,12 +61,12 @@ Exit codes: 0 ok, 1 error, 2 usage, 3 invalid edit or lint errors, 4 FFmpeg miss
 { "mcpServers": { "cinecut": { "command": "/path/to/cinecut", "args": ["mcp", "--root", "/path/to/project", "--project", "/path/to/project/edit.cinecut"] } } }
 ```
 
-Five tools, 1,115 `o200k` tokens of schema in total (measured with `benchmarks/schema_tokens.py`; the `eval` description includes the whole language reference, 498 tokens):
+Five tools, 1,153 `o200k` tokens of schema in total (measured with `benchmarks/schema_tokens.py`; the `eval` description includes the whole language reference, 498 tokens):
 
 | tool | purpose |
 |---|---|
 | `eval` | Run Cine-Pipe atomically (any error rolls everything back); returns a delta observation; `preview=true` also renders and returns a contact sheet of the new cut |
-| `inspect` | Status, assets, one asset (+ analysis), timeline, annotations (by tag/text), lint, language topics, doctor |
+| `inspect` | Status, assets, one asset (+ analysis), timeline, annotations (by tag/text), word-level transcripts (optional whisper.cpp), lint, language topics, doctor |
 | `watch` | **Actual images**: contact sheets, per-shot storyboards, large frames at exact times, waveforms; for an asset, a clip, or the rendered timeline |
 | `tx` | checkpoint / rollback / undo / redo / save / open / new / status |
 | `export` | Render and verify an MP4 (final or preview, optionally a range) or save the project |
@@ -93,7 +95,8 @@ Why this shape and what was learned from Sculta: [docs/ARCHITECTURE.md](docs/ARC
 - Music on A2: integration tests measure each tone of the rendered mix separately (Goertzel): the bed starts at its sample position at the requested level, V1 keeps its level, linear fades read −6 dB at their midpoint, and a range render that starts inside a fade continues it.
 - Every render is probed after encoding (frame count, duration, size, rate, audio stream); a render that does not match the plan is deleted and reported, never moved into place.
 - Integrated loudness matches FFmpeg's `ebur128` filter on the demo output (−14.9 LUFS both).
-- 110 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
+- Transcripts: a stub `whisper-cli` in CI checks what whisper.cpp receives (16 kHz mono, long silences removed) and that word times map back to source time; with a real model (`CINECUT_WHISPER_MODEL`) a test finds the words of synthetic speech and the first word where the speech starts, after 2 s of silence.
+- 118 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
 
 ## Benchmarks (measured)
 
@@ -108,7 +111,7 @@ Apple M3 Pro, macOS 27.0, FFmpeg 9.0.2, release build, synthetic demo media (`sc
 | eval a 4-clip timeline (process start to saved project) | 146 ms |
 | preview render of a 13 s timeline at 640x360, verified | 0.79 s (16.4x realtime) |
 | final render, 13 s at 1280x720 libx264 crf 18, verified | 2.74 s (4.7x realtime) |
-| MCP tool schemas (`tools/list`, o200k) | 1,115 tokens |
+| MCP tool schemas (`tools/list`, o200k) | 1,153 tokens |
 
 No agent-efficiency comparison against raw FFmpeg has been run yet; the protocol for it is in [benchmarks/README.md](benchmarks/README.md).
 

@@ -13,15 +13,15 @@ const USAGE: &str = "cinecut — agent-native headless video editing engine
 
 USAGE:
   cinecut doctor                                   check FFmpeg version, encoders, filters, cache
-  cinecut spec [topic]                             Cine-Pipe reference (topics: time, lint, watch, annotations)
+  cinecut spec [topic]                             Cine-Pipe reference (topics: time, lint, watch, annotations, audio, transitions)
   cinecut init <project.cinecut> [--fps 30] [--size 1920x1080] [--name NAME]
   cinecut probe <media>...                         media inventory
   cinecut scan <media|dir>...                      inventory + shot/black/freeze/audio analysis (cached)
   cinecut watch <media|project.cinecut> --out FILE [--target ID] [--mode sheet|shots|frames|audio]
                 [--from T] [--to T] [--n N] [--size PX] [--times T,T,...]
   cinecut eval [script.cine|-] [--project P.cinecut] [--no-strict] [--preview SHEET.jpg]
-  cinecut inspect <project.cinecut> [status|assets|asset|timeline|annotations|lint|spec] [--id ID]
-                [--tag TAG] [--text TEXT] [--analyze]
+  cinecut inspect <project.cinecut> [status|assets|asset|timeline|annotations|transcript|lint|spec|doctor]
+                [--id ID] [--tag TAG] [--text TEXT] [--from T] [--to T] [--analyze]
   cinecut lint <project.cinecut>
   cinecut preview <project.cinecut> --out preview.mp4 [--from T] [--to T]
   cinecut export <project.cinecut> --out final.mp4 [--from T] [--to T]
@@ -545,6 +545,8 @@ fn run(cmd: &str, args: &Args) -> Result<(), Fail> {
                 tag: args.get("--tag").map(String::from),
                 text: args.get("--text").map(String::from),
                 topic: args.pos.get(2).cloned(),
+                from: time_value(args.get("--from")),
+                to: time_value(args.get("--to")),
                 analyze: args.has("--analyze"),
                 ..Default::default()
             };

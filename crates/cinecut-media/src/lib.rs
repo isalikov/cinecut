@@ -2,7 +2,8 @@
 //!
 //! Cinecut owns timeline semantics, validation and render planning (`cinecut-core`); this
 //! crate only executes: probing (`probe`), frame and sample decoding for perception
-//! (`decode`), and compiling/executing/verifying render plans (`render`). All processes run
+//! (`decode`), compiling/executing/verifying render plans (`render`), and optional speech
+//! transcription (`transcribe`, whisper.cpp). All processes run
 //! through `process`, which never uses a shell and enforces timeouts and cancellation.
 
 pub mod backend;
@@ -11,8 +12,10 @@ pub mod error;
 pub mod probe;
 pub mod process;
 pub mod render;
+pub mod transcribe;
 
 pub use backend::{Backend, Capabilities, MIN_FFMPEG, VersionCheck};
 pub use error::MediaError;
 pub use process::CancelToken;
 pub use render::{Profile, RenderReport};
+pub use transcribe::{Transcriber, WhisperCpp};
