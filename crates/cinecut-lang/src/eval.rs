@@ -42,6 +42,9 @@ pub trait Host {
     /// Check a `.cube` LUT allowed by the filesystem policy: its canonical path and content
     /// fingerprint (an error when it is not a readable LUT).
     fn read_lut(&mut self, path: &str) -> Result<(String, String), String>;
+    /// Beat times (source time) of an asset's audio, or `None` when its audio has not been
+    /// analyzed (empty: analyzed, no clear pulse).
+    fn beats(&mut self, asset: &Asset) -> Option<Vec<Time>>;
 }
 
 #[derive(Debug, Clone)]
@@ -81,6 +84,7 @@ pub const FUNCTIONS: &[&str] = &[
     "remove_subtitles",
     "grade",
     "lut",
+    "beat",
 ];
 pub const PIPE_OPS: &[&str] = &[
     "trim",
@@ -660,6 +664,71 @@ impl Ev<'_> {
         }
     }
 
+    /// The time of beat `n` (from 1): of an asset in source time, of a placed clip (on an
+    /// audio track or V1) in timeline time, counting the beats inside the clip.
+    fn beat(&mut self, v: Val, sp: Span, n: usize) -> Result<Val, LangError> {
+        let (asset_id, clip) = match &v {
+            Val::Asset(id) => (id.clone(), None),
+            Val::Clip(ClipVal { id: Some(id), clip }) => {
+                (clip.asset.clone(), Some((id.clone(), clip.clone())))
+            }
+            other => {
+                return Err(LangError::new(
+                    sp,
+                    format!(
+                        "beat() takes an asset or a named, placed clip, got a {}",
+                        other.kind()
+                    ),
+                ));
+            }
+        };
+        let asset = self.asset(&asset_id).clone();
+        let beats = self.host.beats(&asset).ok_or_else(|| {
+            LangError::new(
+                sp,
+                format!("beat() needs the audio analysis of '{asset_id}': inspect q=asset id={asset_id} analyze=true"),
+            )
+        })?;
+        if beats.is_empty() {
+            return Err(LangError::new(
+                sp,
+                format!("'{asset_id}' has no clear beat"),
+            ));
+        }
+        let Some((id, c)) = clip else {
+            return beats.get(n - 1).copied().map(Val::Time).ok_or_else(|| {
+                LangError::new(sp, format!("'{asset_id}' has {} beats", beats.len()))
+            });
+        };
+        // Where the clip plays on the timeline.
+        let start = if let Some(x) = self.p.audio_layout().into_iter().find(|x| x.clip == id) {
+            x.start
+        } else if let Some(x) = self
+            .p
+            .layout()
+            .into_iter()
+            .find(|x| matches!(&x.kind, cinecut_core::project::PlacedKind::Clip { clip, .. } if *clip == id))
+        {
+            self.p.settings.fps.frames_to_time(x.start)
+        } else {
+            return Err(LangError::new(
+                sp,
+                format!("'{id}' is not on the timeline: place it first (music(), timeline())"),
+            ));
+        };
+        let inside: Vec<Time> = beats
+            .into_iter()
+            .filter(|b| *b >= c.src_in && *b < c.src_out)
+            .collect();
+        let b = inside
+            .get(n - 1)
+            .copied()
+            .ok_or_else(|| LangError::new(sp, format!("'{id}' has {} beats", inside.len())))?;
+        Ok(Val::Time(start.saturating_add(
+            c.speed.timeline(b.saturating_sub(c.src_in)),
+        )))
+    }
+
     /// `grade(...)` / `lut(...)` applied to a look. `grade()` resets the grade, `grade(k=v)`
     /// changes only the values given; `lut("f.cube", mix=)` sets the LUT, `lut(mix=)` changes
     /// the mix, `lut()` removes it. A neutral result is `None`.
@@ -1145,6 +1214,16 @@ impl Ev<'_> {
                 let (v, sp) = a.req(0, "asset")?;
                 let (n, nsp) = a.req(1, "n")?;
                 self.shot(v, sp, n, nsp)
+            }
+            "beat" => {
+                a.check(2, &["of", "n"])?;
+                let (v, sp) = a.req(0, "of")?;
+                let (n, nsp) = a.req(1, "n")?;
+                let n = self.to_num(&n, nsp, "n (1 = the first beat)")?;
+                if n < 1.0 || n.fract() != 0.0 {
+                    return Err(LangError::new(nsp, "n counts beats from 1"));
+                }
+                self.beat(v, sp, n as usize)
             }
             "shots" => {
                 a.check(1, &["asset"])?;

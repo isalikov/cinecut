@@ -1606,6 +1606,19 @@ impl Engine {
                         ranges(&au.silence)
                     }
                 ));
+                match au.tempo {
+                    Some(bpm) => {
+                        let first: Vec<String> =
+                            au.beats.iter().take(8).map(|b| b.clock_short()).collect();
+                        t.push_str(&format!(
+                            "\nbeats: {bpm:.1} BPM, {} beats: {}{} (beat(x, n) gives the n-th as a time)",
+                            au.beats.len(),
+                            first.join(" "),
+                            if au.beats.len() > 8 { " …" } else { "" }
+                        ));
+                    }
+                    None => t.push_str("\nbeats: no clear pulse"),
+                }
             }
             None if a.media.audio.is_some() => t.push_str("\naudio levels: not analyzed"),
             None => {}

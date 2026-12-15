@@ -56,7 +56,8 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ⬜ Curves, colour wheels, keyframed grades, HDR output
 - ✅ Loudness normalization targets (`project(loudness=-14)`: measured mix, one gain, −1 dBFS limiter, verified export)
 - ✅ Linear keyframes for volume and overlay scale/position/opacity
-- ⬜ Easing curves, beat/music timing
+- ✅ Beat detection and `beat()` times for cutting to music
+- ⬜ Easing curves, downbeats
 - ✅ SRT/WebVTT subtitle export
 - ✅ OpenTimelineIO export (`export kind=otio`)
 - ✅ EDL (CMX3600) and FCPXML 1.10 export

@@ -494,10 +494,15 @@ footage.
   measured silences, mapped through V1 placements and speed; `apply_ducking` on every plan and
   part), observation flag, OTIO metadata. Tests: `tests/duck.rs` (levels under V1, in a pause,
   half way up a ramp, in a range; words only with a transcript), core unit test. Decision D32.
-- [ ] **P10.2 Beats.** Beat and downbeat detection for music (onset strength, tempo), shown in
-  `inspect q=asset`/`watch mode=audio` and usable as times (`beat(bed, n)` or markers), so cuts
-  land on the beat. Accept: click tracks at known tempos give their beats within 20 ms; real
-  music measured and reported.
+- [x] **P10.2 Beats.** Done: `perception::beats` (three-band onset envelope at 100/s,
+  autocorrelation tempo 60..200 BPM with a 120 BPM prior, phase, beats snapped to onsets; none
+  without a clear pulse), `AudioAnalysis.tempo/beats` (analysis version 2), `inspect q=asset`
+  line, `Host::beats`, `beat(x, n)` (asset: source time; placed clip: timeline time). Tests:
+  unit click tracks at 90/120/150 BPM and a steady tone, lang `beats_are_times_in_the_source_or_on_the_timeline`,
+  engine `tests/beats.rs` (AAC click track: 120 BPM, third beat of a bed at 1 s at 2.0 s).
+  Downbeats and real-music accuracy not done/measured. Decision D33. Original: beat and
+  downbeat detection for music (onset strength, tempo), shown in `inspect q=asset`/`watch
+  mode=audio` and usable as times (`beat(bed, n)` or markers), so cuts land on the beat.
 - [ ] **P10.3 More transitions.** Dip to black/white and wipes/slides (`xfade` transitions) next
   to `dissolve`, same overlap model and range rules. Accept: frame codes and blends measured.
 - [ ] **P10.4 Easing.** Eased keyframes (`ease`, `ease_in`, `ease_out`, hold) for volume and

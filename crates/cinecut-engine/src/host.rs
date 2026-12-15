@@ -66,6 +66,10 @@ impl cinecut_lang::Host for EngineHost<'_> {
             .map(|v| v.shots.iter().map(|s| (s.start, s.end)).collect())
     }
 
+    fn beats(&mut self, asset: &Asset) -> Option<Vec<Time>> {
+        self.cache.audio(&asset.fingerprint).map(|a| a.beats)
+    }
+
     fn transcript(&mut self, asset: &Asset) -> Option<Transcript> {
         self.cache
             .transcript(&asset.fingerprint, self.transcript_key?)

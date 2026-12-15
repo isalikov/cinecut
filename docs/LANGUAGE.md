@@ -66,6 +66,7 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 | `grade(exposure=, contrast=, saturation=, temp=, tint=)` / `lut("file.cube", mix=)` | grade / LUT of the whole frame (after overlays, before titles); see [Colour](#colour) |
 | `lint_policy(min_clip=, ignore=["CODE"...])` | configure lint |
 | `dur(x)`, `dur()`, `shots(asset)` | queries (reported as notes) |
+| `beat(x, n)` | the n-th beat (from 1): of an asset in source time, of a placed clip (a bed on A2..A9, a V1 clip) in timeline time, counting the beats inside the clip; needs the audio analysis |
 
 ## Operations (pipes)
 
@@ -212,6 +213,7 @@ remove_music(bed)                                                      # off its
 - A bed plays its exact source range, sample-accurate (no frame rounding). Fades are linear over the item's full length and keep their shape when a range render starts inside a fade.
 - A2 is added to the V1 audio without normalization: levels add, V1 is not turned down.
 - `duck=-12db` turns the bed down by 12 dB while V1 is heard, with linear ramps of `duck_fade` (default 0.25 s) before and after; pauses shorter than two ramps keep it down. "Heard" is the words of a V1 clip's source when it is transcribed (pauses under 0.5 s bridged), otherwise its sound outside measured silences (RMS below −45 dBFS for 0.4 s or more; the audio analysis runs at render time when it is missing); muted clips do not count. The envelope becomes the bed's volume keyframes when a render is planned, so ranges continue it exactly; `duck=false` turns it off (`BAD_DUCK`: −60..0 dB, ramps 0..5 s).
+- `beat(bed, n)` is the timeline time of the bed's n-th beat (beats come from the audio analysis: `inspect q=asset id=song analyze=true` lists the tempo and the first beats), so cuts and markers can land on the music: `marker(beat(bed, 17), "drop")`.
 - Tracks `A2`..`A9` are mixed together; beds on different tracks may overlap, so two beds crossfade with `fade_out` on one and `fade_in` on the other track. `music(..., track=)` moves a bed between tracks.
 - Rules (validated): items on one track must not overlap (`AUDIO_OVERLAP`); audio track ids are `A2`..`A9` (`BAD_TRACK`); the source needs an audio stream (`NO_AUDIO_STREAM`); `at` must not be negative; audio past the timeline end is cut (`AUDIO_PAST_END`, info).
 - Bound to a name, re-running `bed = music(...)` updates the clip and its position. Options go inside `music()`; piping `music(...)` into another operation is an error. The empty A2 track disappears, so adding and removing music returns the project to the identical state.

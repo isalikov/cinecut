@@ -7,6 +7,7 @@
 //! deterministic and unit-testable.
 
 pub mod audio;
+pub mod beats;
 pub mod encode;
 pub mod image;
 pub mod look;

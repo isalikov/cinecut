@@ -9,7 +9,8 @@ use crate::image::{ACCENT, BG, DIM, Image, PANEL, TEXT, fit_text};
 use cinecut_core::time::Time;
 use serde::{Deserialize, Serialize};
 
-pub const AUDIO_ANALYSIS_VERSION: u32 = 1;
+/// 2: tempo and beats.
+pub const AUDIO_ANALYSIS_VERSION: u32 = 2;
 const FLOOR_DB10: i16 = -1200;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -29,6 +30,12 @@ pub struct AudioAnalysis {
     pub lufs: Option<f32>,
     pub clipped_samples: u64,
     pub silence: Vec<(Time, Time)>,
+    /// Tempo in BPM, when the audio has a clear pulse (`beats`).
+    #[serde(default)]
+    pub tempo: Option<f32>,
+    /// Beat times (source time), empty without a pulse.
+    #[serde(default)]
+    pub beats: Vec<Time>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -128,6 +135,7 @@ pub struct AudioAnalyzer {
     s_count: u64,
     s_acc: f64,
     sub_powers: Vec<f64>,
+    onsets: crate::beats::Onsets,
 }
 
 impl AudioAnalyzer {
@@ -160,6 +168,7 @@ impl AudioAnalyzer {
             s_count: 0,
             s_acc: 0.0,
             sub_powers: Vec::new(),
+            onsets: crate::beats::Onsets::new(sr),
         }
     }
 
@@ -183,6 +192,7 @@ impl AudioAnalyzer {
                 kpow += self.weights[c] * y * y;
             }
             mix /= self.ch as f64;
+            self.onsets.push(mix);
             self.w_sq += mix * mix;
             self.w_count += 1;
             self.s_acc += kpow;
@@ -235,7 +245,13 @@ impl AudioAnalyzer {
                 _ => {}
             }
         }
+        let (tempo, beats) = match crate::beats::track(&self.onsets.envelope) {
+            Some((t, b)) => (Some(t), b),
+            None => (None, Vec::new()),
+        };
         AudioAnalysis {
+            tempo,
+            beats,
             version: AUDIO_ANALYSIS_VERSION,
             sample_rate: self.sr,
             channels: self.ch as u32,

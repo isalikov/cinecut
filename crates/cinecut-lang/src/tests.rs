@@ -117,6 +117,12 @@ impl Host for FakeHost {
         }
     }
 
+    fn beats(&mut self, asset: &Asset) -> Option<Vec<Time>> {
+        // Songs have a beat every half second from 0.25 s once analyzed.
+        (self.analyzed && asset.path.contains("song"))
+            .then(|| (0..40).map(|k| Time::from_millis(250 + 500 * k)).collect())
+    }
+
     fn read_lut(&mut self, path: &str) -> Result<(String, String), String> {
         match path {
             "look.cube" => Ok(("/media/look.cube".into(), "fp-look".into())),
@@ -1432,5 +1438,39 @@ fn music_goes_on_audio_tracks_a2_to_a9() {
         run(&format!("{BED}\nx = music(song, track=\"A10\")"))
             .unwrap_err()
             .contains("A2..A9")
+    );
+}
+
+#[test]
+fn beats_are_times_in_the_source_or_on_the_timeline() {
+    // The fake host's songs beat every 0.5 s from 0.25 s.
+    let src = format!("{BED}\nb3 = beat(song, 3)\nt1 = beat(bed, 1)\nt3 = beat(bed, 3)");
+    let p = run(&src).unwrap().project;
+    let time = |name: &str| match &p.values[name] {
+        Scalar::Time(t) => *t,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        time("b3"),
+        Time::from_millis(1250),
+        "source time of the 3rd beat"
+    );
+    // bed plays song from 5 s at 2 s: its first beat (5.25 s) is at 2.25 s on the timeline.
+    assert_eq!(time("t1"), Time::from_millis(2250));
+    assert_eq!(time("t3"), Time::from_millis(3250));
+    let mut host = FakeHost::new();
+    host.analyzed = false;
+    let e = eval_source(
+        &Project::new("t"),
+        &format!("{BED}\nx = beat(song, 1)"),
+        &mut host,
+    )
+    .unwrap_err();
+    assert!(e.to_string().contains("analyze=true"), "{e}");
+    assert!(run(&format!("{BED}\nx = beat(song, 0)")).is_err());
+    assert!(
+        run(&format!("{BED}\nx = beat(song, 100)"))
+            .unwrap_err()
+            .contains("has 40 beats")
     );
 }

@@ -60,7 +60,7 @@ Time: 2.5s 500ms 48f (frames) 1.5min 01:15.5; bare numbers = seconds; ranges [fr
 a = load("a.mp4")   import (never modifies sources)
 c = a | trim(from, to)   source time; trim(from, dur=3s); on a clip: clip-relative
 c = a | shot(3)   3rd shot (needs watch mode="shots")
-c = a | phrase("lazy dog", n=2)   spoken words (needs inspect q=transcript)
+c = a | phrase("lazy dog", n=2)   spoken words (needs a transcript)
 | mute | volume(-6db) | volume(keys=[(0s,-20db),(2s,0db)]) | fade_in(0.5s) | fade_out(1s) | speed(2) | trim_in(+0.5s) | trim_out(-1s) | grade(exposure=1) | lut("x.cube")
 timeline(c1, gap(1s), c2, dissolve(0.5s), c3)   set V1 (asset = whole file); append(c3) insert(c, after=|before=|at=N) remove(c|N) split(c, at=1s) roll(a, b, 5f) slip(c, 5f)
 s = sequence(a, b)   nested, used like a clip on V1
@@ -71,7 +71,7 @@ subtitles("x.srt") or subtitles(from=a)   burned-in cues; export kind=subtitles
 annotate(a, from, to, "text", tags=[...])   annotate(c, "text")
 marker(12s, "drop")   later: at=marker("drop")
 project("Name", fps=30, size=(1920,1080), loudness=-14)   lint_policy(ignore=["GAP"])   del("name")
-dur(x) shots(a); t0 = 12.4s persists; + - * / on times
+dur(x) shots(a) beat(bed, 4); t0 = 12.4s persists; + - * / on times
 Re-assigning a name updates it in place. V1 is magnetic: clips butt together, gap() inserts black+silence, dissolve(d) overlaps neighbours by d; V2+, A2, T1 are positioned. Topics: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays, editing, color."#;
 
 /// Progressive documentation topics.
@@ -152,6 +152,7 @@ Query with inspect(q="annotations", tag="best") or text="room"; notes other proj
 const TOPIC_AUDIO: &str = r#"Audio tracks: V1 clips carry their source audio (A1); A2..A9 hold music and ambience, mixed together.
 bed = music(source, at=0s, volume=-18db, fade_in=1s, fade_out=2s, track="A2")
 - duck=-12db (duck_fade=0.25s): the bed is turned down while V1 is heard — under the words of transcribed clips, otherwise wherever V1 sound is above -45 dBFS — with linear ramps; pauses under two ramps keep it down. Computed at render time (analysis runs if missing). duck=false turns it off. BAD_DUCK: -60..0 dB, ramp 0..5s.
+- beat(x, n): the n-th beat (from 1) of an asset in source time, or of a placed clip (a bed, a V1 clip) in timeline time, counting the beats inside the clip; needs the audio analysis (inspect q=asset id=song analyze=true lists tempo and beats). Cut on the beat: c = a | trim(0, beat(bed, 9) - 1s), marker(beat(bed, 17), "drop").
 - track: A2 (default) .. A9. Beds on different tracks may overlap (crossfade two beds: fade_out on one, fade_in on the other track); music(..., track="A3") moves a bed.
 - source: an asset (its whole audio stream) or a clip (song | trim(30s, 60s)). A clip keeps its own volume()/fades unless volume=/fade_in=/fade_out= are given; otherwise the bed sits at -18 dB.
 - at: timeline time of the bed's first sample. A2 items are positioned, not magnetic: V1 edits never move them.
