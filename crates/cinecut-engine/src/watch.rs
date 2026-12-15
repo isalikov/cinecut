@@ -80,6 +80,9 @@ struct Shot {
     meta: Value,
 }
 
+/// Frame-cache key of frames read from a proxy (`decode::Look::key` is 0 or a hash).
+const PROXY_FRAMES: u64 = 1;
+
 impl WatchReq {
     /// The rendered timeline is watched: needs a preview render (otherwise only sources are
     /// read, see `Engine::snapshot`).
@@ -308,6 +311,15 @@ impl Engine {
         if picks.is_empty() {
             return Err("no frames in the requested range".into());
         }
+        // A heavy source without a proxy: say how to make looking at it cheaper.
+        let heavy_hint = match &subject {
+            Subject::Source { id, .. } => self.project().assets.get(id).and_then(|a| {
+                (crate::proxy::is_heavy(a) && self.proxy_of(a).is_none()).then(|| {
+                    format!("note: '{id}' is decoded at full size; inspect q=proxy id={id} makes a 720p proxy that watch, analysis and previews read instead")
+                })
+            }),
+            Subject::Timeline => None,
+        };
         // 2. Resolve the file to decode and the label of every pick.
         let (file, dw, dh, origin, source, title) = match subject {
             Subject::Source {
@@ -452,15 +464,29 @@ impl Engine {
         let (w, h) = fit_size(dw, dh, want, want);
         let times: Vec<Time> = picks.iter().map(|p| origin.saturating_add(p.t)).collect();
         // Source frames are converted as renders convert them (the preview render is BT.709
-        // and tagged, so it needs nothing).
-        let look = match (&source, self.backend()) {
-            (Some((_, picture)), Some(b)) => decode::Look::of(b, picture),
-            _ => decode::Look::default(),
+        // and tagged, so it needs nothing); a proxy is converted already and is read when the
+        // frames fit into it.
+        let proxy = source.as_ref().and_then(|(fp, _)| {
+            let p = self.cache().media_path(fp).join(format!(
+                "proxy-v{}.mp4",
+                cinecut_media::proxy::PROXY_VERSION
+            ));
+            let (pw, ph) = cinecut_media::proxy::proxy_size((dw, dh));
+            (p.is_file() && w <= pw && h <= ph).then_some(p)
+        });
+        let (file, look, look_key) = match (&proxy, &source, self.backend()) {
+            (Some(p), _, _) => (p.clone(), decode::Look::default(), PROXY_FRAMES),
+            (None, Some((_, picture)), Some(b)) => {
+                let l = decode::Look::of(b, picture);
+                let k = l.key();
+                (file, l, k)
+            }
+            _ => (file, decode::Look::default(), 0),
         };
         let fingerprint = source.as_ref().map(|(fp, _)| fp);
         let mut frames: Vec<Option<Image>> = times
             .iter()
-            .map(|t| fingerprint.and_then(|fp| self.cache().frame(fp, *t, w, h, look.key())))
+            .map(|t| fingerprint.and_then(|fp| self.cache().frame(fp, *t, w, h, look_key)))
             .collect();
         let missing: Vec<usize> = (0..frames.len()).filter(|i| frames[*i].is_none()).collect();
         if !missing.is_empty() {
@@ -472,7 +498,7 @@ impl Engine {
                 match r {
                     Ok(img) => {
                         if let Some(fp) = fingerprint {
-                            self.cache().put_frame(fp, times[*k], look.key(), &img);
+                            self.cache().put_frame(fp, times[*k], look_key, &img);
                         }
                         frames[*k] = Some(img);
                     }
@@ -522,6 +548,7 @@ impl Engine {
         if let Some(note) = analysis_note {
             lines.push(note);
         }
+        lines.extend(heavy_hint);
         let data = json!({ "target": req.target, "mode": mode, "frames": meta });
         Ok(Reply {
             ok: true,

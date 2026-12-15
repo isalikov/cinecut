@@ -477,7 +477,7 @@ The first session on real footage hit these; order agreed with the user.
   overlapping beds on different tracks, crossfades between beds on one track; mix and lint
   per track. Accept: tones of overlapping beds measured in the mix at their levels, a crossfade
   measured at its midpoint, ranges continue both; exports map the tracks.
-- [ ] **P9.4 Proxies.** Cinecut makes light proxies (e.g. 1280 px H.264 all-intra, cached by
+- [x] **P9.4 Proxies.** Done: `media::proxy` (`make_proxy`: the render's source conversions, fit into 1280x720, H.264 `-g 12 -bf 0`, passthrough timestamps, AAC; temp file then rename), engine `proxy.rs` (`inspect q=proxy id=`, cached at `<cache>/v1/media/<fp>/proxy-v1.mp4`, `use_proxies` on preview plans, `is_heavy`), analysis and watch source frames read the proxy, `RenderReport.proxies`, lint `HEAVY_SOURCE` + watch hint, CLI/MCP `proxy` query. Built on request, not automatically (D31). Tests: `tests/proxy.rs`, unit `proxies_fit_into_720p`; measured on 4K 10-bit HEVC (VERIFICATION.md). Schema 1,354 → 1,369. Original: Cinecut makes light proxies (e.g. 1280 px H.264 all-intra, cached by
   fingerprint) for heavy sources (4K, 10-bit HEVC) on demand, uses them for analysis, `watch`
   and previews, and the originals for final renders. Accept: the same shots/frames from proxy
   and original within measured tolerances; preview and analysis faster on 4K HEVC (measured);

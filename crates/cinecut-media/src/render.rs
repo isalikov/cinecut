@@ -62,6 +62,8 @@ pub struct RenderReport {
     pub gain_db: Option<f64>,
     /// FFmpeg runs whose pictures and sound were joined into the file (1: rendered whole).
     pub parts: usize,
+    /// Inputs read from proxies (previews only; set by the engine).
+    pub proxies: usize,
 }
 
 impl RenderReport {
@@ -174,7 +176,7 @@ fn setpts(speed: Speed, off: Time) -> String {
 }
 
 /// Stretch non-square pixels to the display size (before any fitting).
-fn stretch(p: &SourcePicture) -> String {
+pub(crate) fn stretch(p: &SourcePicture) -> String {
     match p.stretch {
         Some((w, h)) => format!("scale={w}:{h}:flags=bicubic,setsar=1,"),
         None => String::new(),
@@ -183,7 +185,7 @@ fn stretch(p: &SourcePicture) -> String {
 
 /// Conversion options for a fitting `scale`: BT.601 values to the BT.709 matrix, full range
 /// to limited range.
-fn convert(p: &SourcePicture) -> String {
+pub(crate) fn convert(p: &SourcePicture) -> String {
     let mut o = String::new();
     if p.bt601 {
         o.push_str(":in_color_matrix=bt601:out_color_matrix=bt709");
@@ -196,7 +198,8 @@ fn convert(p: &SourcePicture) -> String {
 
 /// Labels converted frames as SDR BT.709, limited range. Every picture entering the joins
 /// and overlays carries it, so no FFmpeg version converts between them on its own.
-const SDR709: &str = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv";
+pub(crate) const SDR709: &str =
+    "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv";
 
 /// Baked looks of a render: one 3D `.cube` per distinct look (`Look::key`).
 pub type LookFiles = std::collections::BTreeMap<String, PathBuf>;
@@ -1400,6 +1403,7 @@ pub fn verify(
         peak_db: None,
         gain_db: None,
         parts: 1,
+        proxies: 0,
     };
     if report.ok() {
         Ok(report)

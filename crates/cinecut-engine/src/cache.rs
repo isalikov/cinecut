@@ -162,6 +162,11 @@ impl Cache {
             .map(|fp| fp == fingerprint)
     }
 
+    /// The directory of one source's cached results.
+    pub fn media_path(&self, fingerprint: &str) -> PathBuf {
+        self.media_dir(fingerprint)
+    }
+
     fn media_dir(&self, fingerprint: &str) -> PathBuf {
         let safe: String = fingerprint
             .chars()

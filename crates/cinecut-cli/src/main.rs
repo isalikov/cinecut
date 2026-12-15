@@ -20,7 +20,7 @@ USAGE:
   cinecut watch <media|project.cinecut> --out FILE [--target ID] [--mode sheet|shots|frames|audio]
                 [--from T] [--to T] [--n N] [--size PX] [--times T,T,...]
   cinecut eval [script.cine|-] [--project P.cinecut] [--no-strict] [--preview SHEET.jpg]
-  cinecut inspect <project.cinecut> [status|assets|asset|timeline|annotations|transcript|lint|spec|doctor]
+  cinecut inspect <project.cinecut> [status|assets|asset|timeline|annotations|transcript|proxy|lint|spec|doctor]
                 [--id ID] [--tag TAG] [--text TEXT] [--from T] [--to T] [--analyze]
   cinecut lint <project.cinecut>
   cinecut preview <project.cinecut> --out preview.mp4 [--from T] [--to T]

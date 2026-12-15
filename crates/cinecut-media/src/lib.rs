@@ -11,6 +11,7 @@ pub mod decode;
 pub mod error;
 pub mod probe;
 pub mod process;
+pub mod proxy;
 pub mod render;
 mod tmp;
 pub mod transcribe;

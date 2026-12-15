@@ -52,8 +52,10 @@ acceptance criteria is **[docs/PLAN.md](PLAN.md)** — start there.
 
 - P9.3: audio tracks A2..A9 — `music(..., track="A3")` (moves a bed between tracks), overlaps allowed across tracks (a crossfade is fade_out on one, fade_in on another), `remove_music` on every track, observation line per track, OTIO track per audio track, FCPXML lanes −1..−8, EDL A2 only. MCP schema 1,354 tokens.
 
+- P9.4: proxies — `inspect q=proxy id=` builds a 720p H.264 copy of a source as renders see it (conversions applied, SDR BT.709, key frame every 12 frames, no B-frames, AAC), cached by fingerprint; watch source frames (when they fit), analysis and previews read it (`from proxies (N inputs)`), exports the original; lint `HEAVY_SOURCE` and a watch hint for heavy sources without one. Measured on 20 s of 4K 10-bit HEVC: about 5x faster sheets, analysis and previews after a 3.3 s build. MCP schema 1,369 tokens. Decision D31.
+
 ## Next
-- P9.4 (proxies); P8.1 (agent benchmark against raw FFmpeg) needs properly licensed real footage with reference annotations from the user; everything before it in docs/PLAN.md is done.
+- P8.1 (agent benchmark against raw FFmpeg) needs properly licensed real footage with reference annotations from the user; everything before it in docs/PLAN.md is done.
 - Releases: bump `version` in Cargo.toml, then tag `vX.Y.Z` with a descriptive annotation (it becomes the release text); the tag must match `cinecut --version`.
 - CI notes: macOS jobs are sometimes left without a runner and cancelled after exactly 15 min with zero steps (83efdc5, 1009193, dbb87ad, fdbeeb1, d9958cf) — infrastructure, not code, and worst with several macOS jobs at once; the release workflow therefore builds both macOS targets in one job, and CI skips pushes that only change the release workflow. Unauthenticated GitHub API: 60 requests per hour — poll sparingly. `SPEC` has 12 bytes left: consolidate before adding lines (move examples into topics).
 - For the real whisper test: `brew install whisper-cpp`, download `ggml-tiny.en.bin`, set `CINECUT_WHISPER_MODEL`.

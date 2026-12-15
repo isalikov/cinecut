@@ -10,6 +10,7 @@ pub mod fs;
 pub mod history;
 pub mod host;
 pub mod lint;
+pub mod proxy;
 pub mod speech;
 pub mod watch;
 
@@ -1024,8 +1025,17 @@ impl Engine {
                 }
             }
         }
+        // Previews read proxies where they exist; exports never do.
+        let mut proxies = 0;
+        if profile == Profile::Preview {
+            proxies = self.use_proxies(&snapshot, &mut plan);
+            for p in &mut parts {
+                self.use_proxies(&snapshot, p);
+            }
+        }
         let mut report = render::render_parts(backend, &plan, &parts, profile, out, cancel)
             .map_err(|e| e.to_string())?;
+        report.proxies = proxies;
         if let Some(t) = target {
             let measure = |plan: &plan::RenderPlan| {
                 cinecut_media::decode::analyze_audio(
@@ -1470,8 +1480,9 @@ impl Engine {
             "doctor" | "caps" => self.doctor(),
             "transcript" => self.inspect_transcript(req, cancel),
             "search" => self.inspect_search(req),
+            "proxy" => self.inspect_proxy(req.id.as_deref(), cancel),
             other => Reply::err(format!(
-                "ERR unknown query '{other}' (status, assets, asset, timeline, annotations, transcript, search, lint, spec, doctor)"
+                "ERR unknown query '{other}' (status, assets, asset, timeline, annotations, transcript, search, proxy, lint, spec, doctor)"
             )),
         }
     }
@@ -1666,14 +1677,29 @@ impl Engine {
         let t0 = std::time::Instant::now();
         if let Some(v) = &a.media.video {
             if self.cache.video(&a.fingerprint).is_none() {
+                let proxy = self.proxy_of(&a);
                 let backend = self.need_backend()?;
-                let hw = backend
-                    .caps
-                    .analysis_hwaccel(&v.codec, v.pix_fmt.as_deref());
+                // A proxy is H.264 at 720p, timed from 0 like Cinecut's source time.
+                let (file, origin, hw, display) = match &proxy {
+                    Some(p) => (
+                        p.clone(),
+                        Time::ZERO,
+                        None,
+                        cinecut_media::proxy::proxy_size((v.display_width, v.display_height)),
+                    ),
+                    None => (
+                        PathBuf::from(&a.path),
+                        a.media.start,
+                        backend
+                            .caps
+                            .analysis_hwaccel(&v.codec, v.pix_fmt.as_deref()),
+                        (v.display_width, v.display_height),
+                    ),
+                };
                 let r = cinecut_media::decode::analyze_video(
                     backend,
-                    Path::new(&a.path),
-                    a.media.start,
+                    &file,
+                    origin,
                     a.video_duration(),
                     v.rate,
                     hw,
@@ -1683,11 +1709,14 @@ impl Engine {
                 let mut r = r;
                 cinecut_media::decode::measure_sharpness(
                     backend,
-                    Path::new(&a.path),
+                    &file,
                     &mut r.shots,
-                    (v.display_width, v.display_height),
+                    display,
                     cancel,
                 );
+                if proxy.is_some() {
+                    parts.push("from its proxy".to_string());
+                }
                 self.cache.put_video(&a.fingerprint, &r)?;
                 parts.push(format!(
                     "video: {} frames, {} shots",
@@ -2176,6 +2205,11 @@ pub fn report_line(r: &RenderReport) -> String {
         format!(" in {} parts, joined and", r.parts)
     } else {
         String::new()
+    };
+    let parts = if r.proxies > 0 {
+        format!(" from proxies ({} inputs){parts}", r.proxies)
+    } else {
+        parts
     };
     format!(
         "rendered {} {}x{} {} frames {} audio {}Hz {:.1} MB in {} ms ({}){parts} verified{loud}",

@@ -49,7 +49,8 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ⬜ Revision-aware incremental render planning
 
 ## Milestone 4 — Professional workflow ⬜
-- ⬜ Proxy media, segment render cache
+- ✅ Proxies of heavy sources for watch, analysis and previews (`inspect q=proxy`)
+- ⬜ Segment render cache
 - ✅ Colour management for SDR BT.709 output: renders tagged BT.709, BT.601 and full-range sources converted, HDR (PQ/HLG) tone-mapped with `zscale`, non-square pixels honoured; `watch` shows sources the same way
 - ✅ Colour grading (`grade()`: exposure, contrast, saturation, temperature, tint) and `.cube` LUTs on clips and on the whole frame
 - ⬜ Curves, colour wheels, keyframed grades, HDR output

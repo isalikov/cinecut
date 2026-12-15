@@ -58,9 +58,9 @@ pub fn tools() -> Value {
         },
         {
             "name": "inspect",
-            "description": "Read state without changing it. q: status|assets|asset (id, analyze=true runs shot/audio analysis)|timeline|annotations (id=asset, tag, text)|transcript (id, from/to; whisper.cpp on first use, if configured)|search (text: transcripts, annotations)|lint|spec (topic)|doctor. limit/offset paginate.",
+            "description": "Read state without changing it. q: status|assets|asset (id, analyze=true runs shot/audio analysis)|timeline|annotations (id=asset, tag, text)|transcript (id, from/to; whisper.cpp on first use, if configured)|search (text: transcripts, annotations)|proxy (id: 720p copy for watch/previews)|lint|spec (topic)|doctor. limit/offset paginate.",
             "inputSchema": { "type": "object", "properties": {
-                "q": { "type": "string", "enum": ["status", "assets", "asset", "timeline", "annotations", "transcript", "search", "lint", "spec", "doctor"] },
+                "q": { "type": "string", "enum": ["status", "assets", "asset", "timeline", "annotations", "transcript", "search", "proxy", "lint", "spec", "doctor"] },
                 "id": { "type": "string" }, "tag": { "type": "string" }, "text": { "type": "string" }, "topic": { "type": "string" },
                 "from": time, "to": time,
                 "analyze": { "type": "boolean" }, "limit": { "type": "integer" }, "offset": { "type": "integer" }

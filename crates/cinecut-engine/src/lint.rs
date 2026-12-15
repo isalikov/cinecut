@@ -116,6 +116,33 @@ pub fn lint(
             ));
         }
     }
+    // Heavy sources on video tracks without a proxy.
+    let layout = p.layout();
+    let mut heavy: Vec<&str> = layout
+        .iter()
+        .filter_map(|x| match &x.kind {
+            PlacedKind::Clip { asset, .. } => Some(asset.as_str()),
+            _ => None,
+        })
+        .chain(overlays.iter().map(|o| o.asset.as_str()))
+        .collect();
+    heavy.sort_unstable();
+    heavy.dedup();
+    for id in heavy {
+        let Some(a) = p.assets.get(id) else { continue };
+        let proxy = cache.media_path(&a.fingerprint).join(format!(
+            "proxy-v{}.mp4",
+            cinecut_media::proxy::PROXY_VERSION
+        ));
+        if crate::proxy::is_heavy(a) && !proxy.is_file() {
+            out.push(Diagnostic::new(
+                Severity::Info,
+                "HEAVY_SOURCE",
+                a.id.clone(),
+                format!("'{}' is heavy to decode; inspect q=proxy id={} makes a 720p proxy for watch, analysis and previews (exports keep the original)", a.file_name(), a.id),
+            ));
+        }
+    }
     for a in p.assets.values() {
         let path = Path::new(&a.path);
         if !path.is_file() {
