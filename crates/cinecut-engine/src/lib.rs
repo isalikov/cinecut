@@ -428,6 +428,9 @@ impl Engine {
         let clips = count(|k| matches!(k, PlacedKind::Clip { .. }));
         let gaps = count(|k| matches!(k, PlacedKind::Gap));
         let dissolves = count(|k| matches!(k, PlacedKind::Transition { .. }));
+        let only_dissolves = layout.iter().all(|x| {
+            !matches!(x.kind, PlacedKind::Transition { kind, .. } if kind != cinecut_core::project::TransitionKind::Dissolve)
+        });
         let total = layout.last().map(|x| x.end()).unwrap_or(0);
         let music = p.audio_layout().len();
         let titles = p.title_layout().len();
@@ -449,7 +452,12 @@ impl Engine {
             },
             if dissolves > 0 {
                 format!(
-                    ", {dissolves} dissolve{}",
+                    ", {dissolves} {}{}",
+                    if only_dissolves {
+                        "dissolve"
+                    } else {
+                        "transition"
+                    },
                     if dissolves == 1 { "" } else { "s" }
                 )
             } else {

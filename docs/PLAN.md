@@ -503,8 +503,12 @@ footage.
   Downbeats and real-music accuracy not done/measured. Decision D33. Original: beat and
   downbeat detection for music (onset strength, tempo), shown in `inspect q=asset`/`watch
   mode=audio` and usable as times (`beat(bed, n)` or markers), so cuts land on the beat.
-- [ ] **P10.3 More transitions.** Dip to black/white and wipes/slides (`xfade` transitions) next
-  to `dissolve`, same overlap model and range rules. Accept: frame codes and blends measured.
+- [x] **P10.3 More transitions.** Done: `dip(d, color=)`, `wipe(d, dir=)`, `slide(d, dir=)` next
+  to `dissolve`; `TransitionKind` (11 kinds, `xfade`, `dip`), `Segment.transition`; wipes and
+  slides via `xfade`, dips as symmetric linear fades (trim + fade + concat); OTIO
+  `Custom_Transition` with the kind, EDL/FCPXML as named dissolves. Tests:
+  `dips_wipes_and_slides_draw_their_frames` (frame colours at a quarter and the middle of each
+  kind, frame counts), lang `dips_wipes_and_slides_are_transitions`. Decision D34.
 - [ ] **P10.4 Easing.** Eased keyframes (`ease`, `ease_in`, `ease_out`, hold) for volume and
   overlay keys. Accept: values at known times on rendered output.
 - [ ] **P10.5 Segment render cache.** Reuse rendered parts of previews whose plans did not

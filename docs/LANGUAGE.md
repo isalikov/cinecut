@@ -43,7 +43,7 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 |---|---|
 | `project(name?, fps=, size=(w,h), sample_rate=, loudness=)` | timeline settings (`fps` accepts `30`, `29.97`, `"30000/1001"`; `loudness` is a target in LUFS or `false`, see [Loudness](#loudness-target)) |
 | `load(path)` | import a media file (relative to the project file / working dir; must be inside `--root`) |
-| `timeline(items...)` | replace V1 with items in order; items are clips, assets (whole file), `gap(d)`, `dissolve(d)` or lists |
+| `timeline(items...)` | replace V1 with items in order; items are clips, assets (whole file), `gap(d)`, transitions (`dissolve(d)`, `dip`, `wipe`, `slide`) or lists |
 | `append(items...)` | add to the end |
 | `insert(item, at=N \| before=clip \| after=clip)` | insert (1-based `at`) |
 | `remove(clip \| N)` | remove every use of a clip on V1 and the overlay tracks, or the V1 item at position N (the clip stays in the project); a removed clip takes the dissolves touching it along |
@@ -53,7 +53,7 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 | `roll(a, b, d)` | move the cut between adjacent V1 clips by `d` (timeline length stays); see [Edits relative to the cut](#edits-relative-to-the-cut) |
 | `slip(clip, d)` | play a clip's source `d` later (in and out together; length and position stay) |
 | `split(clip, at=d)` | cut a named clip `d` after its start (timeline time, rounded to a frame) into `clip_a` and `clip_b`, which replace it on every track; see [Split](#split) |
-| `dissolve(d)` | a cross-dissolve of length `d`, used as an item between two clips; see [Dissolves](#dissolves) |
+| `dissolve(d)`, `dip(d, color="black")`, `wipe(d, dir="left")`, `slide(d, dir="left")` | a transition of length `d`, used as an item between two clips; see [Dissolves and other transitions](#dissolves-and-other-transitions) |
 | `music(source, at=0s, volume=-18db, fade_in=, fade_out=, track="A2", duck=, duck_fade=0.25s)` | place a clip on an audio track (`A2`..`A9`) at timeline time `at` (`source`: an asset = its whole audio, or a clip); see [Audio tracks](#audio-tracks-a2a9) |
 | `remove_music(clip)` / `remove_music()` | take a clip off its audio track (the clip stays in the project) / clear every audio track |
 | `place(source, at=0s, track="V2")` | put a clip (an asset = the whole file) on an overlay video track `V2`..`V9` at timeline time `at`; see [Overlay tracks](#overlay-tracks-v2v9) |
@@ -180,20 +180,30 @@ pip  = place(cam | trim(5s, 12s) | transform(scale=[(0s, 0.2), (1s, 0.35)], pos=
 - Rules (validated): `BAD_KEYS` for times that do not increase from 0, values out of range (volume −100..40 dB, scale 0.01..4, opacity 0..1, position −1..2), or picture keys on a V1 clip. `OVERLAY_OUTSIDE_FRAME` is checked at the start and at every key time (linear motion reaches its extremes there).
 - Observations and `inspect q=timeline` show `volume -30.0→-30.0dB (4 keys)` and `keys: scale, pos, opacity`.
 
-## Dissolves
+## Dissolves and other transitions
 
 ```python
 timeline(a, dissolve(0.5s), b, c)     # a cross-dissolves into b, hard cut to c
-append(dissolve(12f), d)
-insert(dissolve(1s), after=b)          # a dissolve at the cut after b
+append(dip(12f), d)                    # c dips to black, d comes up from it
+insert(wipe(1s, dir="up"), after=b)    # a wipe at the cut after b
 ```
 
+| Call | Picture over the overlap (measured on rendered output) |
+|---|---|
+| `dissolve(d)` | linear blend (FFmpeg `xfade=transition=fade`) |
+| `dip(d, color="black")`, `color="white"` | the outgoing clip fades linearly to the colour over the first half (`floor(d/2)` frames), the incoming one from it over the rest; the last outgoing frame is the colour. Drawn with `fade` filters, not `xfade` `fadeblack`, which reaches black after a fifth of the span and fades in over the other four fifths |
+| `wipe(d, dir="left")`, `"right"`, `"up"`, `"down"` | a straight edge travels in `dir`, revealing the incoming clip behind it (`left`: incoming from the right) — `xfade` `wipeleft`… |
+| `slide(d, dir="left")`, … | the incoming clip pushes the outgoing one out towards `dir` — `xfade` `slideleft`… |
+
+Every kind uses the same overlap, rules and range handling; the sound always crossfades linearly.
+
 - The clips overlap by `d`: `b` starts `d` before `a` ends, so the timeline is `d` shorter than the sum of its clips. The dissolve uses the last `d` of `a` and the first `d` of `b`; no media beyond the trims is needed.
-- Picture: a linear blend (FFmpeg `xfade=transition=fade`). Sound: a linear crossfade over the same span, sample-exact.
+- Sound: a linear crossfade over the same span, sample-exact.
+- Exports: OTIO keeps the kind (`Custom_Transition` with `metadata.cinecut.kind`, `SMPTE_Dissolve` for dissolves); CMX 3600 EDL and FCPXML write the other kinds as dissolves of the same span (EDL with a `* CINECUT TRANSITION: wipe_left (written as a dissolve)` comment, FCPXML with the kind as the transition name).
 - Rules (validated): a dissolve sits between two clips — not first or last, not next to a gap or another dissolve, at least one frame (`BAD_TRANSITION`); a clip must be at least as long as the dissolves on both its sides (`TRANSITION_TOO_LONG`).
 - `remove(clip)` and `del("clip")` also remove the dissolves touching that clip; `remove(N)` on a dissolve removes only it.
 - A range render that starts or ends inside a dissolve renders the whole dissolve and trims the result, so the blend continues exactly.
-- Observations show `V1: a[00:00.000+60f] dissolve[15f] b[00:01.500+60f]`; `watch target="timeline"` labels frames inside a dissolve `a>b`.
+- Observations show `V1: a[00:00.000+60f] dissolve[15f] b[00:01.500+60f]` (`wipe_up[15f]` and so on for other kinds); `watch target="timeline"` labels frames inside a dissolve `a>b`.
 
 ## Audio tracks (A2–A9)
 

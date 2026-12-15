@@ -26,7 +26,8 @@
 - Proxies: source frames from a proxy carry the same frame codes as from the original, analysis through a proxy finds the fixture's cuts at 2, 3 and 5 s, previews read proxies and say so while exports do not, and heavy sources get the hint until they have one.
 - Ducking: a −12 dB bed with `duck=-12db` measures −42.1 dB under V1, −30.1 dB in a pause and −36.1 dB half way up a ramp, also in a range render; with a transcript it ducks under the words only.
 - Beats: click tracks at 90, 120 and 150 BPM give their tempo within 1.5 BPM and every beat within 20 ms (also through AAC, where `beat()` of a bed placed at 1 s puts its third beat at 2.0 s); a steady tone gets no beats.
-- 215 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
+- Transitions: dips, wipes and slides render the expected colours at a quarter and the middle of the overlap (a dip is linear and its last outgoing frame is black or white), with the same frame counts as a dissolve.
+- 217 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
 
 ## Benchmarks (measured)
 
@@ -42,7 +43,7 @@ Apple M3 Pro, macOS 27.0, FFmpeg 9.0.2, release build, synthetic demo media (`sc
 | eval a 4-clip timeline (process start to saved project) | 146 ms |
 | preview render of a 13 s timeline at 640x360, verified | 0.79 s (16.4x realtime) |
 | final render, 13 s at 1280x720 libx264 crf 18, verified | 2.74 s (4.7x realtime) |
-| MCP tool schemas (`tools/list`, o200k) | 1,372 tokens |
+| MCP tool schemas (`tools/list`, o200k) | 1,375 tokens |
 | 20 s 4K 10-bit HEVC (debug build, loaded machine): proxy build; 12-frame sheet, analysis, 20 s preview without → with the proxy | 3.3 s; 2.42 → 0.44 s, 3.19 → 0.57 s, 3.59 → 0.69 s |
 
 The render rows were measured before renders ran picture and sound in separate FFmpeg runs (P9.1); an A/B of the final render on a heavily loaded machine showed no measurable difference (medians 4.3 s before, 3.8 s after, very noisy). They will be re-measured on an idle machine.

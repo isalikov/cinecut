@@ -15,7 +15,7 @@
 //!   clip's `metadata.cinecut`; titles, subtitles and the whole frame's grade/LUT to the
 //!   timeline's `metadata.cinecut` (OTIO has no representation for them).
 
-use crate::project::{Clip, Item, PlacedKind, Project};
+use crate::project::{Clip, Item, PlacedKind, Project, TransitionKind};
 use crate::time::{FLICKS, Rate, Time};
 use serde_json::{Value, json};
 
@@ -183,12 +183,16 @@ fn v1_items(p: &Project) -> Vec<Value> {
                 out.push(json!({
                     "OTIO_SCHEMA": "Transition.1",
                     "name": kind.name(),
-                    "transition_type": "SMPTE_Dissolve",
+                    "transition_type": if *kind == TransitionKind::Dissolve {
+                        "SMPTE_Dissolve"
+                    } else {
+                        "Custom_Transition"
+                    },
                     "in_offset": rt_frames(h, fps),
                     "out_offset": rt_frames(x.frames - h, fps),
                     "parameters": {},
                     "enabled": true,
-                    "metadata": {}
+                    "metadata": { "cinecut": { "kind": kind.name() } }
                 }));
             }
         }

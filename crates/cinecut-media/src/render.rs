@@ -1110,9 +1110,25 @@ fn join_dissolves(plan: &RenderPlan, graph: &mut Vec<String>, video: bool) -> (S
             Some((av, aa, af)) => {
                 let seg = &plan.segments[lo];
                 let d = seg.dissolve_in;
-                if video {
+                if let (true, Some(c)) = (video, seg.transition.dip()) {
+                    // Half the overlap each: the end of the outgoing run fades to the colour,
+                    // the incoming run (its first half dropped) fades in from it.
+                    let (d1, d2) = (d / 2, d - d / 2);
                     graph.push(format!(
-                        "[{av}][{v}]xfade=transition=fade:duration={}:offset={}[xv{r}]",
+                        "[{av}]trim=end_frame={},fade=t=out:start_frame={}:nb_frames={d1}:color={c}[da{r}]",
+                        af - d2,
+                        af - d
+                    ));
+                    graph.push(format!(
+                        "[{v}]trim=start_frame={d1},setpts=PTS-STARTPTS,fade=t=in:start_frame=0:nb_frames={d2}:color={c}[db{r}]"
+                    ));
+                    graph.push(format!(
+                        "[da{r}][db{r}]concat=n=2:v=1:a=0,settb=expr={tb}[xv{r}]"
+                    ));
+                } else if video {
+                    graph.push(format!(
+                        "[{av}][{v}]xfade=transition={}:duration={}:offset={}[xv{r}]",
+                        seg.transition.xfade(),
                         fps.frames_to_time(d).decimal_secs(),
                         fps.frames_to_time(af - d).decimal_secs()
                     ));
@@ -1461,6 +1477,7 @@ mod tests {
                     mute: false,
                     dissolve_in: 0,
                     dissolve_in_samples: 0,
+                    transition: cinecut_core::project::TransitionKind::Dissolve,
                     speed: Speed::ONE,
                     skip: 0,
                     skip_samples: 0,
@@ -1480,6 +1497,7 @@ mod tests {
                     mute: false,
                     dissolve_in: 0,
                     dissolve_in_samples: 0,
+                    transition: cinecut_core::project::TransitionKind::Dissolve,
                     speed: Speed::ONE,
                     skip: 0,
                     skip_samples: 0,

@@ -58,10 +58,12 @@ acceptance criteria is **[docs/PLAN.md](PLAN.md)** — start there.
 
 - P10.2: beats — tempo and beat times in the audio analysis (three-band onsets, autocorrelation tempo, snapped beats; "no clear pulse" otherwise), `inspect q=asset` line, `beat(x, n)` in source or timeline time. Click tracks within 20 ms; real music not measured. Decision D33.
 
+- P10.3: transitions — `dip` (black/white, symmetric linear fades), `wipe` and `slide` in four directions next to `dissolve`, same overlap, rules and ranges; OTIO keeps the kind, EDL/FCPXML write named dissolves. Decision D34.
+
 ## Next
-- P10.3 (transitions), P10.4 (easing), P10.5 (segment render cache); P8.1 (agent benchmark against raw FFmpeg) needs properly licensed real footage with reference annotations from the user; everything before it in docs/PLAN.md is done.
+- P10.4 (easing), P10.5 (segment render cache); P8.1 (agent benchmark against raw FFmpeg) needs properly licensed real footage with reference annotations from the user; everything before it in docs/PLAN.md is done.
 - Releases: bump `version` in Cargo.toml, then tag `vX.Y.Z` with a descriptive annotation (it becomes the release text); the tag must match `cinecut --version`.
-- CI notes: macOS jobs are sometimes left without a runner and cancelled after exactly 15 min with zero steps (83efdc5, 1009193, dbb87ad, fdbeeb1, d9958cf) — infrastructure, not code, and worst with several macOS jobs at once; the release workflow therefore builds both macOS targets in one job, and CI skips pushes that only change the release workflow. Unauthenticated GitHub API: 60 requests per hour — poll sparingly. `SPEC` has 12 bytes left: consolidate before adding lines (move examples into topics).
+- CI notes: macOS jobs are sometimes left without a runner and cancelled after exactly 15 min with zero steps (83efdc5, 1009193, dbb87ad, fdbeeb1, d9958cf) — infrastructure, not code, and worst with several macOS jobs at once; the release workflow therefore builds both macOS targets in one job, and CI skips pushes that only change the release workflow. Unauthenticated GitHub API: 60 requests per hour — poll sparingly. `SPEC` has 8 bytes left: consolidate before adding lines (move examples into topics).
 - For the real whisper test: `brew install whisper-cpp`, download `ggml-tiny.en.bin`, set `CINECUT_WHISPER_MODEL`.
 
 ## Known limitations

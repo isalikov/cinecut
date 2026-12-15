@@ -173,3 +173,108 @@ timeline(r1, dissolve(15f), b1, r2)
     );
     assert!(is_blend(&bottom(&e, &range, 16)), "timeline frame 22");
 }
+
+/// Bottom-half RGB at a horizontal (`x`) and vertical (`y`) fraction of output frame `k`.
+fn at(e: &Engine, file: &Path, k: i64, x: f64, y: f64) -> [u8; 3] {
+    let img = bottom(e, file, k);
+    img.get((img.w as f64 * x) as u32, (img.h as f64 * y) as u32)
+}
+
+fn named(rgb: [u8; 3]) -> &'static str {
+    match rgb {
+        [r, g, b] if r < 40 && g < 40 && b < 40 => "black",
+        [r, g, b] if r > 215 && g > 215 && b > 215 => "white",
+        [r, _, b] if r > 180 && b < 70 => "red",
+        [r, _, b] if b > 180 && r < 70 => "blue",
+        _ => "mixed",
+    }
+}
+
+#[test]
+fn dips_wipes_and_slides_draw_their_frames() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = common::workdir("transition-kinds");
+    let c = CancelToken::new();
+    let mut e = engine(&dir);
+    let base = "project(fps=30, size=(320,180))\nred = load(\"red.mp4\")\nblue = load(\"blue.mp4\")\nr = red | trim(0, 1s)\nb = blue | trim(0, 1s)\n";
+    // r [0,30) overlaps b by 16 frames from frame 14: frame 18 is a quarter in, 22 the middle.
+    // The fixtures' bottom halves are solid; a slide shows the incoming clip's bottom half at
+    // the top of the frame early on.
+    for (call, name, checks) in [
+        (
+            "dip(16f)",
+            "dip_black",
+            vec![
+                (18, 0.5, 0.75, "mixed"),
+                (21, 0.5, 0.75, "black"),
+                (26, 0.5, 0.75, "mixed"),
+                (29, 0.5, 0.75, "blue"),
+            ],
+        ),
+        (
+            "dip(16f, color=\"white\")",
+            "dip_white",
+            vec![(21, 0.5, 0.75, "white")],
+        ),
+        (
+            "wipe(16f)",
+            "wipe_left",
+            vec![(22, 0.2, 0.75, "red"), (22, 0.8, 0.75, "blue")],
+        ),
+        (
+            "wipe(16f, dir=\"right\")",
+            "wipe_right",
+            vec![(22, 0.2, 0.75, "blue"), (22, 0.8, 0.75, "red")],
+        ),
+        (
+            "wipe(16f, dir=\"up\")",
+            "wipe_up",
+            vec![(18, 0.5, 0.6, "red"), (18, 0.5, 0.92, "blue")],
+        ),
+        (
+            "slide(16f)",
+            "slide_left",
+            vec![(22, 0.2, 0.75, "red"), (22, 0.8, 0.75, "blue")],
+        ),
+        (
+            "slide(16f, dir=\"down\")",
+            "slide_down",
+            vec![(18, 0.5, 0.1, "blue"), (18, 0.5, 0.92, "red")],
+        ),
+    ] {
+        let r = e.eval(
+            &format!("{base}timeline(r, {call}, b)"),
+            &EvalOpts::default(),
+            &c,
+        );
+        assert!(r.ok, "{call}: {}", r.text);
+        assert!(
+            r.text.contains(&format!("{name}[16f]")),
+            "{call}: {}",
+            r.text
+        );
+        let out = format!("{name}.mp4");
+        let data = export(&mut e, &out, None);
+        assert_eq!(data["frames"], 44, "{call}: {data}");
+        let file = dir.join(&out);
+        // Untouched before and after.
+        assert_eq!(named(at(&e, &file, 10, 0.5, 0.75)), "red", "{call}");
+        assert_eq!(named(at(&e, &file, 35, 0.5, 0.75)), "blue", "{call}");
+        for (k, x, y, want) in checks {
+            let got = at(&e, &file, k, x, y);
+            assert_eq!(named(got), want, "{call}: frame {k} at ({x},{y}) = {got:?}");
+        }
+    }
+    let bad = e.eval(
+        &format!("{base}timeline(r, wipe(16f, dir=\"sideways\"), b)"),
+        &EvalOpts::default(),
+        &c,
+    );
+    assert!(
+        !bad.ok && bad.text.contains("left, right, up, down"),
+        "{}",
+        bad.text
+    );
+}

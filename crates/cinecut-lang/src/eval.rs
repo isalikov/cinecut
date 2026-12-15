@@ -78,6 +78,9 @@ pub const FUNCTIONS: &[&str] = &[
     "remove_markers",
     "sequence",
     "dissolve",
+    "dip",
+    "wipe",
+    "slide",
     "title",
     "remove_title",
     "subtitles",
@@ -127,7 +130,7 @@ enum Val {
     Clip(ClipVal),
     Gap(Time),
     /// A dissolve of the given length, placed between two clips by timeline()/append()/insert().
-    Dissolve(Time),
+    Transition(TransitionKind, Time),
     Ann(String),
     /// A title (by id) on the T1 track.
     Title(String),
@@ -147,7 +150,7 @@ impl Val {
             Val::Asset(_) => "asset",
             Val::Clip(_) => "clip",
             Val::Gap(_) => "gap",
-            Val::Dissolve(_) => "dissolve",
+            Val::Transition(..) => "transition",
             Val::Ann(_) => "annotation",
             Val::Title(_) => "title",
             Val::Seq(_) => "sequence",
@@ -390,7 +393,7 @@ impl Ev<'_> {
             Val::Bool(_) => {
                 return Err(LangError::new(span, "booleans cannot be stored in a name"));
             }
-            Val::Gap(_) | Val::Dissolve(_) => {
+            Val::Gap(_) | Val::Transition(..) => {
                 return Err(LangError::new(
                     span,
                     "gap() and dissolve() can only be used inside timeline()/append()/insert()",
@@ -446,7 +449,7 @@ impl Ev<'_> {
             Val::Bool(b) => Some(format!("{label} = {b}")),
             Val::Clip(c) => Some(format!("{label} = {}", self.clip_summary(&c.clip))),
             Val::Gap(t) => Some(format!("{label} = gap({t})")),
-            Val::Dissolve(t) => Some(format!("{label} = dissolve({t})")),
+            Val::Transition(k, t) => Some(format!("{label} = {}", transition_call(*k, *t))),
             Val::List(l) => Some(format!("{label} = list of {}", l.len())),
         }
     }
@@ -901,6 +904,39 @@ impl Ev<'_> {
                 let path = self.to_str(&v, sp, "path")?.to_string();
                 self.load(&path, bind, sp)
             }
+            "dip" | "wipe" | "slide" => {
+                let opt = if call.name == "dip" { "color" } else { "dir" };
+                a.check(1, &["dur", opt])?;
+                let (v, sp) = a.req(0, "dur")?;
+                let t = self.to_time(&v, sp, &format!("{} duration", call.name))?;
+                if t.0 <= 0 {
+                    return Err(LangError::new(
+                        sp,
+                        format!("{} duration must be positive", call.name),
+                    ));
+                }
+                let (which, wsp) = match a.get(1, opt) {
+                    Some((v, sp)) => (self.to_str(&v, sp, opt)?.to_string(), sp),
+                    None => (
+                        if opt == "color" { "black" } else { "left" }.to_string(),
+                        sp,
+                    ),
+                };
+                let allowed: &[&str] = if opt == "color" {
+                    &["black", "white"]
+                } else {
+                    &["left", "right", "up", "down"]
+                };
+                if !allowed.contains(&which.as_str()) {
+                    return Err(LangError::new(
+                        wsp,
+                        format!("{}: {opt} is one of {}", call.name, allowed.join(", ")),
+                    ));
+                }
+                let kind = TransitionKind::parse(&format!("{}_{which}", call.name))
+                    .ok_or_else(|| LangError::new(wsp, "unknown transition"))?;
+                Ok(Val::Transition(kind, t))
+            }
             "gap" | "dissolve" => {
                 a.check(1, &["dur"])?;
                 let (v, sp) = a.req(0, "dur")?;
@@ -914,7 +950,7 @@ impl Ev<'_> {
                 Ok(if call.name == "gap" {
                     Val::Gap(t)
                 } else {
-                    Val::Dissolve(t)
+                    Val::Transition(TransitionKind::Dissolve, t)
                 })
             }
             "timeline" | "append" => {
@@ -1764,10 +1800,7 @@ impl Ev<'_> {
                 }
             }
             Val::Gap(t) => out.push(Item::Gap { duration: t }),
-            Val::Dissolve(t) => out.push(Item::Transition {
-                kind: TransitionKind::Dissolve,
-                duration: t,
-            }),
+            Val::Transition(kind, t) => out.push(Item::Transition { kind, duration: t }),
             Val::Seq(id) => out.push(Item::Sequence { sequence: id }),
             Val::Clip(cv) => {
                 let id = match cv.id {
@@ -2965,4 +2998,13 @@ pub fn parse_clock(text: &str) -> Result<Time, String> {
         return Err(bad());
     }
     Ok(Time::from_secs(h * 3600 + m * 60).saturating_add(secs))
+}
+
+/// A transition as the call that makes it: `dissolve(0.5s)`, `dip(0.5s, color="white")`.
+pub(crate) fn transition_call(kind: TransitionKind, t: Time) -> String {
+    match kind.name().split_once('_') {
+        None => format!("{}({t})", kind.name()),
+        Some(("dip", c)) => format!("dip({t}, color=\"{c}\")"),
+        Some((f, d)) => format!("{f}({t}, dir=\"{d}\")"),
+    }
 }

@@ -731,17 +731,89 @@ pub struct PlacedTitle {
     pub frames: i64,
 }
 
+/// How the picture passes from one V1 clip to the next over their overlap; the sound always
+/// crossfades linearly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum TransitionKind {
-    /// Cross-dissolve of picture and sound.
+    /// Cross-dissolve: a linear blend.
     Dissolve,
+    /// Dip to black or white: out to the colour, then in from it.
+    DipBlack,
+    DipWhite,
+    /// Wipe: a straight edge travels in the named direction, revealing the incoming clip.
+    WipeLeft,
+    WipeRight,
+    WipeUp,
+    WipeDown,
+    /// Slide: the incoming clip pushes the outgoing one out in the named direction.
+    SlideLeft,
+    SlideRight,
+    SlideUp,
+    SlideDown,
 }
 
 impl TransitionKind {
+    pub const ALL: [TransitionKind; 11] = [
+        TransitionKind::Dissolve,
+        TransitionKind::DipBlack,
+        TransitionKind::DipWhite,
+        TransitionKind::WipeLeft,
+        TransitionKind::WipeRight,
+        TransitionKind::WipeUp,
+        TransitionKind::WipeDown,
+        TransitionKind::SlideLeft,
+        TransitionKind::SlideRight,
+        TransitionKind::SlideUp,
+        TransitionKind::SlideDown,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             TransitionKind::Dissolve => "dissolve",
+            TransitionKind::DipBlack => "dip_black",
+            TransitionKind::DipWhite => "dip_white",
+            TransitionKind::WipeLeft => "wipe_left",
+            TransitionKind::WipeRight => "wipe_right",
+            TransitionKind::WipeUp => "wipe_up",
+            TransitionKind::WipeDown => "wipe_down",
+            TransitionKind::SlideLeft => "slide_left",
+            TransitionKind::SlideRight => "slide_right",
+            TransitionKind::SlideUp => "slide_up",
+            TransitionKind::SlideDown => "slide_down",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<TransitionKind> {
+        TransitionKind::ALL.into_iter().find(|k| k.name() == name)
+    }
+
+    /// The colour a dip passes through.
+    pub fn dip(self) -> Option<&'static str> {
+        match self {
+            TransitionKind::DipBlack => Some("black"),
+            TransitionKind::DipWhite => Some("white"),
+            _ => None,
+        }
+    }
+
+    /// The FFmpeg `xfade` transition that draws it. Dips are not drawn by `xfade` (its
+    /// `fadeblack` reaches black after a fifth of the span and fades in over the rest): the
+    /// outgoing clip fades to the colour over the first half, the incoming one from it over
+    /// the second.
+    pub fn xfade(self) -> &'static str {
+        match self {
+            TransitionKind::Dissolve | TransitionKind::DipBlack | TransitionKind::DipWhite => {
+                "fade"
+            }
+            TransitionKind::WipeLeft => "wipeleft",
+            TransitionKind::WipeRight => "wiperight",
+            TransitionKind::WipeUp => "wipeup",
+            TransitionKind::WipeDown => "wipedown",
+            TransitionKind::SlideLeft => "slideleft",
+            TransitionKind::SlideRight => "slideright",
+            TransitionKind::SlideUp => "slideup",
+            TransitionKind::SlideDown => "slidedown",
         }
     }
 }

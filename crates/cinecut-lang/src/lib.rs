@@ -57,13 +57,13 @@ pub fn parse_time(text: &str, fps: cinecut_core::Rate) -> Result<cinecut_core::T
 /// Compact language reference (shown in the MCP `eval` tool description and `cinecut spec`).
 pub const SPEC: &str = r#"One statement per line; # comments; a leading | continues a line.
 Time: 2.5s 500ms 48f (frames) 1.5min 01:15.5; bare numbers = seconds; ranges [from,to).
-a = load("a.mp4")   import (never modifies sources)
+a = load("a.mp4")   import (read-only)
 c = a | trim(from, to)   source time; trim(from, dur=3s); on a clip: clip-relative
 c = a | shot(3)   3rd shot (needs watch mode="shots")
 c = a | phrase("lazy dog", n=2)   spoken words (needs a transcript)
 | mute | volume(-6db) | volume(keys=[(0s,-20db),(2s,0db)]) | fade_in(0.5s) | fade_out(1s) | speed(2) | trim_in(+0.5s) | trim_out(-1s) | grade(exposure=1) | lut("x.cube")
 timeline(c1, gap(1s), c2, dissolve(0.5s), c3)   set V1 (asset = whole file); append(c3) insert(c, after=|before=|at=N) remove(c|N) split(c, at=1s) roll(a, b, 5f) slip(c, 5f)
-s = sequence(a, b)   nested, used like a clip on V1
+s = sequence(a, b)   nested, used as a V1 clip
 pip = place(c | transform(scale=0.4, pos=(0.75,0.25), crop=(l,t,r,b)), at=1s, track="V2")   on V2..V9; scale/pos/opacity take keys too
 bed = music(song, at=2s, duck=-12db)   music on A2..A9
 t = title("Hi", at=2s, dur=3s, fade=0.3s)   text on T1
@@ -72,7 +72,7 @@ annotate(a, from, to, "text", tags=[...])   annotate(c, "text")
 marker(12s, "drop")   later: at=marker("drop")
 project("Name", fps=30, size=(1920,1080), loudness=-14)   lint_policy(ignore=["GAP"])   del("name")
 dur(x) shots(a) beat(bed, 4); t0 = 12.4s persists; + - * / on times
-Re-assigning a name updates it in place. V1 is magnetic: clips butt together, gap() inserts black+silence, dissolve(d) overlaps neighbours by d; V2+, A2, T1 are positioned. Topics: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays, editing, color."#;
+Re-assigning a name updates it in place. V1 is magnetic: clips butt together, gap() inserts black+silence, dissolve(d)/dip/wipe/slide overlap neighbours by d; V2+, A2, T1 are positioned. Topics: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays, editing, color."#;
 
 /// Progressive documentation topics.
 pub fn topic(name: &str) -> Option<&'static str> {
@@ -163,11 +163,12 @@ bed = music(source, at=0s, volume=-18db, fade_in=1s, fade_out=2s, track="A2")
 - Mix: A2..A9 are added to the V1 audio without normalization (levels add, V1 is not turned down). watch target="timeline" mode="audio" measures the rendered mix.
 Loudness: project(loudness=-14) (LUFS, -50..-5; loudness=false turns it off). Every render (preview, export, ranges) gets one gain from the measured loudness of the whole timeline's mix, then a -1 dBFS sample-peak limiter; the export reply reports the measured loudness, peak and gain. A final export that misses by more than 0.5 LU without hitting the limiter is re-rendered once with the corrected gain. LOUDNESS_OFF_TARGET (WARN) when the last full render of the current state is more than 1 LU off (the limiter caps very dynamic or noisy mixes)."#;
 
-const TOPIC_TRANSITIONS: &str = r#"Transitions: dissolve(d) between two V1 clips cross-dissolves picture and sound.
-timeline(a, dissolve(0.5s), b)   append(dissolve(12f), c)   insert(dissolve(1s), after=b)
+const TOPIC_TRANSITIONS: &str = r#"Transitions between two V1 clips: dissolve(d) blends; dip(d, color="black"|"white") fades out to the colour over the first half and in from it over the second; wipe(d, dir="left"|"right"|"up"|"down") moves a straight edge in that direction, revealing the next clip; slide(d, dir=...) pushes the clip out in that direction with the next one. Sound always crossfades.
+timeline(a, dissolve(0.5s), b)   append(dip(12f), c)   insert(wipe(1s, dir="up"), after=b)
 - The clips overlap by d: b starts d before a ends, so the timeline is d shorter. The dissolve uses the last d of a and the first d of b (no media beyond the trims is needed).
-- Picture: linear blend (FFmpeg xfade fade). Sound: linear crossfade over the same span, sample-exact.
-- Rules: a dissolve must sit between two clips (BAD_TRANSITION: not first/last, not next to a gap or another dissolve, at least one frame); a clip must be at least as long as the dissolves on both its sides (TRANSITION_TOO_LONG).
+- Picture: dissolve is a linear blend, wipes and slides are FFmpeg xfade transitions, dips are linear fades (half the span each; the middle frame is the colour). Sound: linear crossfade over the same span, sample-exact.
+- Exports: OTIO keeps the kind (Custom_Transition with metadata.cinecut.kind); EDL and FCPXML write other kinds as a dissolve of the same span, named.
+- Rules (all kinds): a transition must sit between two clips (BAD_TRANSITION: not first/last, not next to a gap or another dissolve, at least one frame); a clip must be at least as long as the dissolves on both its sides (TRANSITION_TOO_LONG).
 - remove(clip)/del() also remove the dissolves touching that clip; remove(N) on a dissolve removes only it.
 - Range renders that start or end inside a dissolve render the whole dissolve and trim it, so the blend continues exactly. watch target="timeline" labels frames inside a dissolve as a>b."#;
 

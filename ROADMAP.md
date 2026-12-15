@@ -41,7 +41,7 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ✅ Titles on track T1 (`title()`: position, size relative to the frame, box or outline, frame-exact fades, safe-area/size/glyph lint)
 - ✅ Subtitles: from SRT/VTT or transcripts (following the cut), burned in or exported as SRT/VTT, `SUBTITLE_OVERFLOW` lint
 - ✅ Clip speed (`speed()`: exact ratio, frame mapping like rate conversion, pitch-preserving `atempo`, frame-exact ranges)
-- ⬜ Other transitions
+- ✅ Other transitions (dip to black/white, wipes, slides)
 - ✅ `split(clip, at=)` into stable halves on every track, render-identical
 - ✅ Edits relative to the cut: `trim_in`/`trim_out` (ripple on V1), `roll`, `slip`
 - ✅ Timeline markers (`marker()`), usable as times

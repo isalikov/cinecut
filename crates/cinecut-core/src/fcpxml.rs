@@ -8,7 +8,7 @@
 //! contains them. Speed becomes a two-point linear `timeMap`. Times are exact rational
 //! seconds. Fades, gain, transforms, keyframes and titles are not exported.
 
-use crate::project::{Clip, PlacedKind, Project};
+use crate::project::{Clip, PlacedKind, Project, TransitionKind};
 use crate::time::{FLICKS, Time, gcd};
 use std::fmt::Write;
 
@@ -138,10 +138,17 @@ pub fn to_fcpxml(p: &Project) -> String {
                 ),
                 attached: Vec::new(),
             }),
-            PlacedKind::Transition { .. } => transitions.push((
+            PlacedKind::Transition { kind, .. } => transitions.push((
                 spine.len(),
                 format!(
-                    "<transition name=\"Cross Dissolve\" offset=\"{}\" duration=\"{}\"/>",
+                    // Other kinds keep their timing and name; NLEs draw them as their default
+                    // (cross dissolve) transition.
+                    "<transition name=\"{}\" offset=\"{}\" duration=\"{}\"/>",
+                    if *kind == TransitionKind::Dissolve {
+                        "Cross Dissolve"
+                    } else {
+                        kind.name()
+                    },
                     secs(f(x.start)),
                     secs(f(x.frames))
                 ),

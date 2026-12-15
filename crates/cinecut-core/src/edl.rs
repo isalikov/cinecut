@@ -10,7 +10,7 @@
 //! comment. Overlay tracks, titles, fades, gain and keyframes are not representable and are
 //! left out.
 
-use crate::project::{PlacedKind, Project};
+use crate::project::{PlacedKind, Project, TransitionKind};
 use crate::time::{Rate, Time};
 
 /// `HH:MM:SS:FF` of a frame count at an integer timecode rate.
@@ -70,7 +70,7 @@ pub fn to_edl(p: &Project) -> String {
         let s_out = s_in + frames(speed.src(fps.frames_to_time(x.frames)), fps);
         // A dissolve into this clip: the previous clip is held from where the dissolve begins.
         let dissolve = i.checked_sub(1).and_then(|j| match &layout[j].kind {
-            PlacedKind::Transition { from, .. } => Some((layout[j].frames, from)),
+            PlacedKind::Transition { from, kind, .. } => Some((layout[j].frames, from, *kind)),
             _ => None,
         });
         // A dissolve out of this clip ends its own event early (the next event holds it).
@@ -96,8 +96,15 @@ pub fn to_edl(p: &Project) -> String {
             );
         }
         comment.push(format!("* CINECUT CLIP: {clip}"));
+        if let Some((_, _, kind)) = dissolve.filter(|d| d.2 != TransitionKind::Dissolve) {
+            // CMX 3600 has no dips or slides; the event keeps its timing as a dissolve.
+            comment.push(format!(
+                "* CINECUT TRANSITION: {} (written as a dissolve)",
+                kind.name()
+            ));
+        }
         match dissolve {
-            Some((d, from)) => {
+            Some((d, from, _)) => {
                 let prev = &p.clips[from];
                 let prev_placed = layout
                     .iter()

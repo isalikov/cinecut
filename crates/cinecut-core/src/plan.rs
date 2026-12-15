@@ -22,7 +22,7 @@
 //! dissolve (`pre_roll`/`post_roll` extra frames) and the backend trims the joined result, so
 //! the blend keeps its exact progress.
 
-use crate::project::{Key, Keys, PlacedKind, Project, TitlePos, Transform};
+use crate::project::{Key, Keys, PlacedKind, Project, TitlePos, Transform, TransitionKind};
 use crate::time::{Rate, Speed, Time};
 use crate::validate::{self, Diagnostic};
 
@@ -76,6 +76,8 @@ pub struct Segment {
     /// Frames and samples this segment overlaps the previous one with a dissolve (0 = cut).
     pub dissolve_in: i64,
     pub dissolve_in_samples: i64,
+    /// How the picture passes over that overlap.
+    pub transition: TransitionKind,
     /// Playback speed of the source (picture resampled, sound time-stretched).
     pub speed: Speed,
     /// Frames and samples decoded from `src_in` and dropped before the segment starts (a
@@ -384,17 +386,18 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
     // Sample position of a timeline frame, relative to the first rendered frame.
     let pos = |k: i64| fps.frames_to_samples(k - rf, sr);
     let mut segments: Vec<Segment> = Vec::new();
-    let mut dissolve: Option<(i64, i64)> = None;
+    let mut dissolve: Option<(i64, i64, TransitionKind)> = None;
     for placed in &layout {
-        if let PlacedKind::Transition { .. } = placed.kind {
+        if let PlacedKind::Transition { kind, .. } = placed.kind {
             // Rendered only when it lies wholly inside the range; then both clips do too.
             dissolve = (placed.start >= rf && placed.end() <= rt)
-                .then(|| (placed.frames, pos(placed.end()) - pos(placed.start)));
+                .then(|| (placed.frames, pos(placed.end()) - pos(placed.start), kind));
             continue;
         }
         let a = placed.start.max(rf);
         let b = placed.end().min(rt);
-        let (dissolve_in, dissolve_in_samples) = dissolve.take().unwrap_or((0, 0));
+        let (dissolve_in, dissolve_in_samples, transition) =
+            dissolve.take().unwrap_or((0, 0, TransitionKind::Dissolve));
         if b <= a {
             continue;
         }
@@ -466,6 +469,7 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             mute,
             dissolve_in,
             dissolve_in_samples,
+            transition,
             speed,
             skip,
             skip_samples: fps.frames_to_samples(placed.start + skip, sr)

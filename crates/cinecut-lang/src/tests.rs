@@ -1,5 +1,7 @@
 use super::*;
-use cinecut_core::project::{Asset, AudioInfo, Item, MediaInfo, Scalar, TrackKind, VideoInfo};
+use cinecut_core::project::{
+    Asset, AudioInfo, Item, MediaInfo, PlacedKind, Scalar, TrackKind, TransitionKind, VideoInfo,
+};
 use cinecut_core::time::{Rate, Time};
 use cinecut_core::validate;
 
@@ -1472,5 +1474,48 @@ fn beats_are_times_in_the_source_or_on_the_timeline() {
         run(&format!("{BED}\nx = beat(song, 100)"))
             .unwrap_err()
             .contains("has 40 beats")
+    );
+}
+
+#[test]
+fn dips_wipes_and_slides_are_transitions() {
+    let src = r#"
+project(fps=30, size=(1280,720))
+city = load("city.mp4")
+a = city | trim(0, 2s)
+b = city | trim(5s, 7s)
+c = city | trim(10s, 12s)
+d = city | trim(14s, 16s)
+e = city | trim(17s, 19s)
+timeline(a, dip(0.5s), b, wipe(10f, dir="up"), c, slide(10f), d, dip(6f, color="white"), e)
+"#;
+    let p = run(src).unwrap().project;
+    let kinds: Vec<&str> = p
+        .layout()
+        .iter()
+        .filter_map(|x| match &x.kind {
+            PlacedKind::Transition { kind, .. } => Some(kind.name()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        vec!["dip_black", "wipe_up", "slide_left", "dip_white"]
+    );
+    assert_eq!(p.total_frames(), 300 - 15 - 10 - 10 - 6);
+    assert!(!validate::has_errors(&validate::validate(&p)));
+    let bad = |s: &str| run(&format!("{src}\n{s}")).unwrap_err();
+    assert!(bad("x = wipe(10f, dir=\"diagonal\")").contains("left, right, up, down"));
+    assert!(bad("x = dip(10f, color=\"red\")").contains("black, white"));
+    assert!(bad("x = slide(0s)").contains("positive"));
+    // A saved project keeps the kinds.
+    let json = p.to_json();
+    assert!(
+        json.contains("\"wipe_up\"") && json.contains("\"dip_white\""),
+        "{json}"
+    );
+    assert_eq!(
+        crate::eval::transition_call(TransitionKind::DipWhite, Time::from_millis(500)),
+        "dip(0.5s, color=\"white\")"
     );
 }
