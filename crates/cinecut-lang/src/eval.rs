@@ -8,12 +8,23 @@ use crate::ast::{Arg, BinOp, Call, Expr, ExprKind, Program, Span, StmtKind};
 use crate::error::{LangError, suggest};
 use cinecut_core::look::{Grade, Look, Lut};
 use cinecut_core::project::{
-    AUDIO_TRACK, Annotation, Asset, Clip, Item, Key, MAX_VIDEO_TRACK, PosKey, Project, Scalar,
-    TEXT_TRACK, Title, TitlePos, TrackKind, TransitionKind, overlay_track_number,
+    AUDIO_TRACK, Annotation, Asset, Clip, Item, Key, MAX_AUDIO_TRACK, MAX_VIDEO_TRACK, PosKey,
+    Project, Scalar, TEXT_TRACK, Title, TitlePos, TrackKind, TransitionKind, audio_track_number,
+    overlay_track_number,
 };
 use cinecut_core::subtitle::{self, SubtitleSource, Subtitles};
 use cinecut_core::time::{Rate, Speed, Time, div_round};
 use cinecut_core::transcript::{Transcript, find_phrase};
+
+/// The item lists of every audio track.
+fn audio_items(p: &mut Project) -> Vec<&mut Vec<Item>> {
+    p.timeline
+        .tracks
+        .iter_mut()
+        .filter(|t| t.kind == TrackKind::Audio)
+        .map(|t| &mut t.items)
+        .collect()
+}
 
 /// Services the evaluator needs from the engine.
 pub trait Host {
@@ -1048,7 +1059,7 @@ impl Ev<'_> {
             "remove_music" => {
                 a.check(1, &["clip"])?;
                 match a.get(0, "clip") {
-                    None => self.p.audio_track_mut().items.clear(),
+                    None => audio_items(&mut self.p).into_iter().for_each(|t| t.clear()),
                     Some((v, sp)) => {
                         let id = match &v {
                             Val::Clip(ClipVal { id: Some(id), .. }) => id.clone(),
@@ -1063,14 +1074,18 @@ impl Ev<'_> {
                                 ));
                             }
                         };
-                        let track = &mut self.p.audio_track_mut().items;
-                        let before = track.len();
-                        track.retain(|i| !matches!(i, Item::Placed { clip, .. } if *clip == id));
-                        if track.len() == before {
+                        let mut found = false;
+                        for track in audio_items(&mut self.p) {
+                            let before = track.len();
+                            track
+                                .retain(|i| !matches!(i, Item::Placed { clip, .. } if *clip == id));
+                            found |= track.len() != before;
+                        }
+                        if !found {
                             self.p.prune_empty_tracks();
                             return Err(LangError::new(
                                 sp,
-                                format!("'{id}' is not on {AUDIO_TRACK}"),
+                                format!("'{id}' is not on an audio track"),
                             ));
                         }
                     }
@@ -2473,8 +2488,24 @@ impl Ev<'_> {
     /// its whole audio) on the A2 track at timeline time `at`. Bound to a name, re-running it
     /// updates that clip and its position in place.
     fn music(&mut self, a: Args, bind: Option<&str>) -> Result<Val, LangError> {
-        a.check(2, &["source", "at", "volume", "fade_in", "fade_out"])?;
+        a.check(
+            2,
+            &["source", "at", "volume", "fade_in", "fade_out", "track"],
+        )?;
         let (src, ssp) = a.req(0, "source")?;
+        let track_id = match a.kw("track") {
+            Some((v, sp)) => {
+                let t = self.to_str(&v, sp, "track")?.to_string();
+                if audio_track_number(&t).is_none() {
+                    return Err(LangError::new(
+                        sp,
+                        format!("music goes on audio tracks A2..A{MAX_AUDIO_TRACK}, not '{t}'"),
+                    ));
+                }
+                t
+            }
+            None => AUDIO_TRACK.to_string(),
+        };
         let mut clip = match &src {
             Val::Asset(id) => {
                 Clip::new("", id.clone(), Time::ZERO, self.asset(id).audio_duration())
@@ -2522,7 +2553,19 @@ impl Ev<'_> {
         };
         clip.id = id.clone();
         self.p.clips.insert(id.clone(), clip.clone());
-        let track = &mut self.p.audio_track_mut().items;
+        // A bed moved to another track leaves its old one.
+        for t in self
+            .p
+            .timeline
+            .tracks
+            .iter_mut()
+            .filter(|t| t.kind == TrackKind::Audio && t.id != track_id)
+        {
+            t.items
+                .retain(|i| !matches!(i, Item::Placed { clip, .. } if *clip == id));
+        }
+        self.p.prune_empty_tracks();
+        let track = &mut self.p.audio_track_id_mut(&track_id).items;
         match track
             .iter_mut()
             .find(|i| matches!(i, Item::Placed { clip, .. } if *clip == id))

@@ -578,8 +578,16 @@ pub enum TrackKind {
     Text,
 }
 
-/// Id of the music/ambience track (V1's linked source audio is A1).
+/// Id of the first music/ambience track (V1's linked source audio is A1); positioned audio
+/// tracks are `A2` ..= `A{MAX_AUDIO_TRACK}`, mixed together.
 pub const AUDIO_TRACK: &str = "A2";
+pub const MAX_AUDIO_TRACK: u32 = 9;
+
+/// The number of a positioned audio track id (`"A3"` -> 3), or `None` for other ids.
+pub fn audio_track_number(id: &str) -> Option<u32> {
+    let n: u32 = id.strip_prefix('A')?.parse().ok()?;
+    (2..=MAX_AUDIO_TRACK).contains(&n).then_some(n)
+}
 /// Overlay video tracks are `V2` ..= `V{MAX_VIDEO_TRACK}`, drawn in that order over V1.
 pub const MAX_VIDEO_TRACK: u32 = 9;
 
@@ -853,25 +861,39 @@ impl Project {
         self.timeline.tracks.iter().find(|t| t.id == AUDIO_TRACK)
     }
 
-    /// The music/ambience track, created on first use.
+    /// The first music/ambience track (A2), created on first use.
     pub fn audio_track_mut(&mut self) -> &mut Track {
-        let i = match self
-            .timeline
-            .tracks
-            .iter()
-            .position(|t| t.id == AUDIO_TRACK)
-        {
+        self.audio_track_id_mut(AUDIO_TRACK)
+    }
+
+    /// The audio track `id` (`A2`..`A9`), created on first use after the video tracks and the
+    /// audio tracks with lower numbers, so audio tracks stay in order.
+    pub fn audio_track_id_mut(&mut self, id: &str) -> &mut Track {
+        let n = audio_track_number(id).unwrap_or(2);
+        let tracks = &mut self.timeline.tracks;
+        let i = match tracks.iter().position(|t| t.id == id) {
             Some(i) => i,
             None => {
-                self.timeline.tracks.push(Track {
-                    id: AUDIO_TRACK.into(),
-                    kind: TrackKind::Audio,
-                    items: Vec::new(),
-                });
-                self.timeline.tracks.len() - 1
+                let at = tracks
+                    .iter()
+                    .take_while(|t| {
+                        t.kind == TrackKind::Video
+                            || (t.kind == TrackKind::Audio
+                                && audio_track_number(&t.id).is_some_and(|m| m < n))
+                    })
+                    .count();
+                tracks.insert(
+                    at,
+                    Track {
+                        id: id.to_string(),
+                        kind: TrackKind::Audio,
+                        items: Vec::new(),
+                    },
+                );
+                at
             }
         };
-        &mut self.timeline.tracks[i]
+        &mut tracks[i]
     }
 
     /// Remove tracks other than V1 that have no items, so adding and removing music, titles

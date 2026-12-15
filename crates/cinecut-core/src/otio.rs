@@ -219,12 +219,14 @@ pub fn to_otio(p: &Project) -> Value {
         }
         tracks.push(track(&name, "Video", children));
     }
-    // A2: positioned audio, exact times.
+    // A2..A9: positioned audio, exact times, one OTIO track each.
     let audio = p.audio_layout();
-    if !audio.is_empty() {
+    let mut ids: Vec<&str> = audio.iter().map(|x| x.track.as_str()).collect();
+    ids.dedup();
+    for id in ids {
         let mut children = Vec::new();
         let mut cursor = Time::ZERO;
-        for x in &audio {
+        for x in audio.iter().filter(|x| x.track == id) {
             if x.start > cursor {
                 children.push(gap(rt(x.start.saturating_sub(cursor), fps)));
             }
@@ -237,7 +239,7 @@ pub fn to_otio(p: &Project) -> Value {
             ));
             cursor = x.end;
         }
-        tracks.push(track(&audio[0].track, "Audio", children));
+        tracks.push(track(id, "Audio", children));
     }
     let markers: Vec<Value> = p
         .markers

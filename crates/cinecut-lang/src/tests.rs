@@ -524,7 +524,9 @@ fn music_errors() {
     assert!(err("x = music(song, fade_in=-1s)").contains("must not be negative"));
     assert!(err("x = music(2s)").contains("takes an asset or clip"));
     assert!(err("remove_music(city)").contains("takes a named music clip"));
-    assert!(err("c = city | trim(0, 1s)\nremove_music(c)").contains("'c' is not on A2"));
+    assert!(
+        err("c = city | trim(0, 1s)\nremove_music(c)").contains("'c' is not on an audio track")
+    );
     assert!(err("music = 3").contains("built-in name"));
     // A source without audio is rejected by validation (strict eval rolls it back).
     let silent = eval_source(&base, "s = load(\"silent.mp4\")\nx = music(s)", &mut host)
@@ -1399,4 +1401,36 @@ fn grades_and_luts_on_clips_and_the_whole_frame() {
             .contains("give the file first")
     );
     assert!(run("a = load(\"a.mp4\")\nc = a | grade(gamma=2)").is_err());
+}
+
+#[test]
+fn music_goes_on_audio_tracks_a2_to_a9() {
+    let src = format!("{BED}\nrain = music(song | trim(0, 8s), at=1s, volume=-24db, track=\"A3\")");
+    let p = run(&src).unwrap().project;
+    let ids: Vec<&str> = p.timeline.tracks.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(ids, vec!["V1", "A2", "A3"]);
+    // Overlapping beds on different tracks are fine; on one track they are not.
+    assert!(
+        !codes(&p).contains(&"AUDIO_OVERLAP".to_string()),
+        "{:?}",
+        codes(&p)
+    );
+    let same = run(&format!("{src}\nrain = music(song | trim(0, 8s), at=1s)"))
+        .unwrap()
+        .project;
+    assert!(
+        same.timeline.tracks.iter().all(|t| t.id != "A3"),
+        "moved back to A2, A3 pruned"
+    );
+    assert!(codes(&same).contains(&"AUDIO_OVERLAP".to_string()));
+    // remove_music() takes a bed off whichever track holds it, or clears them all.
+    let p = run(&format!("{src}\nremove_music(rain)")).unwrap().project;
+    assert!(p.timeline.tracks.iter().all(|t| t.id != "A3"));
+    let p = run(&format!("{src}\nremove_music()")).unwrap().project;
+    assert_eq!(p.timeline.tracks.len(), 1);
+    assert!(
+        run(&format!("{BED}\nx = music(song, track=\"A10\")"))
+            .unwrap_err()
+            .contains("A2..A9")
+    );
 }

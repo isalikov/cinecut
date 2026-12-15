@@ -168,6 +168,15 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
     }
 
     for (ti, track) in p.timeline.tracks.iter().enumerate() {
+        if track.kind == TrackKind::Audio && crate::project::audio_track_number(&track.id).is_none()
+        {
+            out.push(Diagnostic::new(
+                Severity::Error,
+                "BAD_TRACK",
+                track.id.clone(),
+                format!("audio tracks are A2..A{}", crate::project::MAX_AUDIO_TRACK),
+            ));
+        }
         if ti > 0 && track.kind == TrackKind::Video && overlay_track_number(&track.id).is_none() {
             out.push(Diagnostic::new(
                 Severity::Error,

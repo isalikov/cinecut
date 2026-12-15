@@ -2078,30 +2078,35 @@ fn title_line(p: &Project) -> Option<String> {
 /// One-line view of the audio track: `A2: bed[00:00.500+13s -18.0dB, fade_out 2s]`.
 fn audio_line(p: &Project) -> Option<String> {
     let audio = p.audio_layout();
-    let first = audio.first()?;
-    let items: Vec<String> = audio
-        .iter()
-        .take(12)
-        .map(|x| {
-            format!(
-                "{}[{}+{} {}]",
-                x.clip,
-                x.start.clock_short(),
-                x.end.saturating_sub(x.start).short(),
-                audio_flags(&p.clips[&x.clip]).join(", ")
-            )
-        })
-        .collect();
-    Some(format!(
-        "{}: {}{}",
-        first.track,
-        items.join(" "),
-        if audio.len() > 12 {
-            format!(" …(+{})", audio.len() - 12)
-        } else {
-            String::new()
-        }
-    ))
+    let mut lines = Vec::new();
+    let mut ids: Vec<&str> = audio.iter().map(|x| x.track.as_str()).collect();
+    ids.dedup();
+    for id in ids {
+        let on: Vec<_> = audio.iter().filter(|x| x.track == id).collect();
+        let items: Vec<String> = on
+            .iter()
+            .take(12)
+            .map(|x| {
+                format!(
+                    "{}[{}+{} {}]",
+                    x.clip,
+                    x.start.clock_short(),
+                    x.end.saturating_sub(x.start).short(),
+                    audio_flags(&p.clips[&x.clip]).join(", ")
+                )
+            })
+            .collect();
+        lines.push(format!(
+            "{id}: {}{}",
+            items.join(" "),
+            if on.len() > 12 {
+                format!(" …(+{})", on.len() - 12)
+            } else {
+                String::new()
+            }
+        ));
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 fn ranges(r: &[(Time, Time)]) -> String {

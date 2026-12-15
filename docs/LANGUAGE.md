@@ -54,8 +54,8 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 | `slip(clip, d)` | play a clip's source `d` later (in and out together; length and position stay) |
 | `split(clip, at=d)` | cut a named clip `d` after its start (timeline time, rounded to a frame) into `clip_a` and `clip_b`, which replace it on every track; see [Split](#split) |
 | `dissolve(d)` | a cross-dissolve of length `d`, used as an item between two clips; see [Dissolves](#dissolves) |
-| `music(source, at=0s, volume=-18db, fade_in=, fade_out=)` | place a clip on the A2 music track at timeline time `at` (`source`: an asset = its whole audio, or a clip); see [Audio track](#audio-track-a2) |
-| `remove_music(clip)` / `remove_music()` | take a clip off A2 (the clip stays in the project) / clear A2 |
+| `music(source, at=0s, volume=-18db, fade_in=, fade_out=, track="A2")` | place a clip on an audio track (`A2`..`A9`) at timeline time `at` (`source`: an asset = its whole audio, or a clip); see [Audio tracks](#audio-tracks-a2a9) |
+| `remove_music(clip)` / `remove_music()` | take a clip off its audio track (the clip stays in the project) / clear every audio track |
 | `place(source, at=0s, track="V2")` | put a clip (an asset = the whole file) on an overlay video track `V2`..`V9` at timeline time `at`; see [Overlay tracks](#overlay-tracks-v2v9) |
 | `title("text", at=0s, dur=3s, pos=, size=0.07, color=, bg=, fade=)` | a text title on track T1; see [Titles](#titles) |
 | `remove_title(t)` / `remove_title()` | take a title off T1 (it stays in the project) / clear T1 |
@@ -194,22 +194,25 @@ insert(dissolve(1s), after=b)          # a dissolve at the cut after b
 - A range render that starts or ends inside a dissolve renders the whole dissolve and trims the result, so the blend continues exactly.
 - Observations show `V1: a[00:00.000+60f] dissolve[15f] b[00:01.500+60f]`; `watch target="timeline"` labels frames inside a dissolve `a>b`.
 
-## Audio track (A2)
+## Audio tracks (A2–A9)
 
-V1 clips carry their source audio (A1). `music()` puts music or ambience on **A2**:
+V1 clips carry their source audio (A1). `music()` puts music or ambience on **A2**, or on `track="A3"` .. `"A9"`:
 
 ```python
 song = load("music/theme.m4a")
 bed  = music(song | trim(30s, 75s), at=2s, fade_in=1s, fade_out=3s)   # -18 dB by default
 bed  = music(song | trim(30s, 75s), at=1.5s, volume=-15db)            # re-run: updates bed in place
-remove_music(bed)                                                      # off A2; the clip stays
+rain = music(ambience, at=0s, volume=-28db, track="A3")             # under the music, on its own track
+next = music(song2, at=40s, fade_in=4s, track="A4")                 # crossfade: bed fades out, next fades in
+remove_music(bed)                                                      # off its track; the clip stays
 ```
 
 - `source` is an asset (its whole audio stream) or a clip. A clip keeps its own `volume()` and fades unless `volume=`/`fade_in=`/`fade_out=` are given; otherwise the bed's gain is −18 dB.
 - `at` is the timeline time of the bed's first sample. A2 items are **positioned**: V1 edits never move them.
 - A bed plays its exact source range, sample-accurate (no frame rounding). Fades are linear over the item's full length and keep their shape when a range render starts inside a fade.
 - A2 is added to the V1 audio without normalization: levels add, V1 is not turned down.
-- Rules (validated): items on A2 must not overlap (`AUDIO_OVERLAP`); the source needs an audio stream (`NO_AUDIO_STREAM`); `at` must not be negative; audio past the timeline end is cut (`AUDIO_PAST_END`, info).
+- Tracks `A2`..`A9` are mixed together; beds on different tracks may overlap, so two beds crossfade with `fade_out` on one and `fade_in` on the other track. `music(..., track=)` moves a bed between tracks.
+- Rules (validated): items on one track must not overlap (`AUDIO_OVERLAP`); audio track ids are `A2`..`A9` (`BAD_TRACK`); the source needs an audio stream (`NO_AUDIO_STREAM`); `at` must not be negative; audio past the timeline end is cut (`AUDIO_PAST_END`, info).
 - Bound to a name, re-running `bed = music(...)` updates the clip and its position. Options go inside `music()`; piping `music(...)` into another operation is an error. The empty A2 track disappears, so adding and removing music returns the project to the identical state.
 - Observations show the track as `A2: bed[00:02.000+45s -18.0dB, fade_in 1s, fade_out 3s]`.
 

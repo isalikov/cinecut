@@ -136,7 +136,13 @@ pub fn to_edl(p: &Project) -> String {
             }
         }
     }
-    for x in p.audio_layout() {
+    // CMX3600 has one channel field for music: only A2 is written (other audio tracks are a
+    // loss of the format).
+    for x in p
+        .audio_layout()
+        .into_iter()
+        .filter(|x| x.track == crate::project::AUDIO_TRACK)
+    {
         let a = &p.assets[&x.asset];
         let (rin, rout) = (frames(x.start, fps), frames(x.end, fps));
         let s_in = frames(x.src_in, fps);

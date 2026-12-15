@@ -3,7 +3,7 @@
 //! V1 (sequences expanded) becomes the primary storyline: `asset-clip`s and `gap`s, a dissolve
 //! a `Cross Dissolve` transition centred on a cut placed `floor(d/2)` frames into Cinecut's
 //! overlap (as in the OTIO export, so the blended frames are the same). Overlay tracks V2..V9
-//! become connected clips on lanes 1..8 and A2 items connected clips on lane -1, each attached
+//! become connected clips on lanes 1..8 and A2..A9 items connected clips on lanes -1..-8, each attached
 //! to the storyline element under its start. Markers go into the storyline element that
 //! contains them. Speed becomes a two-point linear `timeMap`. Times are exact rational
 //! seconds. Fades, gain, transforms, keyframes and titles are not exported.
@@ -180,9 +180,11 @@ pub fn to_fcpxml(p: &Project) -> String {
         let c = &p.clips[&x.clip];
         let r = asset_ref(&c.asset);
         let dur = x.end.saturating_sub(x.start);
+        // A2 on lane -1, A3 on -2, ...
+        let lane = -(crate::project::audio_track_number(&x.track).unwrap_or(2) as i64 - 1);
         attach(&mut spine, x.start, &|local| {
             format!(
-                "<asset-clip ref=\"{r}\" lane=\"-1\" name=\"{}\" offset=\"{}\" start=\"{}\" duration=\"{}\" audioRole=\"music\">{}</asset-clip>",
+                "<asset-clip ref=\"{r}\" lane=\"{lane}\" name=\"{}\" offset=\"{}\" start=\"{}\" duration=\"{}\" audioRole=\"music\">{}</asset-clip>",
                 esc(&c.id),
                 secs(local),
                 secs(x.src_in),

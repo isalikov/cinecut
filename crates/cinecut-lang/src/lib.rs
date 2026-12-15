@@ -65,7 +65,7 @@ c = a | phrase("lazy dog", n=2)   spoken words (needs inspect q=transcript)
 timeline(c1, gap(1s), c2, dissolve(0.5s), c3)   set V1 (asset = whole file); append(c3) insert(c, after=|before=|at=N) remove(c|N) split(c, at=1s) roll(a, b, 5f) slip(c, 5f)
 s = sequence(a, b)   nested, used like a clip on V1
 pip = place(c | transform(scale=0.4, pos=(0.75,0.25), crop=(l,t,r,b)), at=1s, track="V2")   on V2..V9; scale/pos/opacity take keys too
-bed = music(song, at=2s, fade_out=2s)   music on A2
+bed = music(song, at=2s, fade_out=2s)   music on A2..A9
 t = title("Hi", at=2s, dur=3s, fade=0.3s)   text on T1
 subtitles("x.srt") or subtitles(from=a)   burned-in cues; export kind=subtitles
 annotate(a, from, to, "text", tags=[...])   annotate(c, "text")
@@ -149,15 +149,16 @@ annotate(c, "usable b-roll") annotates a clip's source range.
 Fields: asset, [start,end), text, tags, optional confidence, method (default "agent"), optional model, evidence frame times.
 Query with inspect(q="annotations", tag="best") or text="room"; notes other projects wrote about the same files (matched by content fingerprint) follow, marked source=library (read-only; copy one with annotate() to keep it). Cinecut never invents semantic labels: shot boundaries and levels are measured; everything semantic comes from you."#;
 
-const TOPIC_AUDIO: &str = r#"Audio tracks: V1 clips carry their source audio (A1); A2 holds music and ambience.
-bed = music(source, at=0s, volume=-18db, fade_in=1s, fade_out=2s)
+const TOPIC_AUDIO: &str = r#"Audio tracks: V1 clips carry their source audio (A1); A2..A9 hold music and ambience, mixed together.
+bed = music(source, at=0s, volume=-18db, fade_in=1s, fade_out=2s, track="A2")
+- track: A2 (default) .. A9. Beds on different tracks may overlap (crossfade two beds: fade_out on one, fade_in on the other track); music(..., track="A3") moves a bed.
 - source: an asset (its whole audio stream) or a clip (song | trim(30s, 60s)). A clip keeps its own volume()/fades unless volume=/fade_in=/fade_out= are given; otherwise the bed sits at -18 dB.
 - at: timeline time of the bed's first sample. A2 items are positioned, not magnetic: V1 edits never move them.
 - A bed plays its exact source range, sample-accurate (no frame rounding); fades are linear over the item's full length, also when a range render starts inside a fade.
-- Rules: items on A2 must not overlap (AUDIO_OVERLAP); the source needs an audio stream (NO_AUDIO_STREAM); audio past the timeline end is cut (AUDIO_PAST_END, info).
-- Re-running `bed = music(...)` updates the clip and its position in place. remove_music(bed) takes it off A2 (the clip stays; del("bed") deletes it); remove_music() clears A2. Put options inside music(): piping music() into other operations is an error.
+- Rules: items on one audio track must not overlap (AUDIO_OVERLAP), other tracks may; audio track ids are A2..A9 (BAD_TRACK); the source needs an audio stream (NO_AUDIO_STREAM); audio past the timeline end is cut (AUDIO_PAST_END, info).
+- Re-running `bed = music(...)` updates the clip and its position in place. remove_music(bed) takes it off its track (the clip stays; del("bed") deletes it); remove_music() clears every audio track. Put options inside music(): piping music() into other operations is an error.
 - Volume keyframes (any clip: V1, overlay, A2): c | volume(keys=[(0s, -20db), (2s, 0db)]) — times from the clip's start on its track, values in dB, linear in dB between keys, held before the first and after the last; they replace volume(db) (volume(-6db) drops them). Rendered per 256-sample frame (5 ms steps); a range render inside a ramp continues it. BAD_KEYS when times do not increase from 0 or values leave -100..40 dB.
-- Mix: A2 is added to the V1 audio without normalization (levels add, V1 is not turned down). watch target="timeline" mode="audio" measures the rendered mix.
+- Mix: A2..A9 are added to the V1 audio without normalization (levels add, V1 is not turned down). watch target="timeline" mode="audio" measures the rendered mix.
 Loudness: project(loudness=-14) (LUFS, -50..-5; loudness=false turns it off). Every render (preview, export, ranges) gets one gain from the measured loudness of the whole timeline's mix, then a -1 dBFS sample-peak limiter; the export reply reports the measured loudness, peak and gain. A final export that misses by more than 0.5 LU without hitting the limiter is re-rendered once with the corrected gain. LOUDNESS_OFF_TARGET (WARN) when the last full render of the current state is more than 1 LU off (the limiter caps very dynamic or noisy mixes)."#;
 
 const TOPIC_TRANSITIONS: &str = r#"Transitions: dissolve(d) between two V1 clips cross-dissolves picture and sound.

@@ -473,7 +473,7 @@ The first session on real footage hit these; order agreed with the user.
   unreadable LUTs are lint errors. Accept: pixels of known test colours after each control and
   after a known LUT (identity and a channel swap) on FFmpeg 6.1 and 9.0; `watch` of the
   timeline shows the grade; OTIO/FCPXML keep it in metadata.
-- [ ] **P9.3 More audio tracks.** Positioned audio tracks A2..A9 (`music(..., track="A3")`),
+- [x] **P9.3 More audio tracks.** Done: `audio_track_number`, `MAX_AUDIO_TRACK`, `Project::audio_track_id_mut` (tracks after the video tracks in number order), `BAD_TRACK` for other audio ids; `music(..., track=)` moving beds, `remove_music` on every track; observation per track; OTIO audio track per An, FCPXML lane −(n−1), EDL A2 only. Crossfades need no new rule (fades on two tracks). Tests: `tests/audio_tracks.rs` (levels alone and at the crossfade midpoint, a range continuing both fades, OTIO/FCPXML tracks), lang `music_goes_on_audio_tracks_a2_to_a9`. Original: Positioned audio tracks A2..A9 (`music(..., track="A3")`),
   overlapping beds on different tracks, crossfades between beds on one track; mix and lint
   per track. Accept: tones of overlapping beds measured in the mix at their levels, a crossfade
   measured at its midpoint, ranges continue both; exports map the tracks.
