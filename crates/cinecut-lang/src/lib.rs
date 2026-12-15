@@ -56,16 +56,17 @@ pub fn parse_time(text: &str, fps: cinecut_core::Rate) -> Result<cinecut_core::T
 
 /// Compact language reference (shown in the MCP `eval` tool description and `cinecut spec`).
 pub const SPEC: &str = r#"One statement per line; # comments; a leading | continues a line.
-Time: 2.5s 500ms 48f (frames) 1.5min 01:15.5; bare numbers are seconds; ranges [from,to).
+Time: 2.5s 500ms 48f (frames) 1.5min 01:15.5; bare numbers = seconds; ranges [from,to).
 a = load("a.mp4")   import (never modifies sources)
 c = a | trim(from, to)   source time; trim(from, dur=3s); on a clip: clip-relative
 c = a | shot(3)   3rd shot (needs watch mode="shots")
 c = a | phrase("lazy dog", n=2)   spoken words (needs inspect q=transcript)
 | mute | volume(-6db) | volume(keys=[(0s,-20db),(2s,0db)]) | fade_in(0.5s) | fade_out(1s) | speed(2) | trim_in(+0.5s) | trim_out(-1s)
 timeline(c1, gap(1s), c2, dissolve(0.5s), c3)   set V1 (asset = whole file); append(c3) insert(c, after=|before=|at=N) remove(c|N) split(c, at=1s) roll(a, b, 5f) slip(c, 5f)
+s = sequence(a, b)   nested, used like a clip on V1
 pip = place(c | transform(scale=0.4, pos=(0.75,0.25), crop=(l,t,r,b)), at=1s, track="V2")   on V2..V9; scale/pos/opacity take keys too
-bed = music(song, at=2s, fade_out=2s)   music on A2; remove_music(bed)
-t = title("Hi", at=2s, dur=3s, fade=0.3s)   text on T1; remove_title(t)
+bed = music(song, at=2s, fade_out=2s)   music on A2
+t = title("Hi", at=2s, dur=3s, fade=0.3s)   text on T1
 subtitles("x.srt") or subtitles(from=a)   burned-in cues; export kind=subtitles
 annotate(a, from, to, "text", tags=[...])   annotate(c, "text")
 marker(12s, "drop")   later: at=marker("drop")
@@ -118,7 +119,7 @@ Speed: c | speed(2) plays twice as fast, speed(0.5) at half speed (0.1..10; BAD_
 - A range render that starts inside a sped or rate-converted clip decodes it from its start, so it shows exactly the frames of the full render."#;
 
 const TOPIC_LINT: &str = r#"Lint codes (ERROR blocks strict eval; WARN/INFO never block and can be ignored via lint_policy)
-ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN BAD_SPEED BAD_KEYS NO_VIDEO NO_AUDIO_STREAM AUDIO_OVERLAP BAD_PLACEMENT BAD_ITEM BAD_TRACK BAD_TRANSFORM VIDEO_OVERLAP BAD_TRANSITION TRANSITION_TOO_LONG BAD_TITLE UNKNOWN_TITLE BAD_SUBTITLES BAD_MARKER BAD_LOUDNESS BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS
+ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN BAD_SPEED BAD_KEYS NO_VIDEO NO_AUDIO_STREAM AUDIO_OVERLAP BAD_PLACEMENT BAD_ITEM BAD_TRACK BAD_TRANSFORM VIDEO_OVERLAP BAD_TRANSITION TRANSITION_TOO_LONG BAD_TITLE UNKNOWN_TITLE BAD_SUBTITLES BAD_MARKER BAD_SEQUENCE UNKNOWN_SEQUENCE BAD_LOUDNESS BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS
 WARN: SHORT_CLIP (below min_clip) BLACK_FRAMES FROZEN_FRAMES AUDIO_CLIPPING LOUD_AUDIO QUIET_AUDIO LOUDNESS_OFF_TARGET CUT_IN_SPEECH TEXT_OUTSIDE_SAFE_AREA TEXT_TOO_SMALL TEXT_MISSING_GLYPHS SUBTITLE_OVERFLOW OVERLAY_OUTSIDE_FRAME
 INFO: NO_AUDIO RATE_CONVERSION VFR_SOURCE LETTERBOX GAP EMPTY_TIMELINE AUDIO_PAST_END TITLE_PAST_END VIDEO_PAST_END MARKER_PAST_END
 Analysis-based checks (BLACK_FRAMES, FROZEN_FRAMES, AUDIO_CLIPPING, LOUD_AUDIO, QUIET_AUDIO) run only for assets that have been analyzed (watch mode="shots" or `cinecut scan`); CUT_IN_SPEECH only for transcribed ones (inspect q=transcript).
@@ -212,6 +213,7 @@ c = c | trim_out(-12f)   end 12 frames earlier (positive: later), rippling likew
 roll(a, b, +5f)          move the cut between adjacent V1 clips a and b (a dissolve between them may stay): a ends 5 frames later, b starts 5 frames later; the timeline length stays.
 slip(c, +10f)            play c's source 10 frames later (in and out move together); its length and position stay.
 Errors when an edit leaves less than a frame; OUT_OF_RANGE/BAD_RANGE when it runs past the source.
+Sequences: s = sequence(a, dissolve(0.5s), b, gap(1s)) names a list of V1 items; timeline(intro, s, outro) plays it in place (several times if used several times), and re-assigning s changes every use. Sequences nest (up to 8 deep, never themselves); a dissolve next to a sequence blends with its first/last clip. dur(s) is its length; remove(s) takes it off V1; del("s") deletes it and its uses; split() also works inside sequences. Observations show its clips as s/clip. BAD_SEQUENCE (empty, contains itself), UNKNOWN_SEQUENCE.
 Markers: labelled timeline times, positioned (V1 edits never move them), listed in observations and inspect q=timeline.
 marker(12s, "drop")      add one (the same time and label once); several may share a label
 marker("drop")           its time, usable anywhere a time is: music(song, at=marker("drop")), place(c, at=marker("beat", n=3)); n= picks among markers with that label (required when there are several)

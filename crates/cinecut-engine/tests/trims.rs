@@ -151,3 +151,53 @@ fn markers_are_shown_listed_and_saved() {
     );
     assert_eq!(engine(&dir).project().markers, markers);
 }
+
+#[test]
+fn sequences_render_in_place_and_follow_their_definition() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = common::workdir("sequences");
+    let mut e = engine(&dir);
+    // s = red 0..1 s + blue 2..3 s, played twice around a red clip.
+    let text = eval(
+        &mut e,
+        r#"
+project(fps=30, size=(320,180))
+red = load("red.mp4")
+blue = load("blue.mp4")
+s = sequence(red | trim(0, 1s), blue | trim(2s, 3s))
+mid = red | trim(3s, 3.5s)
+timeline(s, mid, s)
+"#,
+    );
+    assert!(
+        text.contains("V1: s/clip_1[00:00.000+30f] s/clip_2[00:01.000+30f] mid[00:02.000+15f] s/clip_1[00:02.500+30f]"),
+        "{text}"
+    );
+    export(&mut e, "seq.mp4");
+    codes(
+        &e,
+        &dir.join("seq.mp4"),
+        &[
+            (0, "red", 0),
+            (30, "blue", 60),
+            (60, "red", 90),
+            (75, "red", 0),
+            (105, "blue", 60),
+        ],
+    );
+    // Redefining s changes both uses.
+    eval(&mut e, "s = sequence(blue | trim(0, 0.5s))");
+    export(&mut e, "seq2.mp4");
+    codes(
+        &e,
+        &dir.join("seq2.mp4"),
+        &[
+            (0, "blue", 0),
+            (15, "red", 90),
+            (30, "blue", 0),
+            (44, "blue", 14),
+        ],
+    );
+}

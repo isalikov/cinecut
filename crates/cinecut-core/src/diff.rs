@@ -10,6 +10,7 @@ pub fn diff(old: &Project, new: &Project) -> Vec<String> {
     keyed(&old.clips, &new.clips, "", &mut out);
     keyed(&old.annotations, &new.annotations, "", &mut out);
     keyed(&old.titles, &new.titles, "", &mut out);
+    keyed(&old.sequences, &new.sequences, "", &mut out);
     keyed(&old.values, &new.values, "$", &mut out);
     match (&old.subtitles, &new.subtitles) {
         (None, Some(_)) => out.push("+subtitles".into()),

@@ -412,14 +412,18 @@ impl Engine {
         }
         if d.iter().any(|x| {
             let id = x.trim_start_matches(['+', '~']);
-            x == "~timeline" || p.clips.contains_key(id) || p.titles.contains_key(id)
+            x == "~timeline"
+                || p.clips.contains_key(id)
+                || p.titles.contains_key(id)
+                || p.sequences.contains_key(id)
         }) {
             let line: Vec<String> = layout
                 .iter()
                 .take(12)
                 .map(|x| match &x.kind {
                     PlacedKind::Clip { clip, speed, .. } => format!(
-                        "{clip}[{}+{}f{}]",
+                        "{}{clip}[{}+{}f{}]",
+                        seq_prefix(p, x.index),
                         fps.frames_to_time(x.start).clock_short(),
                         x.frames,
                         if speed.is_one() {
@@ -999,8 +1003,9 @@ impl Engine {
                                 extra.push(format!("fade_out {}", c.fade_out));
                             }
                             lines.push(format!(
-                                "{}. {clip} T {}-{} ({}f) <- {asset} {}-{}{}",
+                                "{}. {}{clip} T {}-{} ({}f) <- {asset} {}-{}{}",
                                 x.index + 1,
+                                seq_prefix(&p, x.index),
                                 start.clock_short(),
                                 end.clock_short(),
                                 x.frames,
@@ -1032,14 +1037,19 @@ impl Engine {
                 }
                 let audio = p.audio_layout();
                 let overlays = p.overlay_layout();
+                let v1_clips: std::collections::BTreeSet<String> = p
+                    .v1_flat()
+                    .into_iter()
+                    .filter_map(|(_, i)| match i {
+                        Item::Clip { clip } => Some(clip),
+                        _ => None,
+                    })
+                    .collect();
                 let unused: Vec<&str> = p
                     .clips
                     .keys()
                     .filter(|k| {
-                        !p.main_track()
-                            .items
-                            .iter()
-                            .any(|i| matches!(i, Item::Clip { clip } if clip == *k))
+                        !v1_clips.contains(k.as_str())
                             && !audio.iter().any(|x| x.clip == **k)
                             && !overlays.iter().any(|x| x.clip == **k)
                     })
@@ -1554,6 +1564,14 @@ fn audio_flags(c: &cinecut_core::Clip) -> Vec<String> {
         f.push(format!("fade_out {}", c.fade_out.short()));
     }
     f
+}
+
+/// `s/` when V1 item `index` is sequence `s` (its clips are shown as `s/clip`).
+fn seq_prefix(p: &Project, index: usize) -> String {
+    match p.main_track().items.get(index) {
+        Some(Item::Sequence { sequence }) => format!("{sequence}/"),
+        _ => String::new(),
+    }
 }
 
 /// `markers: 00:12.000 drop, 00:20.000 outro` (at most 12).

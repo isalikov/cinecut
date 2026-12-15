@@ -242,6 +242,7 @@ fn edits_insert_remove_append() {
             Item::Placed { clip, at } => format!("{clip}@{at}"),
             Item::Transition { duration, .. } => format!("dissolve {duration}"),
             Item::Title { title, at } => format!("title {title}@{at}"),
+            Item::Sequence { sequence } => format!("sequence {sequence}"),
         })
         .collect();
     assert_eq!(ids, vec!["intro", "gap 1s", "gap 2s"]);
@@ -535,6 +536,7 @@ fn v1(p: &Project) -> Vec<String> {
             Item::Placed { clip, .. } => format!("placed {clip}"),
             Item::Transition { duration, .. } => format!("dissolve {duration}"),
             Item::Title { title, at } => format!("title {title}@{at}"),
+            Item::Sequence { sequence } => format!("sequence {sequence}"),
         })
         .collect()
 }
@@ -1248,4 +1250,101 @@ t = marker("beat", n=2)
         .unwrap()
         .project;
     assert!(codes(&bad).contains(&"BAD_MARKER".to_string()));
+}
+
+#[test]
+fn sequences_nest_and_follow_their_definition() {
+    let out = run(r#"
+project(fps=30)
+city = load("city.mp4")
+a = city | trim(0, 2s)
+b = city | trim(5s, 6s)
+c = city | trim(8s, 9s)
+s = sequence(a, dissolve(0.5s), b)
+timeline(c, s, gap(1s), s)
+d = dur(s)
+"#)
+    .unwrap();
+    let p = out.project;
+    // s = 2 s + 1 s - 0.5 s = 2.5 s; timeline = 1 + 2.5 + 1 + 2.5 s.
+    assert_eq!(
+        p.values["d"],
+        Scalar::Time(Time::parse_secs("2.5").unwrap())
+    );
+    assert_eq!(p.total_frames(), 210);
+    let l = p.layout();
+    let labels: Vec<(&str, usize)> = l.iter().map(|x| (x.label(), x.index)).collect();
+    assert_eq!(
+        labels,
+        vec![
+            ("c", 0),
+            ("a", 1),
+            ("dissolve", 1),
+            ("b", 1),
+            ("gap", 2),
+            ("a", 3),
+            ("dissolve", 3),
+            ("b", 3)
+        ]
+    );
+    assert!(
+        codes(&p).iter().all(|c| c != "BAD_TRANSITION"),
+        "{:?}",
+        codes(&p)
+    );
+    let mut host = FakeHost::new();
+    let mut ev = |base: &Project, src: &str| eval_source(base, src, &mut host);
+    // Redefining s changes every use; sequences nest; a dissolve may touch a sequence's clip.
+    let q = ev(
+        &p,
+        "s = sequence(b)\nt = sequence(c, s)\ntimeline(s, dissolve(0.5s), t)",
+    )
+    .unwrap()
+    .project;
+    assert_eq!(q.total_frames(), 30 + 60 - 15);
+    // split inside a sequence, remove(s), del("s").
+    let q = ev(&p, "split(a, at=1s)").unwrap().project;
+    assert_eq!(
+        q.sequences["s"],
+        vec![
+            Item::Clip { clip: "a_a".into() },
+            Item::Clip { clip: "a_b".into() },
+            Item::Transition {
+                kind: cinecut_core::project::TransitionKind::Dissolve,
+                duration: Time::from_millis(500)
+            },
+            Item::Clip { clip: "b".into() },
+        ]
+    );
+    assert_eq!(q.total_frames(), 210);
+    let q = ev(&p, "remove(s)").unwrap().project;
+    assert_eq!(v1(&q), vec!["c", "gap 1s"]);
+    let q = ev(&p, "del(\"s\")").unwrap().project;
+    assert!(q.sequences.is_empty() && v1(&q) == vec!["c", "gap 1s"]);
+    // Errors.
+    assert!(
+        ev(&p, "sequence(a)")
+            .unwrap_err()
+            .contains("must be assigned to a name")
+    );
+    assert!(
+        ev(&p, "s = sequence(a, s)")
+            .unwrap_err()
+            .contains("would contain itself")
+    );
+    assert!(
+        ev(&p, "e = sequence()")
+            .unwrap_err()
+            .contains("at least one item")
+    );
+    assert!(
+        ev(&p, "x = s | mute")
+            .unwrap_err()
+            .contains("got a sequence")
+    );
+    assert!(
+        ev(&p, "a = sequence(b)")
+            .unwrap_err()
+            .contains("already used")
+    );
 }

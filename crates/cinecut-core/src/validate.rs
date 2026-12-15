@@ -179,12 +179,16 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
                 Item::Transition { .. } => "a transition",
                 Item::Placed { .. } => "a positioned item",
                 Item::Title { .. } => "a title",
+                Item::Sequence { .. } => "a sequence",
             };
             // V1 is magnetic; overlay video tracks and A2 hold positioned clips.
             let fits = match (track.kind, item) {
                 (
                     TrackKind::Video,
-                    Item::Clip { .. } | Item::Gap { .. } | Item::Transition { .. },
+                    Item::Clip { .. }
+                    | Item::Gap { .. }
+                    | Item::Transition { .. }
+                    | Item::Sequence { .. },
                 ) => ti == 0,
                 (TrackKind::Video, Item::Placed { .. }) => ti > 0,
                 (TrackKind::Audio, Item::Placed { .. }) | (TrackKind::Text, Item::Title { .. }) => {
@@ -245,22 +249,81 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
         }
     }
 
-    let on_timeline: BTreeSet<&str> = p
+    // Sequences: known, not containing themselves, made of V1 items.
+    let mut seq_refs: Vec<&str> = p
         .main_track()
         .items
         .iter()
         .filter_map(|i| match i {
-            Item::Clip { clip } => Some(clip.as_str()),
-            Item::Gap { .. }
-            | Item::Placed { .. }
-            | Item::Transition { .. }
-            | Item::Title { .. } => None,
+            Item::Sequence { sequence } => Some(sequence.as_str()),
+            _ => None,
+        })
+        .collect();
+    for (name, items) in &p.sequences {
+        let mut bad = |msg: String| {
+            out.push(Diagnostic::new(
+                Severity::Error,
+                "BAD_SEQUENCE",
+                name.clone(),
+                msg,
+            ))
+        };
+        if items.is_empty() {
+            bad("sequence is empty".into());
+        }
+        if p.sequence_cycle(name) {
+            bad(format!(
+                "sequence contains itself or nests deeper than {}",
+                crate::project::MAX_SEQUENCE_DEPTH
+            ));
+        }
+        for it in items {
+            match it {
+                Item::Clip { clip } if !p.clips.contains_key(clip) => {
+                    out.push(Diagnostic::new(
+                        Severity::Error,
+                        "UNKNOWN_CLIP",
+                        clip.clone(),
+                        format!("sequence {name} references a clip that does not exist"),
+                    ));
+                }
+                Item::Clip { .. } | Item::Gap { .. } | Item::Transition { .. } => {}
+                Item::Sequence { sequence } => seq_refs.push(sequence),
+                Item::Placed { .. } | Item::Title { .. } => {
+                    out.push(Diagnostic::new(
+                        Severity::Error,
+                        "BAD_SEQUENCE",
+                        name.clone(),
+                        "a sequence holds only clips, gaps, dissolves and sequences",
+                    ));
+                }
+            }
+        }
+    }
+    for name in seq_refs {
+        if !p.sequences.contains_key(name) {
+            out.push(Diagnostic::new(
+                Severity::Error,
+                "UNKNOWN_SEQUENCE",
+                name.to_string(),
+                "the timeline references a sequence that does not exist",
+            ));
+        }
+    }
+
+    // V1 with its sequences expanded: what plays.
+    let v1: Vec<Item> = p.v1_flat().into_iter().map(|(_, it)| it).collect();
+    let on_timeline: BTreeSet<String> = v1
+        .iter()
+        .filter_map(|i| match i {
+            Item::Clip { clip } => Some(clip.clone()),
+            _ => None,
         })
         .collect();
 
     // Transitions on V1: between two clips, at least one frame, and no clip shorter than the
     // dissolves that overlap it.
-    let v1 = &p.main_track().items;
+    let v1 = &v1;
     let trans_frames = |i: usize| match v1.get(i) {
         Some(Item::Transition { duration, .. }) => fps.time_to_frames_round(*duration).max(0),
         _ => 0,
@@ -312,10 +375,10 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
     let on_audio: BTreeSet<&str> = audio.iter().map(|x| x.clip.as_str()).collect();
     let overlays = p.overlay_layout();
     // Clips shown on any video track: frame-quantized and measured against the video stream.
-    let on_video: BTreeSet<&str> = on_timeline
+    let on_video: BTreeSet<String> = on_timeline
         .iter()
-        .copied()
-        .chain(overlays.iter().map(|x| x.clip.as_str()))
+        .cloned()
+        .chain(overlays.iter().map(|x| x.clip.clone()))
         .collect();
 
     for c in p.clips.values() {
@@ -1488,6 +1551,68 @@ mod tests {
             "{:?}",
             objects(&p)
         );
+    }
+
+    #[test]
+    fn sequence_rules() {
+        let mut p = project();
+        p.clips.insert(
+            "x".into(),
+            Clip::new("x", "a", Time::ZERO, Time::from_secs(1)),
+        );
+        p.sequences
+            .insert("s".into(), vec![Item::Clip { clip: "x".into() }]);
+        p.main_track_mut().items = vec![Item::Sequence {
+            sequence: "s".into(),
+        }];
+        assert!(validate(&p).is_empty(), "{:?}", validate(&p));
+        assert_eq!(p.total_frames(), 30);
+        let objects = |p: &Project, code: &str| -> Vec<String> {
+            validate(p)
+                .into_iter()
+                .filter(|d| d.code == code)
+                .map(|d| d.object)
+                .collect()
+        };
+        // A cycle, an unknown sequence, an unknown clip inside, an empty sequence.
+        p.sequences.insert(
+            "s".into(),
+            vec![
+                Item::Clip { clip: "x".into() },
+                Item::Sequence {
+                    sequence: "t".into(),
+                },
+            ],
+        );
+        p.sequences.insert(
+            "t".into(),
+            vec![Item::Sequence {
+                sequence: "s".into(),
+            }],
+        );
+        assert_eq!(objects(&p, "BAD_SEQUENCE"), vec!["s", "t"]);
+        assert_eq!(p.total_frames(), 30, "the cycle expands to nothing");
+        p.sequences.insert(
+            "t".into(),
+            vec![
+                Item::Clip {
+                    clip: "ghost".into(),
+                },
+                Item::Sequence {
+                    sequence: "u".into(),
+                },
+            ],
+        );
+        assert_eq!(objects(&p, "UNKNOWN_CLIP"), vec!["ghost"]);
+        assert_eq!(objects(&p, "UNKNOWN_SEQUENCE"), vec!["u"]);
+        p.sequences.insert("t".into(), Vec::new());
+        assert_eq!(objects(&p, "BAD_SEQUENCE"), vec!["t"]);
+        // A sequence item off V1.
+        p.sequences.clear();
+        p.audio_track_mut().items = vec![Item::Sequence {
+            sequence: "s".into(),
+        }];
+        assert!(objects(&p, "BAD_ITEM").contains(&"A2".to_string()));
     }
 
     #[test]

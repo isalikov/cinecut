@@ -47,6 +47,7 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 | `append(items...)` | add to the end |
 | `insert(item, at=N \| before=clip \| after=clip)` | insert (1-based `at`) |
 | `remove(clip \| N)` | remove every use of a clip on V1 and the overlay tracks, or the V1 item at position N (the clip stays in the project); a removed clip takes the dissolves touching it along |
+| `s = sequence(items...)` | a named nested sequence of V1 items, usable like a clip in `timeline`/`append`/`insert`; see [Sequences](#sequences) |
 | `marker(t, "label")` / `marker("label", n=)` | add a timeline marker (returns its time) / the time of the marker with that label; see [Markers](#markers) |
 | `remove_markers("label")` / `remove_markers()` | remove the markers with a label / all markers |
 | `roll(a, b, d)` | move the cut between adjacent V1 clips by `d` (timeline length stays); see [Edits relative to the cut](#edits-relative-to-the-cut) |
@@ -117,6 +118,18 @@ slip(c, -10f)              # c shows source 10 frames earlier, in the same place
 - `trim_in` keeps keyframes with the material (a later start drops the keys before it, keeping the value there); `trim_out` does not touch them.
 - `roll(a, b, d)` needs `b` directly after `a` on V1 (a dissolve between them stays); `slip` keeps keyframes where they are.
 - An edit that leaves less than a frame is an error; running past the source is `OUT_OF_RANGE` (strict eval rolls it back).
+
+## Sequences
+
+```python
+intro = sequence(logo, dissolve(0.5s), title_card, gap(0.5s))
+timeline(intro, interview, intro)        # played in place, twice
+intro = sequence(logo, title_card)       # re-assigning changes every use
+```
+
+- A sequence is a named list of V1 items (clips, gaps, dissolves, other sequences) that plays in place wherever V1 uses it; it must be bound to a name. Sequences nest up to 8 deep and never contain themselves.
+- A dissolve next to a sequence blends with the sequence's first or last clip. `dur(s)` is its length; `remove(s)` takes it off V1; `del("s")` deletes it and its uses; `split()` replaces a clip inside sequences too.
+- Observations and `inspect q=timeline` show its clips as `s/clip`. Rules: `BAD_SEQUENCE` (empty, contains itself, holds positioned items), `UNKNOWN_SEQUENCE`.
 
 ## Markers
 

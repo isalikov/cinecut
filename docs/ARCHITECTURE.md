@@ -17,7 +17,7 @@
 
 | crate | owns | may not |
 |---|---|---|
-| `cinecut-core` | `Time` (flicks), `Rate`, the `Project` model, layout (frame quantization), overlay geometry (`Transform::rect`, shared by rendering and lint), `Session` (undo/redo/checkpoints), `validate` (structural errors + analysis-free lint), `diff`, `plan` (render plans), `transcript` (words, speech regions, time mapping) | do I/O, spawn processes, know about FFmpeg |
+| `cinecut-core` | `Time` (flicks), `Rate`, the `Project` model, layout (frame quantization; nested sequences expanded in place), overlay geometry (`Transform::rect`, shared by rendering and lint), `Session` (undo/redo/checkpoints), `validate` (structural errors + analysis-free lint), `diff`, `plan` (render plans), `transcript` (words, speech regions, time mapping) | do I/O, spawn processes, know about FFmpeg |
 | `cinecut-lang` | Cine-Pipe lexer, parser, AST, evaluator, `SPEC`/topics, `parse_time` | touch files or media (imports go through `Host`) |
 | `cinecut-perception` | frame statistics → cuts/black/freeze/motion/exposure; PCM → peak/RMS/silence/BS.1770 loudness; raster + 5x7 diagnostic font; contact sheets; waveforms; `text` (titles/subtitles: bundled Inter Bold, `ab_glyph` rasterizer, GPOS kerning, outline, box, wrapping → RGBA); JPEG/PNG (RGB and RGBA)/base64 | decode media |
 | `cinecut-media` | FFmpeg/FFprobe discovery and capabilities, `process` (no shell, deadline, cancel, bounded stderr), probe + fingerprint, frame extraction, analysis decodes, render compile/execute/verify, `transcribe` (the `Transcriber` trait, whisper.cpp CLI) | define editing semantics |

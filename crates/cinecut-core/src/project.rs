@@ -45,6 +45,10 @@ pub struct Project {
     /// magnetic: V1 edits never move them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<Marker>,
+    /// Nested sequences: named lists of V1 items (clips, gaps, dissolves, sequences) that
+    /// V1 uses like clips (omitted when there are none).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sequences: BTreeMap<String, Vec<Item>>,
     /// Named scalar values bound by Cine-Pipe statements (`t0 = 12.4s`).
     #[serde(default)]
     pub values: BTreeMap<String, Scalar>,
@@ -626,7 +630,14 @@ pub enum Item {
         title: String,
         at: Time,
     },
+    /// A nested sequence played in place (V1 and other sequences).
+    Sequence {
+        sequence: String,
+    },
 }
+
+/// Sequences nest at most this deep.
+pub const MAX_SEQUENCE_DEPTH: usize = 8;
 
 /// Where a title's text box sits in the frame.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -813,6 +824,7 @@ impl Project {
             titles: BTreeMap::new(),
             subtitles: None,
             markers: Vec::new(),
+            sequences: BTreeMap::new(),
             values: BTreeMap::new(),
             counters: Counters::default(),
             saved_rev: 0,
@@ -1016,10 +1028,14 @@ impl Project {
     /// two known clips is ignored here (validation reports it).
     pub fn layout(&self) -> Vec<Placed> {
         let fps = self.settings.fps;
-        let items = &self.main_track().items;
+        let flat = self.v1_flat();
+        let items: Vec<&Item> = flat.iter().map(|(_, it)| it).collect();
         let mut out: Vec<Placed> = Vec::new();
         let mut cursor: i64 = 0;
-        for (index, item) in items.iter().enumerate() {
+        // Flat position of the last placed item (a dissolve needs the clip right before it).
+        let mut last_pos: Option<usize> = None;
+        for (j, (index, item)) in flat.iter().enumerate() {
+            let index = *index;
             match item {
                 Item::Clip { clip } => {
                     let Some(c) = self.clips.get(clip) else {
@@ -1041,6 +1057,7 @@ impl Project {
                         },
                     });
                     cursor = cursor.saturating_add(frames);
+                    last_pos = Some(j);
                 }
                 Item::Gap { duration } => {
                     let frames = fps.time_to_frames_round(*duration).max(0);
@@ -1051,19 +1068,24 @@ impl Project {
                         kind: PlacedKind::Gap,
                     });
                     cursor = cursor.saturating_add(frames);
+                    last_pos = Some(j);
                 }
                 // Positioned items belong to audio/text tracks; validation reports them on V1.
-                Item::Placed { .. } | Item::Title { .. } => {}
+                // Sequences are already expanded.
+                Item::Placed { .. } | Item::Title { .. } | Item::Sequence { .. } => {}
                 Item::Transition { kind, duration } => {
-                    let prev = match (index.checked_sub(1).map(|i| &items[i]), out.last()) {
-                        (Some(Item::Clip { .. }), Some(p)) if p.index + 1 == index => match &p.kind
+                    let prev = match (j.checked_sub(1).map(|i| items[i]), out.last()) {
+                        (Some(Item::Clip { .. }), Some(p))
+                            if last_pos.map(|l| l + 1) == Some(j) =>
                         {
-                            PlacedKind::Clip { clip, .. } => Some((clip.clone(), p.frames)),
-                            _ => None,
-                        },
+                            match &p.kind {
+                                PlacedKind::Clip { clip, .. } => Some((clip.clone(), p.frames)),
+                                _ => None,
+                            }
+                        }
                         _ => None,
                     };
-                    let next = match items.get(index + 1) {
+                    let next = match items.get(j + 1).copied() {
                         Some(Item::Clip { clip }) => self
                             .clips
                             .get(clip)
@@ -1092,10 +1114,96 @@ impl Project {
                             to,
                         },
                     });
+                    last_pos = Some(j);
                 }
             }
         }
         out
+    }
+
+    /// V1 with nested sequences expanded in place, each item paired with the index of the
+    /// top-level V1 item it comes from. Unknown sequences, cycles and nesting deeper than
+    /// `MAX_SEQUENCE_DEPTH` expand to nothing (validation reports them).
+    pub fn v1_flat(&self) -> Vec<(usize, Item)> {
+        fn expand(
+            p: &Project,
+            items: &[Item],
+            top: Option<usize>,
+            stack: &mut Vec<String>,
+            out: &mut Vec<(usize, Item)>,
+        ) {
+            for (i, it) in items.iter().enumerate() {
+                let index = top.unwrap_or(i);
+                match it {
+                    Item::Sequence { sequence } => {
+                        if stack.len() >= MAX_SEQUENCE_DEPTH || stack.contains(sequence) {
+                            continue;
+                        }
+                        let Some(inner) = p.sequences.get(sequence) else {
+                            continue;
+                        };
+                        stack.push(sequence.clone());
+                        expand(p, inner, Some(index), stack, out);
+                        stack.pop();
+                    }
+                    other => out.push((index, other.clone())),
+                }
+            }
+        }
+        let mut out = Vec::new();
+        expand(
+            self,
+            &self.main_track().items,
+            None,
+            &mut Vec::new(),
+            &mut out,
+        );
+        out
+    }
+
+    /// Length in frames of sequence `name` played on its own.
+    pub fn sequence_frames(&self, name: &str) -> i64 {
+        let mut q = self.clone();
+        q.main_track_mut().items = vec![Item::Sequence {
+            sequence: name.to_string(),
+        }];
+        q.total_frames()
+    }
+
+    /// Remove every use of sequence `name` from V1 and other sequences (with the dissolves
+    /// that touched it).
+    pub fn remove_sequence_uses(&mut self, name: &str) {
+        let hit = |items: &Vec<Item>| -> Vec<usize> {
+            (0..items.len())
+                .filter(|&i| matches!(&items[i], Item::Sequence { sequence } if sequence == name))
+                .collect()
+        };
+        let v1 = hit(&self.main_track().items);
+        self.remove_v1_items(&v1);
+        for items in self.sequences.values_mut() {
+            let h = hit(items);
+            drop_with_transitions(items, &h);
+        }
+    }
+
+    /// The sequences reachable from `name` (itself included) form a cycle or nest too deep.
+    pub fn sequence_cycle(&self, name: &str) -> bool {
+        fn walk(p: &Project, name: &str, stack: &mut Vec<String>) -> bool {
+            if stack.iter().any(|s| s == name) || stack.len() >= MAX_SEQUENCE_DEPTH {
+                return true;
+            }
+            let Some(items) = p.sequences.get(name) else {
+                return false;
+            };
+            stack.push(name.to_string());
+            let bad = items.iter().any(|it| match it {
+                Item::Sequence { sequence } => walk(p, sequence, stack),
+                _ => false,
+            });
+            stack.pop();
+            bad
+        }
+        walk(self, name, &mut Vec::new())
     }
 
     pub fn total_frames(&self) -> i64 {
@@ -1138,6 +1246,12 @@ impl Project {
             .filter(|&i| matches!(&v1[i], Item::Clip { clip } if clip == id))
             .collect();
         self.remove_v1_items(&hits);
+        for items in self.sequences.values_mut() {
+            let inner: Vec<usize> = (0..items.len())
+                .filter(|&i| matches!(&items[i], Item::Clip { clip } if clip == id))
+                .collect();
+            drop_with_transitions(items, &inner);
+        }
         let mut placed = 0;
         for track in self.timeline.tracks.iter_mut().skip(1) {
             let before = track.items.len();
@@ -1153,25 +1267,7 @@ impl Project {
     /// Remove the V1 items at `indices`; a removed clip takes its adjacent transitions with
     /// it. Returns the number of extra (transition) items removed.
     pub fn remove_v1_items(&mut self, indices: &[usize]) -> usize {
-        let items = &self.main_track().items;
-        let mut drop = vec![false; items.len()];
-        for &i in indices.iter().filter(|&&i| i < items.len()) {
-            drop[i] = true;
-            if matches!(items[i], Item::Clip { .. }) {
-                for j in [i.wrapping_sub(1), i + 1] {
-                    if matches!(items.get(j), Some(Item::Transition { .. })) {
-                        drop[j] = true;
-                    }
-                }
-            }
-        }
-        let extra = drop.iter().filter(|d| **d).count() - indices.len().min(items.len());
-        let mut k = 0;
-        self.main_track_mut().items.retain(|_| {
-            k += 1;
-            !drop[k - 1]
-        });
-        extra
+        drop_with_transitions(&mut self.main_track_mut().items, indices)
     }
 
     /// Stable 64-bit content identity of the project (FNV-1a over canonical JSON).
@@ -1239,6 +1335,29 @@ impl Project {
         }
         Ok(p)
     }
+}
+
+/// Remove the items at `indices`; a removed clip or sequence takes its adjacent transitions
+/// with it. Returns the number of extra (transition) items removed.
+fn drop_with_transitions(items: &mut Vec<Item>, indices: &[usize]) -> usize {
+    let mut drop = vec![false; items.len()];
+    for &i in indices.iter().filter(|&&i| i < items.len()) {
+        drop[i] = true;
+        if matches!(items[i], Item::Clip { .. } | Item::Sequence { .. }) {
+            for j in [i.wrapping_sub(1), i + 1] {
+                if matches!(items.get(j), Some(Item::Transition { .. })) {
+                    drop[j] = true;
+                }
+            }
+        }
+    }
+    let extra = drop.iter().filter(|d| **d).count() - indices.len().min(items.len());
+    let mut k = 0;
+    items.retain(|_| {
+        k += 1;
+        !drop[k - 1]
+    });
+    extra
 }
 
 /// 64-bit FNV-1a (non-cryptographic; used for content identity and cache keys).

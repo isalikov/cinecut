@@ -26,10 +26,11 @@ acceptance criteria is **[docs/PLAN.md](PLAN.md)** — start there.
 - P4.3: linear keyframes — `volume(keys=[(t, db)...])` on any clip, `transform(scale=/pos=/opacity=[(t, v)...])` on overlays; clip-local times; rendered as per-frame FFmpeg expressions (volume every 256 samples, `scale`/`overlay` `eval=frame`, opacity by `geq`); `BAD_KEYS`, `OVERLAY_OUTSIDE_FRAME` at key times. Decision D21. P4 is complete. `SPEC` 1,685 bytes; MCP schema 1,296 o200k tokens. 161 tests.
 - P5.1: `split(c, at=)` into `c_a`/`c_b` on every track (fades to the outer ends, keyframes split), render-identical; inputs now seek 0.5 s early and are timed from the in point, so clips starting between source frames (sped or rate-converted) show the frames of the documented mapping. Topic `editing`, decision D22. `SPEC` 1,678 bytes; MCP schema 1,296 o200k tokens. 164 tests.
 - P5.2: edits relative to the cut — `| trim_in(+d)`, `| trim_out(-d)` (timeline time; V1 ripples; keyframes stay with the material on head trims), `roll(a, b, d)`, `slip(c, d)`; unary `+` in the grammar. `SPEC` 1,688 bytes; MCP schema 1,307 o200k tokens. 167 tests.
-- P5.3: timeline markers — `marker(t, "label")`, `marker("label", n=)` as a time anywhere, `remove_markers()`; shown in observations and `inspect q=timeline`, saved in the project; `BAD_MARKER`, `MARKER_PAST_END`. OTIO export comes with P7.1. `SPEC` 1,674 bytes; MCP schema 1,303 o200k tokens. 169 tests green locally (FFmpeg 9.0.2) and in `scripts/ci_linux.sh` (Ubuntu 24.04, FFmpeg 6.1).
+- P5.3: timeline markers — `marker(t, "label")`, `marker("label", n=)` as a time anywhere, `remove_markers()`; shown in observations and `inspect q=timeline`, saved in the project; `BAD_MARKER`, `MARKER_PAST_END`. OTIO export comes with P7.1. `SPEC` 1,674 bytes; MCP schema 1,303 o200k tokens. 169 tests.
+- P5.4: nested sequences — `s = sequence(...)` plays in place wherever V1 uses it, re-assigning changes every use, nesting up to 8 deep; layout and validation work on the expanded V1. Decision D23. P5 is complete. `SPEC` 1,688 bytes; MCP schema 1,310 o200k tokens. 172 tests green locally (FFmpeg 9.0.2) and in `scripts/ci_linux.sh` (Ubuntu 24.04, FFmpeg 6.1).
 
 ## Next
-- Continue with docs/PLAN.md from P5.4 (nested sequences), then P6. `SPEC` has 26 bytes left: consolidate before adding lines (move examples into topics).
+- Continue with docs/PLAN.md from P6.1 (one FFmpeg process per sheet: faster frame extraction, matters for real footage), then P6.2–P6.5. `SPEC` has 12 bytes left: consolidate before adding lines (move examples into topics).
 - For the real whisper test: `brew install whisper-cpp`, download `ggml-tiny.en.bin`, set `CINECUT_WHISPER_MODEL`.
 
 ## Known limitations

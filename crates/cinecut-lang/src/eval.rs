@@ -57,6 +57,7 @@ pub const FUNCTIONS: &[&str] = &[
     "slip",
     "marker",
     "remove_markers",
+    "sequence",
     "dissolve",
     "title",
     "remove_title",
@@ -106,6 +107,8 @@ enum Val {
     Ann(String),
     /// A title (by id) on the T1 track.
     Title(String),
+    /// A nested sequence (by id).
+    Seq(String),
     Unit,
 }
 
@@ -123,6 +126,7 @@ impl Val {
             Val::Dissolve(_) => "dissolve",
             Val::Ann(_) => "annotation",
             Val::Title(_) => "title",
+            Val::Seq(_) => "sequence",
             Val::Unit => "nothing",
         }
     }
@@ -278,6 +282,7 @@ impl Ev<'_> {
             || self.p.assets.contains_key(name)
             || self.p.annotations.contains_key(name)
             || self.p.titles.contains_key(name)
+            || self.p.sequences.contains_key(name)
             || self.p.values.contains_key(name)
     }
 
@@ -320,6 +325,9 @@ impl Ev<'_> {
                 if self.p.assets.contains_key(name) {
                     return Err(conflict("an asset"));
                 }
+                if self.p.sequences.contains_key(name) {
+                    return Err(conflict("a sequence"));
+                }
                 if self.p.annotations.contains_key(name) {
                     return Err(conflict("an annotation"));
                 }
@@ -344,11 +352,11 @@ impl Ev<'_> {
                     ));
                 }
             }
-            Val::Title(id) => {
+            Val::Title(id) | Val::Seq(id) => {
                 if id != name {
                     return Err(LangError::new(
                         span,
-                        format!("title '{id}' already has a name; refer to it as '{id}'"),
+                        format!("'{id}' already has a name; refer to it as '{id}'"),
                     ));
                 }
             }
@@ -407,7 +415,7 @@ impl Ev<'_> {
             _ => "value".into(),
         };
         match v {
-            Val::Unit | Val::Asset(_) | Val::Ann(_) | Val::Title(_) => None,
+            Val::Unit | Val::Asset(_) | Val::Ann(_) | Val::Title(_) | Val::Seq(_) => None,
             Val::Time(t) => Some(format!("{label} = {t}")),
             Val::Num(n, _) => Some(format!("{label} = {n}")),
             Val::Str(s) => Some(format!("{label} = \"{s}\"")),
@@ -572,6 +580,9 @@ impl Ev<'_> {
         }
         if self.p.titles.contains_key(name) {
             return Ok(Val::Title(name.to_string()));
+        }
+        if self.p.sequences.contains_key(name) {
+            return Ok(Val::Seq(name.to_string()));
         }
         if let Some(v) = self.p.values.get(name) {
             return Ok(match v {
@@ -814,6 +825,20 @@ impl Ev<'_> {
                         }
                         self.p.remove_v1_items(&hits);
                     }
+                    Val::Seq(id) => {
+                        let hits: Vec<usize> = (0..self.p.main_track().items.len())
+                            .filter(|&i| {
+                                matches!(&self.p.main_track().items[i], Item::Sequence { sequence } if sequence == id)
+                            })
+                            .collect();
+                        if hits.is_empty() {
+                            return Err(LangError::new(
+                                sp,
+                                format!("sequence '{id}' is not on V1"),
+                            ));
+                        }
+                        self.p.remove_v1_items(&hits);
+                    }
                     Val::Num(n, _) => {
                         let len = self.p.main_track().items.len();
                         if n.fract() != 0.0 || *n < 1.0 || *n > len as f64 {
@@ -838,9 +863,10 @@ impl Ev<'_> {
                 let (v, sp) = a.req(0, "name")?;
                 let name = match &v {
                     Val::Str(s) => s.clone(),
-                    Val::Clip(ClipVal { id: Some(id), .. }) | Val::Asset(id) | Val::Ann(id) => {
-                        id.clone()
-                    }
+                    Val::Clip(ClipVal { id: Some(id), .. })
+                    | Val::Asset(id)
+                    | Val::Ann(id)
+                    | Val::Seq(id) => id.clone(),
                     other => {
                         return Err(LangError::new(
                             sp,
@@ -857,6 +883,41 @@ impl Ev<'_> {
             "split" => self.split(a),
             "roll" | "slip" => self.roll_slip(&call.name, a),
             "marker" => self.marker(a),
+            "sequence" => {
+                a.check(usize::MAX, &[])?;
+                let Some(name) = bind else {
+                    return Err(LangError::new(
+                        span,
+                        "sequence() must be assigned to a name: s = sequence(a, b)",
+                    ));
+                };
+                if self.p.clips.contains_key(name)
+                    || self.p.assets.contains_key(name)
+                    || self.p.annotations.contains_key(name)
+                    || self.p.titles.contains_key(name)
+                {
+                    return Err(LangError::new(
+                        span,
+                        format!("'{name}' is already used; choose another name"),
+                    ));
+                }
+                let mut items = Vec::new();
+                for (v, sp) in &a.pos {
+                    self.collect_items(v.clone(), *sp, &mut items)?;
+                }
+                if items.is_empty() {
+                    return Err(LangError::new(span, "sequence() needs at least one item"));
+                }
+                self.p.values.remove(name);
+                self.p.sequences.insert(name.to_string(), items);
+                if self.p.sequence_cycle(name) {
+                    return Err(LangError::new(
+                        span,
+                        format!("sequence '{name}' would contain itself"),
+                    ));
+                }
+                Ok(Val::Seq(name.to_string()))
+            }
             "remove_markers" => {
                 a.check(1, &["label"])?;
                 match a.get(0, "label") {
@@ -974,10 +1035,13 @@ impl Ev<'_> {
                             let n = &self.p.annotations[&id];
                             Ok(Val::Time(n.end.saturating_sub(n.start)))
                         }
+                        Val::Seq(id) => Ok(Val::Time(
+                            self.fps().frames_to_time(self.p.sequence_frames(&id)),
+                        )),
                         other => Err(LangError::new(
                             sp,
                             format!(
-                                "dur() takes an asset, clip or annotation, got a {}",
+                                "dur() takes an asset, clip, sequence or annotation, got a {}",
                                 other.kind()
                             ),
                         )),
@@ -1526,6 +1590,7 @@ impl Ev<'_> {
                 kind: TransitionKind::Dissolve,
                 duration: t,
             }),
+            Val::Seq(id) => out.push(Item::Sequence { sequence: id }),
             Val::Clip(cv) => {
                 let id = match cv.id {
                     Some(id) if self.p.clips.get(&id) == Some(&cv.clip) => id,
@@ -1551,7 +1616,7 @@ impl Ev<'_> {
                 return Err(LangError::new(
                     sp,
                     format!(
-                        "timeline items must be clips, assets, gap(...) or dissolve(...), got a {}",
+                        "timeline items must be clips, assets, sequences, gap(...) or dissolve(...), got a {}",
                         other.kind()
                     ),
                 ));
@@ -1593,6 +1658,10 @@ impl Ev<'_> {
                     .retain(|i| !matches!(i, Item::Title { title, .. } if title == name));
             }
             self.p.prune_empty_tracks();
+            return Ok(());
+        }
+        if self.p.sequences.remove(name).is_some() {
+            self.p.remove_sequence_uses(name);
             return Ok(());
         }
         if self.p.values.remove(name).is_some() || self.p.annotations.remove(name).is_some() {
@@ -2156,6 +2225,27 @@ impl Ev<'_> {
             ));
         };
         let a_len = ca.timeline_len();
+        for items in self.p.sequences.values_mut() {
+            if items
+                .iter()
+                .any(|i| matches!(i, Item::Clip { clip } if *clip == id))
+            {
+                *items = items
+                    .drain(..)
+                    .flat_map(|i| match i {
+                        Item::Clip { clip } if clip == id => vec![
+                            Item::Clip {
+                                clip: ids.0.clone(),
+                            },
+                            Item::Clip {
+                                clip: ids.1.clone(),
+                            },
+                        ],
+                        other => vec![other],
+                    })
+                    .collect();
+            }
+        }
         for track in &mut self.p.timeline.tracks {
             let video = track.kind == TrackKind::Video;
             let mut items = Vec::with_capacity(track.items.len() + 1);

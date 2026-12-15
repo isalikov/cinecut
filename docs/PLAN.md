@@ -29,7 +29,7 @@ when an item lands.
   (`FUNCTIONS`/`PIPE_OPS`, `Ev::call`/`Ev::pipe`), the GBNF if syntax changes
   (`grammar/cine_pipe.gbnf`), `docs/LANGUAGE.md`, and either `SPEC` or a topic in
   `cinecut-lang/src/lib.rs`. Keep `SPEC` under ~1.7 KB (test `spec_is_compact`); put detail in topics.
-- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1, 1,115 after P1, 1,198 after P2 1,243 after P3.2, 1,252 after P3, 1,293 after P4.1, 1,289 after P4.2, 1,296 after P4 and P5.1, 1,307 after P5.2, 1,303 after P5.3 (`SPEC` is at 1,688 of its 1,700 bytes; consolidate before adding more lines)
+- **MCP schema budget**: `tools/list` was 1,042 o200k tokens at v0.1, 1,115 after P1, 1,198 after P2 1,243 after P3.2, 1,252 after P3, 1,293 after P4.1, 1,289 after P4.2, 1,296 after P4 and P5.1, 1,307 after P5.2, 1,303 after P5.3, 1,310 after P5 (`SPEC` 1,688 bytes) (`SPEC` is at 1,688 of its 1,700 bytes; consolidate before adding more lines)
   (measure with `benchmarks/schema_tokens.py`); do not grow it by more than ~150 tokens per
   milestone. Prefer new `watch` modes / `inspect` queries / language functions over new tools.
 - **Verification is mandatory**: renders are probed against the plan (`media/render.rs::verify`).
@@ -287,7 +287,14 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
   `markers_label_times_and_resolve_them`, engine `markers_are_shown_listed_and_saved`.
   Original: markers `marker(at, "label")` on the timeline, listed in `inspect q=timeline`,
   exported to OTIO.
-- [ ] **P5.4** Nested sequences `s = sequence(a, b)` usable as a clip on V1.
+- [x] **P5.4 Nested sequences.** Done: `Project.sequences`, `Item::Sequence`, `v1_flat()`
+  (expansion in place with top-level indices, depth 8, cycles expand to nothing),
+  `layout()` and V1 validation on the flat list, `BAD_SEQUENCE`/`UNKNOWN_SEQUENCE`;
+  `s = sequence(...)` (bound, updates in place), use in `timeline`/`append`/`insert`,
+  `remove(s)`, `del("s")`, `dur(s)`, `split()` inside sequences; observations `s/clip`.
+  Tests: core `sequence_rules`, lang `sequences_nest_and_follow_their_definition`, engine
+  `sequences_render_in_place_and_follow_their_definition` (frame codes, redefinition).
+  Decision D23. Original: nested sequences `s = sequence(a, b)` usable as a clip on V1.
 
 ### P6 — Perception extras and performance
 

@@ -42,7 +42,7 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ✅ `split(clip, at=)` into stable halves on every track, render-identical
 - ✅ Edits relative to the cut: `trim_in`/`trim_out` (ripple on V1), `roll`, `slip`
 - ✅ Timeline markers (`marker()`), usable as times
-- ⬜ Nested sequences
+- ✅ Nested sequences (`sequence()`), expanded in place
 - ⬜ Revision-aware incremental render planning
 
 ## Milestone 4 — Professional workflow ⬜
