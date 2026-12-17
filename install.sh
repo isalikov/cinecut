@@ -18,9 +18,17 @@
 #   CINECUT_RELEASE_URL=URL         where release assets are downloaded from (default: the
 #                                   latest GitHub release)
 #   CINECUT_NO_AGENT=1              skip step 4
-#   CINECUT_MEDIA=/a:/b             folders the MCP server may read footage from (default: your
-#                                   home folder); it writes only inside the folder the agent
-#                                   runs in
+#   CINECUT_MEDIA=/a:/b             folders Cinecut may read footage from (default: your home
+#                                   folder); it writes only inside the folder it runs in
+#   CINECUT_SPEECH=ru               also set up transcripts: whisper.cpp (Homebrew on macOS),
+#                                   the large-v3-turbo model (q8, 874 MB) and the Silero VAD model
+#                                   into ~/.local/share/cinecut/models; the value is the spoken
+#                                   language (ru, en, …) or 1 for automatic detection
+#   CINECUT_WHISPER_MODEL=/path     with CINECUT_SPEECH: use this ggml model instead of
+#                                   downloading one
+#
+# Settings go to ~/.config/cinecut/env (read by the CLI and the MCP server; the environment
+# overrides them).
 set -eu
 
 REPO=https://github.com/isalikov/cinecut
@@ -60,6 +68,62 @@ target_triple() {
   Linux/aarch64 | Linux/arm64) echo aarch64-unknown-linux-musl ;;
   *) return 1 ;;
   esac
+}
+
+# Set KEY=VALUE in Cinecut's config file, keeping its other lines.
+set_config() {
+  config_dir=${XDG_CONFIG_HOME:-$HOME/.config}/cinecut
+  mkdir -p "$config_dir"
+  {
+    grep -v "^$1=" "$config_dir/env" 2>/dev/null || true
+    printf '%s=%s\n' "$1" "$2"
+  } >"$config_dir/env.tmp"
+  mv "$config_dir/env.tmp" "$config_dir/env"
+}
+
+# Download $1 to $2 (atomically).
+fetch() {
+  curl -fL --retry 3 --progress-bar -o "$2.part" "$1" </dev/null && mv "$2.part" "$2"
+}
+
+# Transcripts: whisper.cpp, a speech model and the VAD model; $1 is the language.
+setup_speech() {
+  if ! have whisper-cli; then
+    if [ "$os" = Darwin ] && have brew; then
+      say "installing whisper.cpp (Homebrew)"
+      brew install whisper-cpp </dev/null >/dev/null || warn "speech: 'brew install whisper-cpp' failed"
+    fi
+  fi
+  if ! have whisper-cli; then
+    warn "speech: whisper-cli not found; install whisper.cpp and re-run with CINECUT_SPEECH"
+    return 0
+  fi
+  hf=https://huggingface.co
+  models=${XDG_DATA_HOME:-$HOME/.local/share}/cinecut/models
+  mkdir -p "$models"
+  model=${CINECUT_WHISPER_MODEL:-}
+  if [ -z "$model" ]; then
+    model=$models/ggml-large-v3-turbo-q8_0.bin
+    if [ ! -s "$model" ]; then
+      say "downloading the speech model (874 MB) to $model"
+      fetch "$hf/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q8_0.bin" "$model" ||
+        { warn "speech: model download failed"; return 0; }
+    fi
+  fi
+  [ -s "$model" ] || { warn "speech: no model at $model"; return 0; }
+  vad=$(dirname "$model")/ggml-silero-v5.1.2.bin
+  if [ ! -s "$vad" ]; then
+    vad=$models/ggml-silero-v5.1.2.bin
+    [ -s "$vad" ] || fetch "$hf/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin" "$vad" ||
+      warn "speech: VAD model download failed (transcripts work without it)"
+  fi
+  set_config CINECUT_WHISPER_MODEL "$model"
+  [ -s "$vad" ] && set_config CINECUT_WHISPER_VAD_MODEL "$vad"
+  case "$1" in
+  1 | yes | auto) set_config CINECUT_WHISPER_LANG auto ;;
+  *) set_config CINECUT_WHISPER_LANG "$1" ;;
+  esac
+  say "speech: transcripts with $(basename "$model") (language: $1)"
 }
 
 sha256() {
@@ -168,13 +232,15 @@ else
   say "installed $bin"
 fi
 
-# 3. Check -------------------------------------------------------------------------------
+# 3. Settings, speech and a check ----------------------------------------------------------
+media=${CINECUT_MEDIA:-$HOME}
+set_config CINECUT_READ_ROOTS "$media"
+[ -n "${CINECUT_SPEECH:-}" ] && setup_speech "$CINECUT_SPEECH"
 "$bin" doctor </dev/null || warn "'cinecut doctor' reported a problem (see above)"
 
 # 4. Agents ------------------------------------------------------------------------------
 # The server reads footage from the media folders and writes only where the agent runs.
 set -- mcp
-media=${CINECUT_MEDIA:-$HOME}
 old_ifs=$IFS
 IFS=:
 for dir in $media; do

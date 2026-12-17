@@ -1962,6 +1962,9 @@ impl Engine {
                 self.transcriber_err
             )),
         }
+        if let Some(c) = cinecut_media::config::loaded() {
+            t.push_str(&format!("config: {}\n", c.display()));
+        }
         let cache_ok = std::fs::create_dir_all(self.cache.root()).is_ok();
         t.push_str(&format!(
             "cache: {} ({})\nroots: {}",

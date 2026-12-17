@@ -104,7 +104,7 @@ impl Capabilities {
     /// 1.5-6.5x slower, so everything else stays in software. Other hardware decoders (VAAPI)
     /// are not used: not measured. `CINECUT_HWACCEL=off` turns it off.
     pub fn analysis_hwaccel(&self, codec: &str, pix_fmt: Option<&str>) -> Option<&'static str> {
-        if std::env::var("CINECUT_HWACCEL").is_ok_and(|v| v == "off" || v == "0") {
+        if crate::config::var("CINECUT_HWACCEL").is_some_and(|v| v == "off" || v == "0") {
             return None;
         }
         let deep = pix_fmt.is_some_and(|f| {
@@ -145,7 +145,7 @@ fn exe_name(base: &str) -> String {
 /// Locate an executable: explicit env override (`CINECUT_FFMPEG` / `CINECUT_FFPROBE`), then
 /// `PATH`.
 pub fn find_tool(base: &str, env_var: &str) -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os(env_var) {
+    if let Some(p) = crate::config::var_os(env_var) {
         let p = PathBuf::from(p);
         if p.is_file() {
             return Some(p);

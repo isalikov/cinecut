@@ -196,7 +196,7 @@ fn cwd() -> Result<PathBuf, Fail> {
 /// lists).
 fn policy(args: &Args) -> Result<FsPolicy, Fail> {
     let env = |k: &str| -> Vec<PathBuf> {
-        std::env::var_os(k)
+        cinecut_media::config::var_os(k)
             .map(|v| {
                 std::env::split_paths(&v)
                     .filter(|p| !p.as_os_str().is_empty())
@@ -225,7 +225,7 @@ fn engine(args: &Args, project: Option<&str>) -> Result<Engine, Fail> {
     let cache_dir = args
         .get("--cache")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("CINECUT_CACHE").map(PathBuf::from))
+        .or_else(|| cinecut_media::config::var_os("CINECUT_CACHE").map(PathBuf::from))
         .unwrap_or_else(|| {
             fs.roots()
                 .first()

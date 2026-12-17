@@ -52,10 +52,20 @@ Any MCP client (stdio):
 
 ## Speech transcripts (optional)
 
-Install whisper.cpp (`whisper-cli`, for example `brew install whisper-cpp`) and set `CINECUT_WHISPER_MODEL=/path/to/ggml-base.en.bin` in the environment the MCP server runs in, for example:
+The installer sets them up with `CINECUT_SPEECH` (the spoken language, or `1` for automatic detection):
 
 ```bash
-claude mcp add --scope user --env CINECUT_WHISPER_MODEL=/path/to/ggml-base.en.bin --transport stdio cinecut -- /path/to/cinecut mcp
+curl -fsSL https://raw.githubusercontent.com/isalikov/cinecut/master/install.sh | CINECUT_SPEECH=ru sh
+```
+
+It installs whisper.cpp (Homebrew on macOS; elsewhere install `whisper-cli` yourself), downloads the large-v3-turbo model (q8, 874 MB; `CINECUT_WHISPER_MODEL=/path` uses one you have) and the Silero VAD model into `~/.local/share/cinecut/models`, and writes the settings to Cinecut's config file.
+
+**Config file.** `~/.config/cinecut/env` (or `$XDG_CONFIG_HOME/cinecut/env`, or `$CINECUT_CONFIG`) holds `CINECUT_*` settings as `KEY=VALUE` lines; the CLI and the MCP server read it, and the environment overrides it. The installer writes `CINECUT_READ_ROOTS` (the footage folders, default your home folder) and, with speech, `CINECUT_WHISPER_MODEL`, `CINECUT_WHISPER_VAD_MODEL` and `CINECUT_WHISPER_LANG`. `cinecut doctor` shows the file it read. By hand:
+
+```
+CINECUT_WHISPER_MODEL=/path/to/ggml-large-v3-turbo-q8_0.bin
+CINECUT_WHISPER_LANG=ru
+CINECUT_READ_ROOTS=/Users/me:/Volumes/Footage
 ```
 
 Details: [PERCEPTION.md](PERCEPTION.md#speech-transcripts-optional).

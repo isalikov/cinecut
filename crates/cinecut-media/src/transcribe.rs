@@ -59,12 +59,12 @@ impl WhisperCpp {
     /// Configure from the environment: `CINECUT_WHISPER_MODEL` (a ggml model file, required),
     /// `CINECUT_WHISPER` or `whisper-cli` on `PATH`, `CINECUT_WHISPER_LANG` (default `auto`).
     pub fn from_env(ffmpeg: &Path) -> Result<WhisperCpp, String> {
-        let model = std::env::var_os("CINECUT_WHISPER_MODEL").ok_or(
+        let model = crate::config::var_os("CINECUT_WHISPER_MODEL").ok_or(
             "not configured: install whisper.cpp (whisper-cli) and set CINECUT_WHISPER_MODEL to a ggml model file, e.g. ggml-base.en.bin",
         )?;
         let binary = find_tool("whisper-cli", "CINECUT_WHISPER")
             .ok_or("whisper-cli not found on PATH (install whisper.cpp or set CINECUT_WHISPER)")?;
-        let language = std::env::var("CINECUT_WHISPER_LANG").unwrap_or_else(|_| "auto".into());
+        let language = crate::config::var("CINECUT_WHISPER_LANG").unwrap_or_else(|| "auto".into());
         WhisperCpp::new(
             binary,
             PathBuf::from(model),
@@ -110,7 +110,7 @@ impl WhisperCpp {
         } else {
             language.trim().to_string()
         };
-        let vad = std::env::var_os("CINECUT_WHISPER_VAD_MODEL")
+        let vad = crate::config::var_os("CINECUT_WHISPER_VAD_MODEL")
             .map(PathBuf::from)
             .filter(|p| p.is_file())
             .or_else(|| {

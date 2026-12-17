@@ -7,6 +7,7 @@
 //! through `process`, which never uses a shell and enforces timeouts and cancellation.
 
 pub mod backend;
+pub mod config;
 pub mod decode;
 pub mod error;
 pub mod probe;

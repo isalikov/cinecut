@@ -32,7 +32,8 @@
 - Field fixes: a sheet of a long timeline renders single frames and close frames one range, the audio watch of a range shows timeline times; read-only roots are read but never written and the refusal names the fix; likely hallucinated words (credit phrases, loops, over-long words) are dropped; render runs fit the machine and resource failures are recognised.
 - Anchors: music, a title and an overlay placed at start(b)+0.5s, end(a)-1s and start(b) move with a V1 trim, stay with ANCHOR_LOST when the clip leaves V1, and a whole-edit script run twice with replace gives the same timeline; a script file rebuilt with replace drops removed clips and titles and keeps annotations.
 - Loudness targets: clips at −30 and −24 LUFS measure within 0.6 LU on the rendered file (a clip's own −9 dB replaced), a click track held under its peak limit; speech over background measured at 20 dB and 4 dB on synthetic levels; TEXT_HEAVY at 50 % burned subtitles and not at 20 % or for sidecar-only subtitles.
-- 231 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
+- Config file: `CINECUT_*` lines are parsed (quotes, `export`, comments; other keys ignored), and the installer run in a clean home writes the footage folder and the speech settings that `cinecut doctor` then reads.
+- 232 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
 
 ## Benchmarks (measured)
 
