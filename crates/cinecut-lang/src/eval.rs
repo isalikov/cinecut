@@ -92,6 +92,7 @@ pub const FUNCTIONS: &[&str] = &[
     "end",
 ];
 pub const PIPE_OPS: &[&str] = &[
+    "loudness",
     "trim",
     "shot",
     "phrase",
@@ -1500,6 +1501,17 @@ impl Ev<'_> {
                 Ok(Val::Clip(cv.ok_or_else(|| {
                     LangError::new(span, "mute needs a clip")
                 })?))
+            }
+            "loudness" => {
+                rest.check(1, &["lufs"])?;
+                let mut c = cv.ok_or_else(|| LangError::new(span, "loudness needs a clip"))?;
+                c.id = None;
+                let (v, sp) = rest.req(0, "lufs")?;
+                c.clip.level = match &v {
+                    Val::Bool(false) => None,
+                    _ => Some(self.to_num(&v, sp, "loudness (LUFS, e.g. -21, or false)")?),
+                };
+                Ok(Val::Clip(c))
             }
             "volume" => {
                 rest.check(1, &["db", "keys", "ease"])?;

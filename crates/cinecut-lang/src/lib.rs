@@ -61,7 +61,7 @@ a = load("a.mp4")   import (read-only)
 c = a | trim(from, to)   source time; trim(from, dur=3s); on a clip: clip-relative
 c = a | shot(3)   3rd shot (needs watch mode="shots")
 c = a | phrase("lazy dog", n=2)   spoken words (needs a transcript)
-| mute | volume(-6db) | volume(keys=[(0s,-20db),(2s,0db)]) | fade_in(0.5s) | fade_out(1s) | speed(2) | trim_in(+0.5s) | trim_out(-1s) | grade(exposure=1) | lut("x.cube")
+| mute | loudness(-21) | volume(-6db) | volume(keys=[(0s,-20db),(2s,0db)]) | fade_in(0.5s) | fade_out(1s) | speed(2) | trim_in(+0.5s) | trim_out(-1s) | grade(exposure=1) | lut("x.cube")
 timeline(c1, gap(1s), c2, dissolve(0.5s), c3)   set V1 (asset = whole file); append(c3) insert(c, after=|before=|at=N) remove(c|N) split(c, at=1s) roll(a, b, 5f) slip(c, 5f)
 s = sequence(a, b)   nested, used as a V1 clip
 pip = place(c | transform(scale=0.4, pos=(0.75,0.25), crop=(l,t,r,b)), at=1s, track="V2")   on V2..V9; scale/pos/opacity take keys too
@@ -130,7 +130,7 @@ const TOPIC_COLOR: &str = r#"Colour (renders are SDR BT.709, limited range)
 
 const TOPIC_LINT: &str = r#"Lint codes (ERROR blocks strict eval; WARN/INFO never block and can be ignored via lint_policy)
 ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN BAD_SPEED BAD_KEYS NO_VIDEO NO_AUDIO_STREAM AUDIO_OVERLAP BAD_PLACEMENT BAD_ITEM BAD_TRACK BAD_TRANSFORM VIDEO_OVERLAP BAD_TRANSITION TRANSITION_TOO_LONG BAD_TITLE UNKNOWN_TITLE BAD_SUBTITLES BAD_MARKER BAD_SEQUENCE UNKNOWN_SEQUENCE HDR_UNSUPPORTED BAD_GRADE MISSING_LUT LUT_CHANGED RENDER_TOO_COMPLEX BAD_LOUDNESS BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS
-WARN: SHORT_CLIP (below min_clip) BLACK_FRAMES FROZEN_FRAMES BLURRY_SHOT AUDIO_CLIPPING LOUD_AUDIO QUIET_AUDIO LOUDNESS_OFF_TARGET CUT_IN_SPEECH TEXT_OUTSIDE_SAFE_AREA TEXT_TOO_SMALL TEXT_MISSING_GLYPHS SUBTITLE_OVERFLOW OVERLAY_OUTSIDE_FRAME ANCHOR_LOST
+WARN: SHORT_CLIP (below min_clip) BLACK_FRAMES FROZEN_FRAMES BLURRY_SHOT AUDIO_CLIPPING LOUD_AUDIO QUIET_AUDIO LOUDNESS_OFF_TARGET CUT_IN_SPEECH TEXT_OUTSIDE_SAFE_AREA TEXT_TOO_SMALL TEXT_MISSING_GLYPHS SUBTITLE_OVERFLOW OVERLAY_OUTSIDE_FRAME ANCHOR_LOST TEXT_HEAVY (titles and burned subtitles over 30% of a film of 1 min or more)
 INFO: NO_AUDIO RATE_CONVERSION VFR_SOURCE LETTERBOX GAP EMPTY_TIMELINE AUDIO_PAST_END TITLE_PAST_END VIDEO_PAST_END MARKER_PAST_END HDR_TONEMAPPED
 Analysis-based checks (BLACK_FRAMES, FROZEN_FRAMES, BLURRY_SHOT, AUDIO_CLIPPING, LOUD_AUDIO, QUIET_AUDIO) run only for assets that have been analyzed (watch mode="shots" or `cinecut scan`); CUT_IN_SPEECH only for transcribed ones (inspect q=transcript).
 Each finding names the object and its timeline range; fix it with trim/remove/volume or suppress it with lint_policy(ignore=[...])."#;
@@ -152,6 +152,7 @@ Query with inspect(q="annotations", tag="best") or text="room"; notes other proj
 const TOPIC_AUDIO: &str = r#"Audio tracks: V1 clips carry their source audio (A1); A2..A9 hold music and ambience, mixed together.
 bed = music(source, at=0s, volume=-18db, fade_in=1s, fade_out=2s, track="A2")
 - duck=-12db (duck_fade=0.25s): the bed is turned down while V1 is heard — under the words of transcribed clips, otherwise wherever V1 sound is above -45 dBFS — with linear ramps; pauses under two ramps keep it down. Computed at render time (analysis runs if missing). duck=false turns it off. BAD_DUCK: -60..0 dB, ramp 0..5s.
+- c | loudness(-21): the clip (V1, overlay or bed) is brought to -21 LUFS — its whole source range is measured, so ranges and trims keep one gain; the gain replaces volume(db), volume keys keep their shape around it, and it never lifts the peak over -1 dBFS. Typical: speech -21..-23, ambience -28..-30, music beds via duck=. BAD_LEVEL: -60..-5. loudness(false) removes it.
 - beat(x, n): the n-th beat (from 1) of an asset in source time, or of a placed clip (a bed, a V1 clip) in timeline time, counting the beats inside the clip; needs the audio analysis (inspect q=asset id=song analyze=true lists tempo and beats). Cut on the beat: c = a | trim(0, beat(bed, 9) - 1s), marker(beat(bed, 17), "drop").
 - track: A2 (default) .. A9. Beds on different tracks may overlap (crossfade two beds: fade_out on one, fade_in on the other track); music(..., track="A3") moves a bed.
 - source: an asset (its whole audio stream) or a clip (song | trim(30s, 60s)). A clip keeps its own volume()/fades unless volume=/fade_in=/fade_out= are given; otherwise the bed sits at -18 dB.

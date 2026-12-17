@@ -10,6 +10,7 @@ mod duck;
 pub mod fs;
 pub mod history;
 pub mod host;
+mod level;
 pub mod lint;
 pub mod proxy;
 pub mod speech;
@@ -357,6 +358,8 @@ impl Engine {
         let (mut whole, mut parts) = (whole, parts);
         let mut all: Vec<&mut plan::RenderPlan> = vec![&mut whole];
         all.extend(parts.iter_mut());
+        // Levels first: ducking works on the bed's level.
+        self.apply_levels(p, &mut all, cancel)?;
         self.apply_ducking(p, &mut all, cancel)?;
         Ok((whole, parts))
     }
@@ -1317,6 +1320,9 @@ impl Engine {
                             if c.gain_db != 0.0 {
                                 extra.push(format!("{:+.1}dB", c.gain_db));
                             }
+                            if let Some(l) = c.level {
+                                extra.push(format!("loudness {l} LUFS"));
+                            }
                             if c.fade_in.0 > 0 {
                                 extra.push(format!("fade_in {}", c.fade_in));
                             }
@@ -1395,6 +1401,7 @@ impl Engine {
                                 .clock_short(),
                             overlay_flags(c).join(", ")
                         ));
+                        t.push_str(&anchor_note(&p, &x.clip));
                     }
                 }
                 if !audio.is_empty() {
@@ -1412,6 +1419,7 @@ impl Engine {
                             x.src_out.clock_short(),
                             audio_flags(c).join(", ")
                         ));
+                        t.push_str(&anchor_note(&p, &x.clip));
                     }
                 }
                 let titles = p.title_layout();
@@ -1428,6 +1436,7 @@ impl Engine {
                             tt.text.replace('\n', " / "),
                             title_flags(tt).join(", ")
                         ));
+                        t.push_str(&anchor_note(&p, &x.title));
                     }
                 }
                 if !p.markers.is_empty() {
@@ -1463,7 +1472,31 @@ impl Engine {
                     p.total_frames(),
                     fps
                 ));
-                Reply::ok(t)
+                // The same as data: items with timeline times in seconds.
+                let secs = |f: i64| fps.frames_to_time(f).as_secs_f64();
+                let v1: Vec<Value> = layout
+                    .iter()
+                    .map(|x| {
+                        let mut v = json!({"kind": x.label(), "start": secs(x.start), "end": secs(x.end())});
+                        if let PlacedKind::Clip { clip, asset, src_in, src_out, .. } = &x.kind {
+                            v = json!({"kind": "clip", "clip": clip, "asset": asset, "start": secs(x.start), "end": secs(x.end()), "src_in": src_in.as_secs_f64(), "src_out": src_out.as_secs_f64()});
+                        }
+                        v
+                    })
+                    .collect();
+                let data = json!({
+                    "v1": v1,
+                    "overlays": overlays.iter().map(|x| json!({"track": x.track, "clip": x.clip, "start": secs(x.start), "end": secs(x.end()), "follows": p.anchors.get(&x.clip)})).collect::<Vec<_>>(),
+                    "audio": audio.iter().map(|x| json!({"track": x.track, "clip": x.clip, "start": x.start.as_secs_f64(), "end": x.end.as_secs_f64(), "follows": p.anchors.get(&x.clip)})).collect::<Vec<_>>(),
+                    "titles": titles.iter().map(|x| json!({"title": x.title, "start": secs(x.start), "end": secs(x.start + x.frames), "follows": p.anchors.get(&x.title)})).collect::<Vec<_>>(),
+                    "duration": p.duration().as_secs_f64(),
+                });
+                Reply {
+                    ok: true,
+                    text: t,
+                    images: Vec::new(),
+                    data,
+                }
             }
             "annotations" => {
                 let tag = req.tag.as_deref().map(|s| s.to_lowercase());
@@ -2001,6 +2034,9 @@ fn audio_flags(c: &cinecut_core::Clip) -> Vec<String> {
     if !c.speed.is_one() {
         f.push(c.speed.to_string());
     }
+    if let Some(l) = c.level {
+        f.push(format!("loudness {l} LUFS"));
+    }
     if c.fade_in.0 > 0 {
         f.push(format!("fade_in {}", c.fade_in.short()));
     }
@@ -2349,6 +2385,23 @@ pub fn report_line(r: &RenderReport) -> String {
         r.elapsed_ms,
         r.encoder
     )
+}
+
+/// ` follows start(c3) + 0.3s` for an anchored item, otherwise nothing.
+fn anchor_note(p: &Project, id: &str) -> String {
+    match p.anchors.get(id) {
+        Some(a) => format!(
+            " follows {}({}){}",
+            if a.end { "end" } else { "start" },
+            a.clip,
+            match a.offset.0 {
+                0 => String::new(),
+                o if o < 0 => format!(" - {}", Time(-o)),
+                _ => format!(" + {}", a.offset),
+            }
+        ),
+        None => String::new(),
+    }
 }
 
 #[cfg(test)]

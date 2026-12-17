@@ -99,6 +99,9 @@ fn bad_look(look: Option<&crate::look::Look>, object: &str) -> Option<Diagnostic
 }
 
 /// Structural errors plus analysis-free warnings and infos, with the lint policy applied.
+/// Share of a film (one minute or longer) with text on screen above which `TEXT_HEAVY` warns.
+pub const TEXT_HEAVY_SHARE: f64 = 0.3;
+
 pub fn validate(p: &Project) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     let s = &p.settings;
@@ -156,6 +159,17 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
     for c in p.clips.values() {
         if let Some(d) = bad_look(c.look.as_deref(), &c.id) {
             out.push(d);
+        }
+        if let Some(l) = c
+            .level
+            .filter(|l| !(-60.0..=-5.0).contains(l) || !l.is_finite())
+        {
+            out.push(Diagnostic::new(
+                Severity::Error,
+                "BAD_LEVEL",
+                c.id.clone(),
+                format!("loudness target {l} LUFS is outside -60..-5"),
+            ));
         }
         if let Some(msg) = c.duck.as_ref().and_then(|d| d.invalid()) {
             out.push(Diagnostic::new(
@@ -824,6 +838,57 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
         }
     }
 
+    // Text on screen for much of a film: burned subtitles on every line and many cards.
+    let total_time = fps.frames_to_time(total_frames);
+    if total_time >= Time::from_secs(60) {
+        let mut spans: Vec<(Time, Time)> = p
+            .title_layout()
+            .iter()
+            .map(|t| {
+                (
+                    fps.frames_to_time(t.start),
+                    fps.frames_to_time(t.start + t.frames),
+                )
+            })
+            .collect();
+        let cues = p
+            .subtitles
+            .as_ref()
+            .filter(|s| s.burn)
+            .map_or(0, |s| s.cues.len());
+        if let Some(s) = p.subtitles.as_ref().filter(|s| s.burn) {
+            spans.extend(s.cues.iter().map(|c| (c.start, c.end)));
+        }
+        spans.sort();
+        let mut covered = Time::ZERO;
+        let mut cur: Option<(Time, Time)> = None;
+        for (a, b) in spans {
+            cur = match cur {
+                Some((x, y)) if a <= y => Some((x, y.max(b))),
+                Some((x, y)) => {
+                    covered = covered.saturating_add(y.saturating_sub(x));
+                    Some((a, b))
+                }
+                None => Some((a, b)),
+            };
+        }
+        if let Some((x, y)) = cur {
+            covered = covered.saturating_add(y.saturating_sub(x));
+        }
+        let share = covered.as_secs_f64() / total_time.as_secs_f64();
+        if share > TEXT_HEAVY_SHARE {
+            out.push(Diagnostic::new(
+                Severity::Warn,
+                "TEXT_HEAVY",
+                "timeline",
+                format!(
+                    "text is on screen for {:.0}% of the film ({cues} burned subtitle cues, {} titles); viewers read instead of watching. Burn subtitles only for lines that are hard to hear (inspect q=transcript marks them) or that the brief asks for, and export kind=subtitles for the rest",
+                    share * 100.0,
+                    p.titles.len()
+                ),
+            ));
+        }
+    }
     // Items that follow a V1 clip which is no longer on V1 stay where they were.
     for (id, a) in &p.anchors {
         if p.clip_edge(&a.clip, a.end).is_none() {
@@ -1828,6 +1893,52 @@ mod tests {
         assert!(
             codes.contains(&"LETTERBOX") && codes.contains(&"RATE_CONVERSION"),
             "{codes:?}"
+        );
+    }
+
+    #[test]
+    fn text_on_screen_for_much_of_a_film_warns() {
+        use crate::subtitle::{Cue, SubtitleSource, Subtitles};
+        let mut p = Project::new("v");
+        p.assets.insert("a".into(), asset("a", 120, true));
+        p.clips.insert(
+            "c".into(),
+            Clip::new("c", "a", Time::ZERO, Time::from_secs(100)),
+        );
+        p.main_track_mut()
+            .items
+            .push(Item::Clip { clip: "c".into() });
+        let subs = |seconds: i64| Subtitles {
+            source: SubtitleSource::File {
+                path: "x.srt".into(),
+                offset: Time::ZERO,
+            },
+            // One 2 s cue every 4 s.
+            cues: (0..seconds / 4)
+                .map(|k| Cue {
+                    start: Time::from_secs(4 * k),
+                    end: Time::from_secs(4 * k + 2),
+                    text: "Казахстан, да?".into(),
+                })
+                .collect(),
+            burn: true,
+            size: 0.05,
+            pos: crate::project::TitlePos::Bottom,
+            color: [255; 4],
+            bg: None,
+        };
+        let heavy = |p: &Project| validate(p).iter().any(|d| d.code == "TEXT_HEAVY");
+        p.subtitles = Some(subs(100));
+        assert!(heavy(&p), "50% of the film");
+        p.subtitles = Some(subs(40));
+        assert!(!heavy(&p), "20%");
+        p.subtitles = Some(Subtitles {
+            burn: false,
+            ..subs(100)
+        });
+        assert!(
+            !heavy(&p),
+            "subtitles that are only exported are not on screen"
         );
     }
 }

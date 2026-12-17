@@ -241,6 +241,10 @@ pub struct Clip {
     /// On an audio track: turned down while V1 is heard (omitted when unset).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duck: Option<Box<crate::duck::Duck>>,
+    /// Target loudness of the clip's sound in LUFS: renders measure its source range and set
+    /// the gain to reach it (peaks kept under −1 dBFS); omitted when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<f64>,
 }
 
 /// Where a positioned item goes relative to a V1 clip: its start (or end) plus `offset`.
@@ -698,6 +702,7 @@ impl Clip {
             keys: Box::default(),
             look: None,
             duck: None,
+            level: None,
         }
     }
 

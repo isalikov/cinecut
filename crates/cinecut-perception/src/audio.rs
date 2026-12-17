@@ -9,8 +9,8 @@ use crate::image::{ACCENT, BG, DIM, Image, PANEL, TEXT, fit_text};
 use cinecut_core::time::Time;
 use serde::{Deserialize, Serialize};
 
-/// 2: tempo and beats.
-pub const AUDIO_ANALYSIS_VERSION: u32 = 2;
+/// 2: tempo and beats. 3: loudness of every 100 ms block (`blocks`).
+pub const AUDIO_ANALYSIS_VERSION: u32 = 3;
 const FLOOR_DB10: i16 = -1200;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -36,6 +36,10 @@ pub struct AudioAnalysis {
     /// Beat times (source time), empty without a pulse.
     #[serde(default)]
     pub beats: Vec<Time>,
+    /// Mean K-weighted power of every 100 ms, as loudness in LU x100 (BS.1770 before gating),
+    /// so the loudness of any range can be measured (`range_lufs`).
+    #[serde(default)]
+    pub blocks: Vec<i16>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -249,9 +253,17 @@ impl AudioAnalyzer {
             Some((t, b)) => (Some(t), b),
             None => (None, Vec::new()),
         };
+        let blocks = self
+            .sub_powers
+            .iter()
+            .map(|&p| {
+                ((-0.691 + 10.0 * p.max(1e-12).log10()) * 100.0).clamp(-12000.0, 3000.0) as i16
+            })
+            .collect();
         AudioAnalysis {
             tempo,
             beats,
+            blocks,
             version: AUDIO_ANALYSIS_VERSION,
             sample_rate: self.sr,
             channels: self.ch as u32,
@@ -293,6 +305,23 @@ fn integrated_loudness(sub: &[f64]) -> Option<f32> {
 }
 
 impl AudioAnalysis {
+    /// Integrated loudness (LUFS, BS.1770 gating) of source time `[from, to)`, from the 100 ms
+    /// blocks; `None` when the range is shorter than one 400 ms gating block or silent.
+    pub fn range_lufs(&self, from: Time, to: Time) -> Option<f32> {
+        let block = Time(crate::FLICKS_PER_BLOCK);
+        let a = (from.0.max(0) / block.0) as usize;
+        let b = ((to.0.max(0) + block.0 - 1) / block.0) as usize;
+        let b = b.min(self.blocks.len());
+        if b <= a {
+            return None;
+        }
+        let powers: Vec<f64> = self.blocks[a..b]
+            .iter()
+            .map(|&lu| 10f64.powf((lu as f64 / 100.0 + 0.691) / 10.0))
+            .collect();
+        integrated_loudness(&powers)
+    }
+
     fn window_range(&self, from: Time, to: Time) -> (usize, usize) {
         let w = self.window.0.max(1);
         let a = (from.0.max(0) / w) as usize;

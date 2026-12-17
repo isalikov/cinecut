@@ -331,12 +331,12 @@ impl Transcriber for WhisperCpp {
         ] {
             args.push(a.into());
         }
+        args.push(self.threads.to_string().into());
         if let Some(v) = &self.vad {
             args.push("--vad".into());
             args.push("-vm".into());
             args.push(v.clone().into());
         }
-        args.push(self.threads.to_string().into());
         args.push("-of".into());
         args.push(prefix.clone().into());
         let (_, fin) = process::run(

@@ -23,7 +23,7 @@ USAGE:
                                                    --replace: the script builds the whole edit (assets and
                                                    annotations kept), so re-running it leaves nothing stale
   cinecut inspect <project.cinecut> [status|assets|asset|timeline|annotations|transcript|proxy|lint|spec|doctor]
-                [--id ID] [--tag TAG] [--text TEXT] [--from T] [--to T] [--analyze]
+                [--id ID] [--tag TAG] [--text TEXT] [--from T] [--to T] [--analyze] [--limit N] [--offset N]
   cinecut lint <project.cinecut>
   cinecut preview <project.cinecut> --out preview.mp4 [--from T] [--to T]
   cinecut export <project.cinecut> --out final.mp4|edit.otio|edit.edl|edit.fcpxml|subs.srt|subs.vtt [--from T] [--to T]
@@ -45,6 +45,8 @@ struct Args {
 }
 
 const VALUE_FLAGS: &[&str] = &[
+    "--limit",
+    "--offset",
     "--root",
     "--read-root",
     "--cache",
@@ -581,7 +583,8 @@ fn run(cmd: &str, args: &Args) -> Result<(), Fail> {
                 from: time_value(args.get("--from")),
                 to: time_value(args.get("--to")),
                 analyze: args.has("--analyze"),
-                ..Default::default()
+                limit: args.get("--limit").and_then(|v| v.parse().ok()),
+                offset: args.get("--offset").and_then(|v| v.parse().ok()),
             };
             let r = e.inspect(&req, &cancel);
             let has_errors = cmd == "lint" && r.text.lines().any(|l| l.starts_with("ERROR "));

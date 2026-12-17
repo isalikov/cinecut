@@ -21,3 +21,6 @@ pub use image::Image;
 pub use sheet::{Tile, contact_sheet};
 pub use text::{Align, RgbaImage, TextStyle};
 pub use video::{Shot, VideoAnalysis, VideoAnalyzer, VideoParams};
+
+/// Flicks in one 100 ms loudness block.
+pub(crate) const FLICKS_PER_BLOCK: i64 = cinecut_core::time::FLICKS / 10;

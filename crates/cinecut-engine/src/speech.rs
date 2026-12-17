@@ -9,6 +9,7 @@ use cinecut_core::transcript::{
     MIN_SKIPPED_SILENCE, SPEECH_PAD, Transcript, Word, find_phrase, speech_regions,
 };
 use cinecut_media::{CancelToken, Transcriber};
+use cinecut_perception::audio::AudioAnalysis;
 use serde_json::json;
 use std::path::Path;
 
@@ -22,13 +23,59 @@ const WATCH_LINES: usize = 12;
 
 /// Group words into readable lines: `00:02.010-00:04.800 The quick brown fox …`.
 pub fn transcript_lines(words: &[&Word]) -> Vec<String> {
+    transcript_lines_with(words, None)
+}
+
+/// Lines below this speech-over-background level are marked in `inspect q=transcript`.
+pub const MARK_BELOW_DB: f32 = 10.0;
+
+/// How far speech stands above the background, in dB: the mean power of the 50 ms windows
+/// inside `words` against the 10th percentile of the windows within 10 s around them (the
+/// quiet moments: wind, traffic, room). `None` without enough windows.
+pub fn over_background(a: &AudioAnalysis, words: &[&Word]) -> Option<f32> {
+    let w = a.window.0.max(1);
+    let idx = |t: Time| (t.0.max(0) / w) as usize;
+    let n = a.rms_db10.len();
+    let mut speech = 0f64;
+    let mut count = 0usize;
+    for word in words {
+        let (lo, hi) = (idx(word.start).min(n), idx(word.end).min(n));
+        for &r in &a.rms_db10[lo..hi.max(lo)] {
+            speech += 10f64.powf(r as f64 / 100.0);
+            count += 1;
+        }
+    }
+    let (first, last) = (words.first()?, words.last()?);
+    let around = Time(10 * cinecut_core::time::FLICKS);
+    let (lo, hi) = (
+        idx(first.start.saturating_sub(around)),
+        idx(last.end.saturating_add(around)).min(n),
+    );
+    if count == 0 || hi <= lo + 10 {
+        return None;
+    }
+    let mut local: Vec<i16> = a.rms_db10[lo..hi].to_vec();
+    local.sort_unstable();
+    let floor = local[local.len() / 10] as f32 / 10.0;
+    let level = 10.0 * (speech / count as f64).log10() as f32;
+    Some(level - floor)
+}
+
+/// `transcript_lines`, each line below `MARK_BELOW_DB` over the background marked with its
+/// level when the source's audio analysis is given.
+pub fn transcript_lines_with(words: &[&Word], audio: Option<&AudioAnalysis>) -> Vec<String> {
     let mut lines = Vec::new();
     let mut cur: Vec<&Word> = Vec::new();
     let flush = |cur: &mut Vec<&Word>, lines: &mut Vec<String>| {
         if let (Some(first), Some(last)) = (cur.first(), cur.last()) {
             let text: Vec<&str> = cur.iter().map(|w| w.text.as_str()).collect();
+            let mark = audio
+                .and_then(|a| over_background(a, cur))
+                .filter(|db| *db < MARK_BELOW_DB)
+                .map(|db| format!(" [speech {db:.0} dB over background]"))
+                .unwrap_or_default();
             lines.push(format!(
-                "{}-{} {}",
+                "{}-{} {}{mark}",
                 first.start.clock_short(),
                 last.end.clock_short(),
                 text.join(" ")
@@ -331,7 +378,16 @@ impl Engine {
             Err(e) => return Reply::err(format!("ERR {e}")),
         };
         let words: Vec<&Word> = t.words_in(from, to).collect();
-        let lines = transcript_lines(&words);
+        let audio = self
+            .project()
+            .assets
+            .get(&id)
+            .and_then(|a| self.cache.audio(&a.fingerprint));
+        let lines = transcript_lines_with(&words, audio.as_ref());
+        let marked = lines
+            .iter()
+            .filter(|l| l.ends_with("over background]"))
+            .count();
         let limit = req.limit.unwrap_or(50).clamp(1, 500);
         let offset = req.offset.unwrap_or(0);
         let shown: Vec<String> = lines.iter().skip(offset).take(limit).cloned().collect();
@@ -352,6 +408,12 @@ impl Engine {
             text.push_str(&format!(
                 "; {} words the model produced were dropped as likely hallucinations (subtitle credits, repeated loops, words longer than 2.5 s)",
                 t.dropped
+            ));
+        }
+        if marked > 0 {
+            text.push_str(&format!(
+                "\n{marked} of {} lines rise less than {MARK_BELOW_DB:.0} dB over the background (marked): those are the ones to subtitle when the brief asks for hard-to-hear lines",
+                lines.len()
             ));
         }
         text.push('\n');
@@ -416,5 +478,45 @@ mod tests {
                 "00:03.000-00:03.600 after pause"
             ]
         );
+    }
+
+    #[test]
+    fn speech_is_measured_against_the_quiet_moments_around_it() {
+        // 50 ms windows: background at -50 dBFS, a word at -30 dBFS from 5 s to 6 s.
+        let window = Time::from_millis(50);
+        let mut rms = vec![-500i16; 400];
+        for r in rms.iter_mut().take(120).skip(100) {
+            *r = -300;
+        }
+        let a = AudioAnalysis {
+            version: 0,
+            sample_rate: 48_000,
+            channels: 2,
+            window,
+            duration: Time::from_secs(20),
+            peak_db10: rms.clone(),
+            rms_db10: rms,
+            peak_db: -30.0,
+            lufs: None,
+            clipped_samples: 0,
+            silence: Vec::new(),
+            tempo: None,
+            beats: Vec::new(),
+            blocks: Vec::new(),
+        };
+        let word = Word {
+            start: Time::from_secs(5),
+            end: Time::from_secs(6),
+            text: "Казахстан".into(),
+            conf: None,
+        };
+        let db = over_background(&a, &[&word]).unwrap();
+        assert!((db - 20.0).abs() < 0.01, "{db}");
+        // Clear speech is not marked; speech 4 dB over the background is.
+        assert!(!transcript_lines_with(&[&word], Some(&a))[0].contains("over background"));
+        let mut noisy = a.clone();
+        noisy.rms_db10.iter_mut().for_each(|r| *r = (*r).max(-340));
+        let line = &transcript_lines_with(&[&word], Some(&noisy))[0];
+        assert!(line.ends_with("[speech 4 dB over background]"), "{line}");
     }
 }

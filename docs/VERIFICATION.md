@@ -31,7 +31,8 @@
 - Part cache: a second unchanged preview takes every part picture and sound from the cache; after shortening one clip only the parts around it are rendered again, and the joined preview has every frame where it belongs.
 - Field fixes: a sheet of a long timeline renders single frames and close frames one range, the audio watch of a range shows timeline times; read-only roots are read but never written and the refusal names the fix; likely hallucinated words (credit phrases, loops, over-long words) are dropped; render runs fit the machine and resource failures are recognised.
 - Anchors: music, a title and an overlay placed at start(b)+0.5s, end(a)-1s and start(b) move with a V1 trim, stay with ANCHOR_LOST when the clip leaves V1, and a whole-edit script run twice with replace gives the same timeline; a script file rebuilt with replace drops removed clips and titles and keeps annotations.
-- 228 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
+- Loudness targets: clips at −30 and −24 LUFS measure within 0.6 LU on the rendered file (a clip's own −9 dB replaced), a click track held under its peak limit; speech over background measured at 20 dB and 4 dB on synthetic levels; TEXT_HEAVY at 50 % burned subtitles and not at 20 % or for sidecar-only subtitles.
+- 231 tests (`cargo test --workspace`, also run in Ubuntu 24.04 + FFmpeg 6.1 via `scripts/ci_linux.sh`), clippy with `-D warnings`, rustfmt.
 
 ## Benchmarks (measured)
 
@@ -47,7 +48,7 @@ Apple M3 Pro, macOS 27.0, FFmpeg 9.0.2, release build, synthetic demo media (`sc
 | eval a 4-clip timeline (process start to saved project) | 146 ms |
 | preview render of a 13 s timeline at 640x360, verified | 0.79 s (16.4x realtime) |
 | final render, 13 s at 1280x720 libx264 crf 18, verified | 2.74 s (4.7x realtime) |
-| MCP tool schemas (`tools/list`, o200k) | 1,415 tokens |
+| MCP tool schemas (`tools/list`, o200k) | 1,421 tokens |
 | 20 s 4K 10-bit HEVC (debug build, loaded machine): proxy build; 12-frame sheet, analysis, 20 s preview without → with the proxy | 3.3 s; 2.42 → 0.44 s, 3.19 → 0.57 s, 3.59 → 0.69 s |
 
 The render rows were measured before renders ran picture and sound in separate FFmpeg runs (P9.1); an A/B of the final render on a heavily loaded machine showed no measurable difference (medians 4.3 s before, 3.8 s after, very noisy). They will be re-measured on an idle machine.
