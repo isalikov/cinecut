@@ -52,9 +52,11 @@ pub fn tools() -> Value {
             "description": format!("Run Cine-Pipe against the project. Atomic: any error rolls everything back. Returns a delta observation; preview=true also renders and returns a contact sheet.\n{}", cinecut_lang::SPEC),
             "inputSchema": { "type": "object", "properties": {
                 "code": { "type": "string" },
+                "file": { "type": "string", "description": "run a .cine script file instead of code" },
+                "replace": { "type": "boolean", "description": "the script builds the whole edit: start from the project with its edit cleared (assets and annotations kept)" },
                 "strict": { "type": "boolean", "description": "reject results with lint errors (default true)" },
                 "preview": { "type": "boolean" }
-            }, "required": ["code"] }
+            } }
         },
         {
             "name": "inspect",
@@ -286,12 +288,17 @@ fn run(engine: &mut Engine, call: &Call) -> Reply {
     let token = &call.token;
     match call.name.as_str() {
         "eval" => {
-            let Some(code) = args.get("code").and_then(|c| c.as_str()) else {
-                return Reply::err("eval requires 'code'");
+            let opts = match serde_json::from_value::<EvalOpts>(args.clone()) {
+                Ok(o) => o,
+                Err(e) => return bad(e),
             };
-            match serde_json::from_value::<EvalOpts>(args.clone()) {
-                Ok(opts) => engine.eval(code, &opts, token),
-                Err(e) => bad(e),
+            match (
+                args.get("code").and_then(|c| c.as_str()),
+                args.get("file").and_then(|c| c.as_str()),
+            ) {
+                (Some(code), None) => engine.eval(code, &opts, token),
+                (None, Some(file)) => engine.eval_file(file, &opts, token),
+                _ => Reply::err("eval requires 'code' or 'file' (a .cine script), not both"),
             }
         }
         "inspect" => match serde_json::from_value::<InspectReq>(args.clone()) {

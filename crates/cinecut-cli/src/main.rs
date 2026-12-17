@@ -19,7 +19,9 @@ USAGE:
   cinecut scan <media|dir>...                      inventory + shot/black/freeze/audio analysis (cached)
   cinecut watch <media|project.cinecut> --out FILE [--target ID] [--mode sheet|shots|frames|audio]
                 [--from T] [--to T] [--n N] [--size PX] [--times T,T,...]
-  cinecut eval [script.cine|-] [--project P.cinecut] [--no-strict] [--preview SHEET.jpg]
+  cinecut eval [script.cine|-] [--project P.cinecut] [--no-strict] [--replace] [--preview SHEET.jpg]
+                                                   --replace: the script builds the whole edit (assets and
+                                                   annotations kept), so re-running it leaves nothing stale
   cinecut inspect <project.cinecut> [status|assets|asset|timeline|annotations|transcript|proxy|lint|spec|doctor]
                 [--id ID] [--tag TAG] [--text TEXT] [--from T] [--to T] [--analyze]
   cinecut lint <project.cinecut>
@@ -65,7 +67,14 @@ const VALUE_FLAGS: &[&str] = &[
     "--log",
     "--format",
 ];
-const BOOL_FLAGS: &[&str] = &["--json", "--no-strict", "--analyze", "--help", "-h"];
+const BOOL_FLAGS: &[&str] = &[
+    "--json",
+    "--no-strict",
+    "--replace",
+    "--analyze",
+    "--help",
+    "-h",
+];
 
 impl Args {
     fn parse(raw: &[String]) -> Result<Args, String> {
@@ -355,7 +364,7 @@ fn import_all(
         &script,
         &EvalOpts {
             strict: false,
-            preview: false,
+            ..EvalOpts::default()
         },
         cancel,
     );
@@ -543,6 +552,7 @@ fn run(cmd: &str, args: &Args) -> Result<(), Fail> {
             let opts = EvalOpts {
                 strict: !args.has("--no-strict"),
                 preview: args.get("--preview").is_some(),
+                replace: args.has("--replace"),
             };
             let r = e.eval(&src, &opts, &cancel);
             let images = match (args.get("--preview"), r.images.is_empty()) {

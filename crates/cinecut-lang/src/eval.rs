@@ -9,9 +9,9 @@ use crate::error::{LangError, suggest};
 use cinecut_core::duck::{DUCK_FADE, Duck};
 use cinecut_core::look::{Grade, Look, Lut};
 use cinecut_core::project::{
-    AUDIO_TRACK, Annotation, Asset, Clip, Curve, Ease, Item, Key, MAX_AUDIO_TRACK, MAX_VIDEO_TRACK,
-    PosKey, Project, Scalar, TEXT_TRACK, Title, TitlePos, TrackKind, TransitionKind,
-    audio_track_number, overlay_track_number,
+    AUDIO_TRACK, Anchor, Annotation, Asset, Clip, Curve, Ease, Item, Key, MAX_AUDIO_TRACK,
+    MAX_VIDEO_TRACK, PosKey, Project, Scalar, TEXT_TRACK, Title, TitlePos, TrackKind,
+    TransitionKind, audio_track_number, overlay_track_number,
 };
 use cinecut_core::subtitle::{self, SubtitleSource, Subtitles};
 use cinecut_core::time::{Rate, Speed, Time, div_round};
@@ -88,6 +88,8 @@ pub const FUNCTIONS: &[&str] = &[
     "grade",
     "lut",
     "beat",
+    "start",
+    "end",
 ];
 pub const PIPE_OPS: &[&str] = &[
     "trim",
@@ -136,6 +138,8 @@ enum Val {
     Title(String),
     /// A nested sequence (by id).
     Seq(String),
+    /// A time that follows a V1 clip (`start(c) + 1s`).
+    At(Anchor),
     Unit,
 }
 
@@ -154,6 +158,7 @@ impl Val {
             Val::Ann(_) => "annotation",
             Val::Title(_) => "title",
             Val::Seq(_) => "sequence",
+            Val::At(_) => "anchor",
             Val::Unit => "nothing",
         }
     }
@@ -185,6 +190,8 @@ pub fn eval_program(
             }
         }
     }
+    // Items anchored to V1 clips follow them.
+    ev.p.follow_anchors();
     // Subtitles built from transcripts follow the edit: rebuild them from the final V1.
     if let Some(SubtitleSource::Transcripts { assets }) =
         ev.p.subtitles.as_ref().map(|s| s.source.clone())
@@ -393,6 +400,12 @@ impl Ev<'_> {
             Val::Bool(_) => {
                 return Err(LangError::new(span, "booleans cannot be stored in a name"));
             }
+            Val::At(_) => {
+                return Err(LangError::new(
+                    span,
+                    "start()/end() follow a clip only inside at= (place, music, title); for a fixed time use dur() or a marker",
+                ));
+            }
             Val::Gap(_) | Val::Transition(..) => {
                 return Err(LangError::new(
                     span,
@@ -451,6 +464,18 @@ impl Ev<'_> {
             Val::Gap(t) => Some(format!("{label} = gap({t})")),
             Val::Transition(k, t) => Some(format!("{label} = {}", transition_call(*k, *t))),
             Val::List(l) => Some(format!("{label} = list of {}", l.len())),
+            Val::At(a) => Some(format!(
+                "{label} = {}({}){}",
+                if a.end { "end" } else { "start" },
+                a.clip,
+                if a.offset.0 == 0 {
+                    String::new()
+                } else if a.offset.is_negative() {
+                    format!(" - {}", Time(-a.offset.0))
+                } else {
+                    format!(" + {}", a.offset)
+                }
+            )),
         }
     }
 
@@ -644,6 +669,11 @@ impl Ev<'_> {
     fn to_time(&self, v: &Val, span: Span, what: &str) -> Result<Time, LangError> {
         match v {
             Val::Time(t) => Ok(*t),
+            Val::At(a) => self
+                .p
+                .clip_edge(&a.clip, a.end)
+                .map(|t| t.saturating_add(a.offset))
+                .ok_or_else(|| LangError::new(span, format!("'{}' is not on V1", a.clip))),
             Val::Num(_, Some(t)) => Ok(*t),
             Val::Num(n, None) => Time::from_secs_f64(*n)
                 .ok_or_else(|| LangError::new(span, format!("{what}: invalid time {n}"))),
@@ -654,6 +684,34 @@ impl Ev<'_> {
                     other.kind()
                 ),
             )),
+        }
+    }
+
+    /// An `at=` argument: a time from 0, or an anchor (`start(c) + 1s`), which is kept so the
+    /// item follows the clip.
+    fn at_arg(&self, v: &Val, span: Span) -> Result<(Time, Option<Anchor>), LangError> {
+        let t = self.to_time(v, span, "at")?;
+        if t.is_negative() {
+            return Err(LangError::new(span, "at must not be negative"));
+        }
+        Ok((
+            t,
+            match v {
+                Val::At(a) => Some(a.clone()),
+                _ => None,
+            },
+        ))
+    }
+
+    /// Remember (or forget) that item `id` follows a V1 clip.
+    fn anchor(&mut self, id: &str, a: Option<Anchor>) {
+        match a {
+            Some(a) => {
+                self.p.anchors.insert(id.to_string(), a);
+            }
+            None => {
+                self.p.anchors.remove(id);
+            }
         }
     }
 
@@ -1250,6 +1308,31 @@ impl Ev<'_> {
                 let (v, sp) = a.req(0, "asset")?;
                 let (n, nsp) = a.req(1, "n")?;
                 self.shot(v, sp, n, nsp)
+            }
+            "start" | "end" => {
+                a.check(1, &["clip"])?;
+                let (v, sp) = a.req(0, "clip")?;
+                let Val::Clip(ClipVal { id: Some(id), .. }) = v else {
+                    return Err(LangError::new(
+                        sp,
+                        format!(
+                            "{}() takes a named clip on V1, got a {}",
+                            call.name,
+                            v.kind()
+                        ),
+                    ));
+                };
+                if self.p.clip_edge(&id, false).is_none() {
+                    return Err(LangError::new(
+                        sp,
+                        format!("'{id}' is not on V1; at=start(c) follows V1 clips"),
+                    ));
+                }
+                Ok(Val::At(Anchor {
+                    clip: id,
+                    end: call.name == "end",
+                    offset: Time::ZERO,
+                }))
             }
             "beat" => {
                 a.check(2, &["of", "n"])?;
@@ -2092,7 +2175,10 @@ impl Ev<'_> {
                 None => Ok(default),
             }
         };
-        let at = time_kw(self, "at", Time::ZERO)?;
+        let (at, anchor) = match a.kw("at") {
+            Some((v, sp)) => self.at_arg(&v, sp)?,
+            None => (Time::ZERO, None),
+        };
         let dur = time_kw(self, "dur", Time::from_secs(3))?;
         let fade = time_kw(self, "fade", Time::ZERO)?;
         let fade_in = time_kw(self, "fade_in", fade)?;
@@ -2180,6 +2266,7 @@ impl Ev<'_> {
                 fade_out,
             },
         );
+        self.anchor(&id, anchor);
         let track = &mut self.p.text_track_mut().items;
         match track
             .iter_mut()
@@ -2577,15 +2664,9 @@ impl Ev<'_> {
                 ));
             }
         };
-        let at = match a.get(1, "at") {
-            Some((v, sp)) => {
-                let t = self.to_time(&v, sp, "at")?;
-                if t.is_negative() {
-                    return Err(LangError::new(sp, "at must not be negative"));
-                }
-                t
-            }
-            None => Time::ZERO,
+        let (at, anchor) = match a.get(1, "at") {
+            Some((v, sp)) => self.at_arg(&v, sp)?,
+            None => (Time::ZERO, None),
         };
         let track = match a.kw("track") {
             Some((v, sp)) => {
@@ -2623,6 +2704,7 @@ impl Ev<'_> {
         clip.id = id.clone();
         self.p.clips.insert(id.clone(), clip.clone());
         self.unplace(&id);
+        self.anchor(&id, anchor);
         let items = &mut self.p.overlay_track_mut(&track).items;
         items.push(Item::Placed {
             clip: id.clone(),
@@ -2680,15 +2762,9 @@ impl Ev<'_> {
                 ));
             }
         };
-        let at = match a.get(1, "at") {
-            Some((v, sp)) => {
-                let t = self.to_time(&v, sp, "at")?;
-                if t.is_negative() {
-                    return Err(LangError::new(sp, "at must not be negative"));
-                }
-                t
-            }
-            None => Time::ZERO,
+        let (at, anchor) = match a.get(1, "at") {
+            Some((v, sp)) => self.at_arg(&v, sp)?,
+            None => (Time::ZERO, None),
         };
         clip.gain_db = match a.kw("volume") {
             Some((v, sp)) => self.to_num(&v, sp, "volume (dB, e.g. -18db)")?,
@@ -2742,6 +2818,7 @@ impl Ev<'_> {
         };
         clip.id = id.clone();
         self.p.clips.insert(id.clone(), clip.clone());
+        self.anchor(&id, anchor);
         // A bed moved to another track leaves its old one.
         for t in self
             .p
@@ -2965,6 +3042,23 @@ fn arith(op: BinOp, a: Val, b: Val) -> Result<Val, String> {
         Ok(Val::Time(Time(v as i64)))
     };
     match (op, &a, &b) {
+        // An anchor moved by a time stays an anchor.
+        (BinOp::Add | BinOp::Sub, Val::At(an), _) => {
+            let Some(d) = as_time(&b) else {
+                return Err(format!("cannot combine an anchor and a {}", b.kind()));
+            };
+            let offset = if op == BinOp::Add {
+                an.offset.checked_add(d)
+            } else {
+                an.offset.checked_sub(d)
+            }
+            .ok_or_else(overflow)?;
+            Ok(Val::At(Anchor {
+                offset,
+                ..an.clone()
+            }))
+        }
+        (BinOp::Add, _, Val::At(_)) => arith(op, b, a),
         (BinOp::Add | BinOp::Sub, Val::Time(_), _) | (BinOp::Add | BinOp::Sub, _, Val::Time(_)) => {
             let (Some(x), Some(y)) = (as_time(&a), as_time(&b)) else {
                 return Err(format!("cannot combine a {} and a {}", a.kind(), b.kind()));

@@ -824,6 +824,21 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
         }
     }
 
+    // Items that follow a V1 clip which is no longer on V1 stay where they were.
+    for (id, a) in &p.anchors {
+        if p.clip_edge(&a.clip, a.end).is_none() {
+            out.push(Diagnostic::new(
+                Severity::Warn,
+                "ANCHOR_LOST",
+                id.clone(),
+                format!(
+                    "follows '{}', which is not on V1 any more; it stays where it was (give it a new at=)",
+                    a.clip
+                ),
+            ));
+        }
+    }
+
     // Overlay video items: no overlap within a track, end of timeline, inside the frame.
     let frame = (s.width, s.height);
     for (i, x) in overlays.iter().enumerate() {

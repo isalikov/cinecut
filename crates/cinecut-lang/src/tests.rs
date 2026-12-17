@@ -1545,3 +1545,73 @@ fn keys_take_an_ease_each_or_for_the_call() {
     .unwrap_err();
     assert!(e.contains("linear, ease, ease_in, ease_out or hold"), "{e}");
 }
+
+#[test]
+fn anchored_items_follow_their_v1_clips() {
+    let src = r#"
+project(fps=30, size=(1280,720))
+city = load("city.mp4")
+song = load("song.m4a")
+a = city | trim(0, 2s)
+b = city | trim(5s, 8s)
+timeline(a, b)
+bed = music(song | trim(0, 5s), at=start(b) + 0.5s)
+t = title("Hi", at=end(a) - 1s, dur=1s)
+pip = place(city | trim(10s, 11s), at=start(b), track="V2")
+"#;
+    let at = |p: &Project, id: &str| -> Time {
+        p.timeline
+            .tracks
+            .iter()
+            .flat_map(|t| &t.items)
+            .find_map(|i| match i {
+                Item::Placed { clip, at } if clip == id => Some(*at),
+                Item::Title { title, at } if title == id => Some(*at),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let p = run(src).unwrap().project;
+    let ms = Time::from_millis;
+    assert_eq!(
+        (at(&p, "bed"), at(&p, "t"), at(&p, "pip")),
+        (ms(2500), ms(1000), ms(2000))
+    );
+    // A V1 edit moves them along.
+    let mut host = FakeHost::new();
+    let q = eval_source(&p, "a = city | trim(0, 3s)", &mut host)
+        .unwrap()
+        .project;
+    assert_eq!(
+        (at(&q, "bed"), at(&q, "t"), at(&q, "pip")),
+        (ms(3500), ms(2000), ms(3000))
+    );
+    // Placing with a plain time ends the anchor.
+    let r = eval_source(&q, "pip = place(pip, at=1s, track=\"V2\")", &mut host)
+        .unwrap()
+        .project;
+    assert!(!r.anchors.contains_key("pip") && r.anchors.contains_key("bed"));
+    // The clip leaves V1: the items stay and lint says so.
+    let gone = eval_source(&q, "remove(b)", &mut host).unwrap().project;
+    assert_eq!(at(&gone, "bed"), ms(3500));
+    assert!(codes(&gone).iter().filter(|c| *c == "ANCHOR_LOST").count() == 2);
+    // Anchors need a clip on V1, and are not stored in names.
+    assert!(
+        run(&format!("{src}\nx = start(bed)"))
+            .unwrap_err()
+            .contains("not on V1")
+    );
+    assert!(
+        run(&format!("{src}\nx = start(a)"))
+            .unwrap_err()
+            .contains("inside at=")
+    );
+    // Rebuilding from the whole script leaves nothing stale.
+    let base = Project::new("t");
+    let once = eval_source(&base, src, &mut host).unwrap().project;
+    let twice = eval_source(&once.without_edit(), src, &mut host)
+        .unwrap()
+        .project;
+    assert_eq!(once.timeline, twice.timeline);
+    assert_eq!(once.anchors, twice.anchors);
+}

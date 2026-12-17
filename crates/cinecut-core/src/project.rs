@@ -52,6 +52,10 @@ pub struct Project {
     /// Named scalar values bound by Cine-Pipe statements (`t0 = 12.4s`).
     #[serde(default)]
     pub values: BTreeMap<String, Scalar>,
+    /// Positioned items that follow a V1 clip — overlay and audio-track clips by clip id,
+    /// titles by title id — so V1 edits carry them along (`follow_anchors`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub anchors: BTreeMap<String, Anchor>,
     #[serde(default)]
     pub counters: Counters,
     /// Session revision at the time of saving, so revision numbers continue across sessions.
@@ -237,6 +241,15 @@ pub struct Clip {
     /// On an audio track: turned down while V1 is heard (omitted when unset).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duck: Option<Box<crate::duck::Duck>>,
+}
+
+/// Where a positioned item goes relative to a V1 clip: its start (or end) plus `offset`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Anchor {
+    pub clip: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub end: bool,
+    pub offset: Time,
 }
 
 /// A keyframe: value `v` at clip-local timeline time `at` (from the clip's first frame), and
@@ -1101,13 +1114,94 @@ impl Project {
             markers: Vec::new(),
             sequences: BTreeMap::new(),
             values: BTreeMap::new(),
+            anchors: BTreeMap::new(),
             counters: Counters::default(),
             saved_rev: 0,
         }
     }
 
+    /// Timeline time of the start (or end) of a clip's first placement on V1.
+    pub fn clip_edge(&self, clip: &str, end: bool) -> Option<Time> {
+        let fps = self.settings.fps;
+        self.layout()
+            .iter()
+            .find(|x| matches!(&x.kind, PlacedKind::Clip { clip: c, .. } if c == clip))
+            .map(|x| fps.frames_to_time(if end { x.end() } else { x.start }))
+    }
+
+    /// Move every anchored item to where its V1 clip is now (anchors of items that no longer
+    /// exist are dropped). An anchor whose clip is not on V1 leaves its item where it was;
+    /// lint reports it (`ANCHOR_LOST`).
+    pub fn follow_anchors(&mut self) {
+        if self.anchors.is_empty() {
+            return;
+        }
+        let fps = self.settings.fps;
+        let mut edges: BTreeMap<String, (Time, Time)> = BTreeMap::new();
+        for x in self.layout() {
+            if let PlacedKind::Clip { clip, .. } = &x.kind {
+                edges
+                    .entry(clip.clone())
+                    .or_insert((fps.frames_to_time(x.start), fps.frames_to_time(x.end())));
+            }
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for track in &mut self.timeline.tracks {
+            for item in &mut track.items {
+                let (id, at) = match item {
+                    Item::Placed { clip, at } => (clip.as_str(), at),
+                    Item::Title { title, at } => (title.as_str(), at),
+                    _ => continue,
+                };
+                let Some(a) = self.anchors.get(id) else {
+                    continue;
+                };
+                seen.insert(id.to_string());
+                if let Some(&(s, e)) = edges.get(&a.clip) {
+                    *at = (if a.end { e } else { s })
+                        .saturating_add(a.offset)
+                        .max(Time::ZERO);
+                }
+            }
+            track.items.sort_by(|x, y| match (x, y) {
+                (Item::Placed { clip: c1, at: a1 }, Item::Placed { clip: c2, at: a2 }) => {
+                    a1.cmp(a2).then_with(|| c1.cmp(c2))
+                }
+                (Item::Title { title: t1, at: a1 }, Item::Title { title: t2, at: a2 }) => {
+                    a1.cmp(a2).then_with(|| t1.cmp(t2))
+                }
+                _ => std::cmp::Ordering::Equal,
+            });
+        }
+        self.anchors.retain(|id, _| seen.contains(id));
+    }
+
     pub fn main_track(&self) -> &Track {
         &self.timeline.tracks[0]
+    }
+
+    /// The project with its edit cleared — clips, tracks, titles, subtitles, markers,
+    /// sequences, script values, lint policy, loudness target and frame look — keeping its
+    /// name, frame rate, size, sample rate, imported assets and annotations: what a script that
+    /// builds the whole edit starts from, so running it again gives the same project.
+    pub fn without_edit(&self) -> Project {
+        let mut p = self.clone();
+        p.clips.clear();
+        p.timeline = Timeline::default();
+        p.titles.clear();
+        p.subtitles = None;
+        p.markers.clear();
+        p.sequences.clear();
+        p.values.clear();
+        p.anchors.clear();
+        p.settings = Settings {
+            fps: p.settings.fps,
+            width: p.settings.width,
+            height: p.settings.height,
+            sample_rate: p.settings.sample_rate,
+            ..Settings::default()
+        };
+        p
     }
 
     pub fn main_track_mut(&mut self) -> &mut Track {

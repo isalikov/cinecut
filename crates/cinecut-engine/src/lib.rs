@@ -88,6 +88,10 @@ pub struct EvalOpts {
     /// Render a preview of the new state and attach a contact sheet of it.
     #[serde(default)]
     pub preview: bool,
+    /// The script builds the whole edit: it runs on the project with its edit cleared
+    /// (`Project::without_edit`), so nothing from earlier runs survives.
+    #[serde(default)]
+    pub replace: bool,
 }
 
 fn yes() -> bool {
@@ -99,6 +103,7 @@ impl Default for EvalOpts {
         EvalOpts {
             strict: true,
             preview: false,
+            replace: false,
         }
     }
 }
@@ -381,9 +386,33 @@ impl Engine {
 
     // ---------------------------------------------------------------- eval
 
+    /// `eval` of a script file (inside the allowed roots), so a long script is not sent
+    /// through every call.
+    pub fn eval_file(&mut self, path: &str, opts: &EvalOpts, cancel: &CancelToken) -> Reply {
+        let file = match self.fs.input(&self.base_dir, path) {
+            Ok(f) => f,
+            Err(e) => return Reply::err(format!("ERR {e}")),
+        };
+        match std::fs::metadata(&file) {
+            Ok(m) if m.len() > 4 << 20 => {
+                return Reply::err(format!("ERR '{path}' is larger than 4 MB"));
+            }
+            Err(e) => return Reply::err(format!("ERR cannot read '{path}': {e}")),
+            _ => {}
+        }
+        match std::fs::read_to_string(&file) {
+            Ok(code) => self.eval(&code, opts, cancel),
+            Err(e) => Reply::err(format!("ERR cannot read '{path}': {e}")),
+        }
+    }
+
     pub fn eval(&mut self, code: &str, opts: &EvalOpts, cancel: &CancelToken) -> Reply {
         let before = std::sync::Arc::clone(self.session.project());
-        let base = self.session.working_copy();
+        let base = if opts.replace {
+            self.session.working_copy().without_edit()
+        } else {
+            self.session.working_copy()
+        };
         let outcome = {
             let mut host = host::EngineHost {
                 backend: self.backend.as_ref(),
