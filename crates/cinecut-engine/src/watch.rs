@@ -209,6 +209,7 @@ impl Engine {
         let mut picks: Vec<Shot> = Vec::new();
         let mut header_extra = String::new();
         let mut analysis_note = None;
+        let mut per_pick: Option<Vec<std::path::PathBuf>> = None;
         match (mode, subject) {
             ("frames", _) => {
                 let times = req.times.as_ref().ok_or("mode=frames needs times=[...]")?;
@@ -390,10 +391,57 @@ impl Engine {
                 )
             }
             Subject::Timeline => {
-                let (path, rendered) = self.ensure_preview(None, cancel)?;
-                if rendered {
-                    analysis_note = Some("rendered a preview of the current revision".to_string());
-                }
+                // Only the frames asked for are rendered: one range render when the picks are
+                // close together, otherwise a one-frame render per pick (a sheet over a long
+                // timeline would otherwise render all of it).
+                let total = self.project().total_frames();
+                let ks: Vec<i64> = picks
+                    .iter()
+                    .map(|p| fps.time_to_frames_floor(p.t).clamp(0, (total - 1).max(0)))
+                    .collect();
+                let (first, last) = (
+                    ks.iter().copied().min().unwrap_or(0),
+                    ks.iter().copied().max().unwrap_or(0),
+                );
+                let span = last - first + 1;
+                // Short timelines are rendered whole (that preview is also the one `tx status`
+                // reports as fresh).
+                let short = total <= fps.time_to_frames_floor(Time::from_secs(20));
+                let (path, origin) = if short || span <= (8 * ks.len() as i64).max(90) {
+                    let range =
+                        (!short && (first > 0 || last + 1 < total)).then_some((first, last + 1));
+                    let (path, rendered) = self.ensure_preview(range, cancel)?;
+                    if rendered {
+                        analysis_note = Some(format!(
+                            "rendered a preview of {} of the current revision",
+                            match range {
+                                Some((a, b)) => format!(
+                                    "{}-{}",
+                                    fps.frames_to_time(a).clock_short(),
+                                    fps.frames_to_time(b).clock_short()
+                                ),
+                                None => "all".into(),
+                            }
+                        ));
+                    }
+                    (path, Time(-fps.frames_to_time(range.map_or(0, |r| r.0)).0))
+                } else {
+                    let mut files = Vec::new();
+                    let mut rendered = 0;
+                    for &k in &ks {
+                        let (path, r) = self.ensure_preview(Some((k, k + 1)), cancel)?;
+                        rendered += usize::from(r);
+                        files.push(path);
+                    }
+                    if rendered > 0 {
+                        analysis_note = Some(format!(
+                            "rendered {rendered} single frames of the current revision"
+                        ));
+                    }
+                    let first = files[0].clone();
+                    per_pick = Some(files);
+                    (first, Time::ZERO)
+                };
                 let project: Project = (**self.session_project()).clone();
                 let overlays = project.overlay_layout();
                 for p in picks.iter_mut() {
@@ -442,7 +490,7 @@ impl Engine {
                     from.clock_short(),
                     to.clock_short()
                 );
-                (path, pw, ph, Time::ZERO, None, title)
+                (path, pw, ph, origin, None, title)
             }
         };
         // 3. Extract (cached per source frame) and compose.
@@ -488,6 +536,26 @@ impl Engine {
             .iter()
             .map(|t| fingerprint.and_then(|fp| self.cache().frame(fp, *t, w, h, look_key)))
             .collect();
+        if let Some(files) = &per_pick {
+            // One-frame renders: each file holds just its pick.
+            let backend = self.backend().ok_or("media backend unavailable")?.clone();
+            for (k, f) in files.iter().enumerate() {
+                let img = decode::extract_source_frames(
+                    &backend,
+                    f,
+                    &[Time::ZERO],
+                    w,
+                    h,
+                    &decode::Look::default(),
+                    cancel,
+                )
+                .into_iter()
+                .next()
+                .ok_or("no frame")?
+                .map_err(|e| format!("frame at {}: {e}", picks[k].t.clock_short()))?;
+                frames[k] = Some(img);
+            }
+        }
         let missing: Vec<usize> = (0..frames.len()).filter(|i| frames[*i].is_none()).collect();
         if !missing.is_empty() {
             let backend = self.backend().ok_or("media backend unavailable")?.clone();
@@ -590,7 +658,15 @@ impl Engine {
                 (a, *origin, format!("{label} audio"), note)
             }
             Subject::Timeline => {
-                let (path, rendered) = self.ensure_preview(None, cancel)?;
+                // The mix of the requested range only.
+                let total = self.project().total_frames();
+                let fps = self.project().settings.fps;
+                let a = fps.time_to_frames_floor(from).clamp(0, (total - 1).max(0));
+                let b = (fps.time_to_frames_floor(to) + 1).clamp(a + 1, total.max(a + 1));
+                let range = (a > 0 || b < total).then_some((a, b));
+                let shift = fps.frames_to_time(range.map_or(0, |r| r.0));
+                let len = fps.frames_to_time(range.map_or(total, |r| r.1 - r.0));
+                let (path, rendered) = self.ensure_preview(range, cancel)?;
                 let fp = cinecut_media::probe::fingerprint(&path).map_err(|e| e.to_string())?;
                 let a = match self.cache().audio(&fp) {
                     Some(a) => a,
@@ -602,7 +678,7 @@ impl Engine {
                             &path,
                             p.settings.sample_rate,
                             2,
-                            p.duration(),
+                            len,
                             cancel,
                         )
                         .map_err(|e| e.to_string())?;
@@ -612,7 +688,7 @@ impl Engine {
                 };
                 (
                     a,
-                    Time::ZERO,
+                    Time(-shift.0),
                     format!("timeline rev {} audio (rendered mix)", self.rev()),
                     rendered.then(|| "rendered a preview of the current revision".to_string()),
                 )
@@ -620,6 +696,16 @@ impl Engine {
         };
         let a0 = origin.saturating_add(from);
         let a1 = origin.saturating_add(to);
+        // Times are shown on the subject's clock: a range render of the timeline starts at
+        // `-origin`.
+        let timeline = matches!(subject, Subject::Timeline);
+        let shown = |t: Time| {
+            if timeline {
+                t.saturating_sub(origin)
+            } else {
+                t
+            }
+        };
         let width = req.size.unwrap_or(1200).clamp(320, 1600);
         let img = cinecut_perception::audio::waveform(
             &analysis,
@@ -627,14 +713,18 @@ impl Engine {
             a1,
             width,
             260,
-            &format!("{title} {}-{}", a0.clock_short(), a1.clock_short()),
+            &format!(
+                "{title} {}-{}",
+                shown(a0).clock_short(),
+                shown(a1).clock_short()
+            ),
         );
         let (peak, rms, clipped) = analysis.range_levels(a0, a1);
         let silences = analysis.silence_in(a0, a1);
         let mut t = format!(
             "{title} {}-{}: peak {peak:.1} dBFS, mean rms {rms:.1} dBFS, file loudness {}{}",
-            a0.clock_short(),
-            a1.clock_short(),
+            shown(a0).clock_short(),
+            shown(a1).clock_short(),
             analysis
                 .lufs
                 .map(|l| format!("{l:.1} LUFS"))
@@ -651,7 +741,7 @@ impl Engine {
             let list: Vec<String> = silences
                 .iter()
                 .take(20)
-                .map(|(s, e)| format!("{}-{}", s.clock_short(), e.clock_short()))
+                .map(|(s, e)| format!("{}-{}", shown(*s).clock_short(), shown(*e).clock_short()))
                 .collect();
             t.push_str(&format!(
                 "\nsilence (< -45 dBFS, >= 0.4s): {}{}",
@@ -664,13 +754,13 @@ impl Engine {
             Subject::Timeline => None,
         };
         t.push('\n');
-        t.push_str(&self.watch_transcript(asset, a0, a1));
+        t.push_str(&self.watch_transcript(asset, shown(a0), shown(a1)));
         if let Some(n) = note {
             t.push_str(&format!("\n{n}"));
         }
         let data = json!({
             "target": req.target, "mode": "audio", "peak_db": peak, "rms_db": rms, "lufs": analysis.lufs, "clipped_windows": clipped,
-            "silence": silences.iter().map(|(s, e)| json!([s.as_secs_f64(), e.as_secs_f64()])).collect::<Vec<_>>()
+            "silence": silences.iter().map(|(s, e)| json!([shown(*s).as_secs_f64(), shown(*e).as_secs_f64()])).collect::<Vec<_>>()
         });
         let img = encode_image(&img, fmt)?;
         Ok(Reply {

@@ -54,6 +54,7 @@ impl Transcriber for Mock {
             vec![w("0.5", "1", "Blue"), w("1.2", "1.8", "sky.")]
         };
         Ok(Transcript {
+            dropped: 0,
             version: TRANSCRIPT_VERSION,
             model: "mock 1.0".into(),
             language: Some("en".into()),

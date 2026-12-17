@@ -44,6 +44,7 @@ impl Transcriber for Mock {
             conf: None,
         };
         Ok(Transcript {
+            dropped: 0,
             version: TRANSCRIPT_VERSION,
             model: "mock 1.0".into(),
             language: None,

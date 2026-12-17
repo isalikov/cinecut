@@ -180,6 +180,7 @@ c = a | phrase("lazy dog", n=2, pad=0.1s)     n picks an occurrence (required wh
 c | phrase("dog")                             searches within a clip's range and keeps its volume/fades
 - Matching ignores case and punctuation; words are the model's ("Seneca" for "Cinecut" happens), so check with inspect q=transcript.
 - phrase() never transcribes: without a transcript it is an error, never a guess.
+- Words the model invents on noise are dropped and counted in the transcript header: subtitle-credit phrases, a phrase repeated 3+ times in a row, words over 2.5 s. A ggml-silero*.bin next to the model turns on VAD.
 - watch mode="audio" adds transcript lines for the range (asset/clip: source time; timeline: words of the unmuted V1 clips at their timeline times).
 - CUT_IN_SPEECH (WARN): a clip starts or ends inside a spoken word (by at least 50 ms); move the cut to a pause.
 - Word times are the model's estimates (about 0.1 s with ggml-tiny.en on clean speech); long silences are skipped before transcription so they do not shift the times."#;

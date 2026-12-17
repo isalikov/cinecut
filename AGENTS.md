@@ -5,7 +5,7 @@
 Register the MCP server (stdio):
 
 ```json
-{ "mcpServers": { "cinecut": { "command": "cinecut", "args": ["mcp", "--root", "/abs/project/dir", "--project", "/abs/project/dir/edit.cinecut"] } } }
+{ "mcpServers": { "cinecut": { "command": "cinecut", "args": ["mcp", "--root", "/abs/project/dir", "--read-root", "/abs/footage", "--project", "/abs/project/dir/edit.cinecut"] } } }
 ```
 
 Then follow [SKILL.md](SKILL.md). The CLI exposes the same engine (`cinecut --help`). `scripts/mcp_call.py` is a dependency-free MCP client for driving the server from a shell and saving returned images.

@@ -3,10 +3,11 @@
 `cinecut mcp` serves the Model Context Protocol over stdio (newline-delimited JSON-RPC 2.0).
 
 ```
-cinecut mcp [--root DIR]... [--project FILE.cinecut] [--cache DIR] [--save-images DIR] [--log FILE.jsonl]
+cinecut mcp [--root DIR]... [--read-root DIR]... [--project FILE.cinecut] [--cache DIR] [--save-images DIR] [--log FILE.jsonl]
 ```
 
-- `--root` (repeatable) — the only directories the server may read media from or write to. Default: the working directory. `--root /` disables the boundary.
+- `--root` (repeatable; also `CINECUT_ROOTS`) — directories the server may read media from and write to. Default: the working directory. `--root /` disables the boundary.
+- `--read-root` (repeatable; also `CINECUT_READ_ROOTS`) — directories it may only read (footage, subtitles, LUTs, projects). A `load()` outside every root says which `--read-root` would allow it.
 - `--project` — open or create a project file; every change is autosaved to it atomically.
 - `--save-images` — also write every returned image to a directory and mention the path (for clients that cannot display image content).
 - `--log` — append one JSON line per tool call (tool, args, ok, ms, text/image bytes) for evaluation.
@@ -40,7 +41,7 @@ Markers add `; N markers` and, when they change, a line `markers: 00:04.000 beat
 
 ### watch `{target, mode?, from?, to?, n?, size?, times?, format?}`
 Returns standard image content blocks (`{"type":"image","data":<base64>,"mimeType":"image/jpeg"}`) plus a text mapping and `structuredContent.frames[]` (`i`, source/clip/timeline times, shot, item).
-- `target`: asset id, clip id, or `"timeline"` (uses a real preview render of the current state, rendered on demand and cached by content).
+- `target`: asset id, clip id, or `"timeline"` (frames come from a real preview render of the current state: only what is watched is rendered — a timeline of up to 20 s whole, otherwise one range when the frames are close together and one frame per pick when they are not — and cached by content; `mode="audio"` renders the requested range).
 - `mode`: `sheet` (n frames, default 12, max 48), `shots` (asset: one frame per detected shot, analyzing on first use; timeline: one frame per item), `frames` (`times`, up to 8 separate large frames, `size` up to 1280), `audio` (waveform image + peak/RMS/LUFS/silences, plus transcript lines when the source is transcribed; on the timeline it analyzes the rendered mix and shows the V1 words at timeline times).
 - Times are strings (`"12.4s"`, `"01:15.5"`, `"48f"`) or numbers (seconds).
 

@@ -42,7 +42,7 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 | function | effect |
 |---|---|
 | `project(name?, fps=, size=(w,h), sample_rate=, loudness=)` | timeline settings (`fps` accepts `30`, `29.97`, `"30000/1001"`; `loudness` is a target in LUFS or `false`, see [Loudness](#loudness-target)) |
-| `load(path)` | import a media file (relative to the project file / working dir; must be inside `--root`) |
+| `load(path)` | import a media file (relative to the project file / working dir; must be inside a `--root` or `--read-root`) |
 | `timeline(items...)` | replace V1 with items in order; items are clips, assets (whole file), `gap(d)`, transitions (`dissolve(d)`, `dip`, `wipe`, `slide`) or lists |
 | `append(items...)` | add to the end |
 | `insert(item, at=N \| before=clip \| after=clip)` | insert (1-based `at`) |

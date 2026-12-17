@@ -94,6 +94,7 @@ impl Host for FakeHost {
             conf: Some(0.9),
         };
         Some(Transcript {
+            dropped: 0,
             version: TRANSCRIPT_VERSION,
             model: "fake 1.0".into(),
             language: Some("en".into()),

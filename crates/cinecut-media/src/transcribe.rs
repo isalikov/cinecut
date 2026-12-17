@@ -50,6 +50,9 @@ pub struct WhisperCpp {
     threads: usize,
     model: String,
     key: String,
+    /// Silero VAD model for whisper.cpp's `--vad`: `CINECUT_WHISPER_VAD_MODEL`, or a
+    /// `ggml-silero*.bin` next to the speech model.
+    vad: Option<PathBuf>,
 }
 
 impl WhisperCpp {
@@ -107,6 +110,32 @@ impl WhisperCpp {
         } else {
             language.trim().to_string()
         };
+        let vad = std::env::var_os("CINECUT_WHISPER_VAD_MODEL")
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+            .or_else(|| {
+                let dir = model_path.parent()?;
+                let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+                    .ok()?
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with("ggml-silero") && n.ends_with(".bin"))
+                    })
+                    .collect();
+                found.sort();
+                found.pop()
+            });
+        let vad_name = vad
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned());
+        let model = match &vad_name {
+            Some(v) => format!("{model} +vad {v}"),
+            None => model,
+        };
         let key = format!(
             "{:016x}",
             fnv1a64(format!("{model}|{fp}|{language}|t{TRANSCRIPT_VERSION}").as_bytes())
@@ -123,6 +152,7 @@ impl WhisperCpp {
             threads,
             model,
             key,
+            vad,
         })
     }
 }
@@ -254,6 +284,7 @@ impl Transcriber for WhisperCpp {
         cancel: &CancelToken,
     ) -> Result<Transcript, MediaError> {
         let mut transcript = Transcript {
+            dropped: 0,
             version: TRANSCRIPT_VERSION,
             model: self.model.clone(),
             language: None,
@@ -283,6 +314,8 @@ impl Transcriber for WhisperCpp {
         let mut args: Vec<OsString> = vec!["-m".into(), self.model_path.clone().into()];
         args.push("-f".into());
         args.push(wav.clone().into());
+        // `-mc 0`: no text context carried between 30 s windows, which is what lets a
+        // hallucinated line repeat for minutes over noise; `-sns`: no non-speech tokens.
         for a in [
             "-l",
             &self.language,
@@ -291,9 +324,17 @@ impl Transcriber for WhisperCpp {
             "-sow",
             "-ojf",
             "-np",
+            "-mc",
+            "0",
+            "-sns",
             "-t",
         ] {
             args.push(a.into());
+        }
+        if let Some(v) = &self.vad {
+            args.push("--vad".into());
+            args.push("-vm".into());
+            args.push(v.clone().into());
         }
         args.push(self.threads.to_string().into());
         args.push("-of".into());
@@ -318,7 +359,7 @@ impl Transcriber for WhisperCpp {
         let (words, language) =
             parse_whisper_json(&String::from_utf8_lossy(&bytes)).map_err(MediaError::Io)?;
         transcript.language = language;
-        transcript.words = words
+        let words: Vec<Word> = words
             .into_iter()
             .map(|w| {
                 let start = map_back(regions, Time::from_millis(w.from_ms));
@@ -331,6 +372,8 @@ impl Transcriber for WhisperCpp {
                 }
             })
             .collect();
+        (transcript.words, transcript.dropped) =
+            cinecut_core::transcript::drop_hallucinations(words);
         Ok(transcript)
     }
 }

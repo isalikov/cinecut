@@ -28,7 +28,9 @@ USAGE:
   cinecut mcp [--project P.cinecut] [--save-images DIR] [--log FILE]   stdio MCP server
 
 GLOBAL OPTIONS:
-  --root DIR      allowed filesystem root (repeatable; default: current directory; `--root /` = unrestricted)
+  --root DIR      allowed filesystem root, read and write (repeatable; also $CINECUT_ROOTS, a path list;
+                  default: current directory; `--root /` = unrestricted)
+  --read-root DIR read-only root, e.g. where the footage lives (repeatable; also $CINECUT_READ_ROOTS)
   --cache DIR     analysis cache (default: <first root>/.cinecut-cache, or $CINECUT_CACHE)
   --json          machine-readable output
 
@@ -42,6 +44,7 @@ struct Args {
 
 const VALUE_FLAGS: &[&str] = &[
     "--root",
+    "--read-root",
     "--cache",
     "--project",
     "--out",
@@ -135,7 +138,8 @@ fn main() -> ExitCode {
         println!("cinecut {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
-    let args = match Args::parse(&raw[1..]) {
+    // Global options may come before or after the command: the command is the first word.
+    let mut args = match Args::parse(&raw) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("error: {e}\n\n{USAGE}");
@@ -146,6 +150,11 @@ fn main() -> ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
+    if args.pos.is_empty() {
+        eprintln!("error: no command\n\n{USAGE}");
+        return ExitCode::from(2);
+    }
+    let cmd = args.pos.remove(0);
     match run(&cmd, &args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(Fail::Usage(m)) => {
@@ -172,17 +181,31 @@ fn cwd() -> Result<PathBuf, Fail> {
         .map_err(|e| Fail::Error(format!("cannot read the current directory: {e}")))
 }
 
+/// Roots from the options and the environment (`CINECUT_ROOTS`, `CINECUT_READ_ROOTS`: path
+/// lists).
 fn policy(args: &Args) -> Result<FsPolicy, Fail> {
-    let roots = args.all("--root");
-    if roots.contains(&"/") {
+    let env = |k: &str| -> Vec<PathBuf> {
+        std::env::var_os(k)
+            .map(|v| {
+                std::env::split_paths(&v)
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut roots: Vec<PathBuf> = args.all("--root").iter().map(PathBuf::from).collect();
+    roots.extend(env("CINECUT_ROOTS"));
+    if roots.iter().any(|r| r == Path::new("/")) {
         return Ok(FsPolicy::unrestricted());
     }
-    let list: Vec<PathBuf> = if roots.is_empty() {
-        vec![cwd()?]
-    } else {
-        roots.iter().map(PathBuf::from).collect()
-    };
-    FsPolicy::new(&list).map_err(Fail::Usage)
+    if roots.is_empty() {
+        roots.push(cwd()?);
+    }
+    let mut read: Vec<PathBuf> = args.all("--read-root").iter().map(PathBuf::from).collect();
+    read.extend(env("CINECUT_READ_ROOTS"));
+    FsPolicy::new(&roots)
+        .and_then(|p| p.with_read_only(&read))
+        .map_err(Fail::Usage)
 }
 
 fn engine(args: &Args, project: Option<&str>) -> Result<Engine, Fail> {

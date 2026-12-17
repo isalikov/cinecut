@@ -348,6 +348,12 @@ impl Engine {
                 None => "cached".into(),
             }
         );
+        if t.dropped > 0 {
+            text.push_str(&format!(
+                "; {} words the model produced were dropped as likely hallucinations (subtitle credits, repeated loops, words longer than 2.5 s)",
+                t.dropped
+            ));
+        }
         text.push('\n');
         text.push_str(&page("lines", lines.len(), offset, shown));
         // Time not sent to the model: measured silence of at least 1 s.

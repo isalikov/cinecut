@@ -46,6 +46,14 @@ fn usage_and_spec_exit_codes() {
         cinecut(&dir, &["eval", "--bogus"], None).status.code(),
         Some(2)
     );
+    // Global options may come before the command.
+    let root = dir.to_string_lossy().into_owned();
+    assert_eq!(
+        cinecut(&dir, &["--root", &root, "spec", "time"], None)
+            .status
+            .code(),
+        Some(0)
+    );
     let out = cinecut(&dir, &["--version"], None);
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),

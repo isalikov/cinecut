@@ -18,6 +18,9 @@
 #   CINECUT_RELEASE_URL=URL         where release assets are downloaded from (default: the
 #                                   latest GitHub release)
 #   CINECUT_NO_AGENT=1              skip step 4
+#   CINECUT_MEDIA=/a:/b             folders the MCP server may read footage from (default: your
+#                                   home folder); it writes only inside the folder the agent
+#                                   runs in
 set -eu
 
 REPO=https://github.com/isalikov/cinecut
@@ -169,11 +172,20 @@ fi
 "$bin" doctor </dev/null || warn "'cinecut doctor' reported a problem (see above)"
 
 # 4. Agents ------------------------------------------------------------------------------
+# The server reads footage from the media folders and writes only where the agent runs.
+set -- mcp
+media=${CINECUT_MEDIA:-$HOME}
+old_ifs=$IFS
+IFS=:
+for dir in $media; do
+  [ -n "$dir" ] && [ -d "$dir" ] && set -- "$@" --read-root "$dir"
+done
+IFS=$old_ifs
 agents=""
 if [ "${CINECUT_NO_AGENT:-}" != 1 ]; then
   if have claude; then
     claude mcp remove --scope user cinecut </dev/null >/dev/null 2>&1 || true
-    if claude mcp add --scope user cinecut -- "$bin" mcp </dev/null >/dev/null; then
+    if claude mcp add --scope user cinecut -- "$bin" "$@" </dev/null >/dev/null; then
       agents="Claude Code"
       skill="$HOME/.claude/skills/cinecut"
       mkdir -p "$skill"
@@ -189,7 +201,7 @@ if [ "${CINECUT_NO_AGENT:-}" != 1 ]; then
   fi
   if have codex; then
     codex mcp remove cinecut </dev/null >/dev/null 2>&1 || true
-    if codex mcp add cinecut -- "$bin" mcp </dev/null >/dev/null; then
+    if codex mcp add cinecut -- "$bin" "$@" </dev/null >/dev/null; then
       agents="${agents:+$agents and }Codex"
       say "Codex: MCP server 'cinecut' registered"
     else
@@ -202,10 +214,11 @@ echo
 if [ -n "$agents" ]; then
   say "done. Restart $agents, open the folder with your footage and ask, for example:"
   say "  \"Look at the clips in this folder and cut a 30-second teaser.\""
-  say "The MCP server works inside the folder the agent runs in; media outside it is refused."
+  say "The MCP server writes inside the folder the agent runs in and reads footage from: $media"
+  say "(other places: re-run with CINECUT_MEDIA=/path/one:/path/two)"
 else
   say "done. To use it from an MCP client, add this server to its configuration:"
-  printf '  { "mcpServers": { "cinecut": { "command": "%s", "args": ["mcp"] } } }\n' "$bin"
+  printf '  { "mcpServers": { "cinecut": { "command": "%s", "args": ["mcp", "--read-root", "%s"] } } }\n' "$bin" "$HOME"
   say "or use the CLI: cinecut --help. Agent instructions: $RAW/SKILL.md"
 fi
 have cinecut || say "add $(dirname "$bin") to PATH (or open a new terminal) to run 'cinecut' by name"

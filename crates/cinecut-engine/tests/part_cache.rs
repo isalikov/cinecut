@@ -52,19 +52,21 @@ fn previews_reuse_the_parts_an_edit_did_not_touch() {
         base_dir: dir.clone(),
     })
     .unwrap();
-    // 24 half-second clips, alternating red and blue, each from its own source range.
+    // 24 half-second clips, alternating red and blue, each from its own source range (no two
+    // parts are the same, so the first preview has nothing to reuse).
     let mut src = String::from(
         "project(fps=30, size=(320,180))\nred = load(\"red.mp4\")\nblue = load(\"blue.mp4\")\n",
     );
     let mut names = Vec::new();
     for i in 0..24 {
-        let (asset, from) = (
-            if i % 2 == 0 { "red" } else { "blue" },
-            (i % 7) as f64 * 0.5,
-        );
+        // Starts in tenths of a second: 0.0, 0.2, … 3.2, then 0.2, 0.6, … again per colour.
+        let (asset, from) = (if i % 2 == 0 { "red" } else { "blue" }, (i * 2) % 34);
         src.push_str(&format!(
-            "c{i} = {asset} | trim({from}s, {}s)\n",
-            from + 0.5
+            "c{i} = {asset} | trim({}.{}s, {}.{}s)\n",
+            from / 10,
+            from % 10,
+            (from + 5) / 10,
+            (from + 5) % 10
         ));
         names.push(format!("c{i}"));
     }
@@ -104,9 +106,9 @@ fn previews_reuse_the_parts_an_edit_did_not_touch() {
     // Every frame where it belongs: 23 clips of 15 frames and c12 of 9.
     let out = dir.join("preview.mp4");
     assert_eq!(edited["frames"], 23 * 15 + 9, "{edited}");
-    // c12 starts at frame 180 (source 2.5 s = frame 75 of red), c13 at 189 (blue from 3 s).
+    // c12 starts at frame 180 (source 2.5 s = frame 75 of red), c13 at 189 (blue from 2.6 s).
     assert_eq!(code(&e, &out, 180), ("red", 75));
-    assert_eq!(code(&e, &out, 189), ("blue", 90));
-    // The last frame: c23 (blue, i % 7 = 2: from 1 s), its 15th frame.
-    assert_eq!(code(&e, &out, 23 * 15 + 9 - 1), ("blue", 44));
+    assert_eq!(code(&e, &out, 189), ("blue", 78));
+    // The last frame: c23 (blue from 1.2 s), its 15th frame.
+    assert_eq!(code(&e, &out, 23 * 15 + 9 - 1), ("blue", 50));
 }

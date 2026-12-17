@@ -37,6 +37,7 @@ impl Transcriber for OneWord {
         _cancel: &CancelToken,
     ) -> Result<Transcript, MediaError> {
         Ok(Transcript {
+            dropped: 0,
             version: TRANSCRIPT_VERSION,
             model: "one-word 1".into(),
             language: Some("en".into()),

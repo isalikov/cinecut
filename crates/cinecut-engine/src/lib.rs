@@ -159,6 +159,31 @@ pub struct Engine {
 const PROJECT_EXTS: &[&str] = &["cinecut", "json"];
 /// Sample-peak ceiling of loudness-normalized renders.
 pub const PEAK_LIMIT_DB: f64 = -1.0;
+/// Inputs per FFmpeg run by default. Every input's video decoder runs about one thread per
+/// core (FFmpeg caps automatic decoder threads at 16) plus a few for demuxing and filters, and
+/// a macOS process gets at most 4096 threads: measured 15.3 threads per 4K HEVC input on 12
+/// cores (3051 threads at 200 inputs), and 4K sources failed with `pthread_create()` at about
+/// 170 inputs when sound was decoded in the same run. Half that budget leaves room for the
+/// encoder, the filter graph and overlays.
+fn default_render_inputs() -> usize {
+    let cores = std::thread::available_parallelism()
+        .map_or(8, |n| n.get())
+        .min(16);
+    (2048 / (cores + 4)).clamp(24, plan::MAX_RENDER_INPUTS)
+}
+
+/// FFmpeg failures that mean the run was too big for the machine, not that the edit is wrong.
+fn out_of_resources(err: &str) -> bool {
+    [
+        "pthread_create",
+        "Resource temporarily unavailable",
+        "Cannot allocate memory",
+        "Out of memory",
+    ]
+    .iter()
+    .any(|m| err.contains(m))
+}
+
 /// Size of the preview part cache (`<cache>/parts`) above which the least recently used parts
 /// are removed.
 pub const PART_CACHE_BYTES: u64 = 2 << 30;
@@ -222,7 +247,7 @@ impl Engine {
             transcriber,
             transcriber_err,
             history_cap: history::HISTORY_MAX_BYTES,
-            render_inputs: plan::MAX_RENDER_INPUTS,
+            render_inputs: default_render_inputs(),
         };
         if opened {
             // `tx status` shows what came back (undo/redo depth, checkpoints).
@@ -297,6 +322,7 @@ impl Engine {
         p: &Project,
         range: Option<(i64, i64)>,
         cached: bool,
+        limit: usize,
         cancel: &CancelToken,
     ) -> Result<(plan::RenderPlan, Vec<plan::RenderPlan>), String> {
         let joined = |d: Vec<Diagnostic>| {
@@ -309,9 +335,9 @@ impl Engine {
         // Cached renders (previews) are cut into content-defined parts so that unchanged
         // parts keep their plans across edits.
         let ranges = if cached {
-            plan::cache_parts(p, range, self.render_inputs)
+            plan::cache_parts(p, range, limit)
         } else {
-            plan::parts(p, range, self.render_inputs)
+            plan::parts(p, range, limit)
         }
         .map_err(joined)?;
         let parts = if ranges.len() == 1 {
@@ -1036,13 +1062,19 @@ impl Engine {
         }
         let cache = (profile == Profile::Preview)
             .then(|| render::PartCache::new(self.cache.root().join("parts"), PART_CACHE_BYTES));
-        let (mut plan, mut parts) = self.plans(&snapshot, range, cache.is_some(), cancel)?;
         let backend = self.need_backend()?;
-        // Loudness target: one gain from the measured mix of the whole timeline (so range
-        // renders get the same gain), then a -1 dBFS sample-peak limiter.
         let target = snapshot.settings.loudness;
-        if let Some(t) = target {
-            if let Some(l) = self.mix_loudness(&snapshot, cancel)?.lufs {
+        // A run that runs out of threads or memory (many heavy inputs) is planned again with
+        // half as many inputs per run.
+        let mut limit = self.render_inputs;
+        let (mut plan, mut parts, mut report) = loop {
+            let (mut plan, mut parts) =
+                self.plans(&snapshot, range, cache.is_some(), limit, cancel)?;
+            // Loudness target: one gain from the measured mix of the whole timeline (so range
+            // renders get the same gain), then a -1 dBFS sample-peak limiter.
+            if let Some(t) = target
+                && let Some(l) = self.mix_loudness(&snapshot, cancel)?.lufs
+            {
                 let master = Some(plan::Master {
                     gain_db: t - l as f64,
                     limit_db: PEAK_LIMIT_DB,
@@ -1052,19 +1084,24 @@ impl Engine {
                     p.master = master;
                 }
             }
-        }
-        // Previews read proxies where they exist; exports never do.
-        let mut proxies = 0;
-        if profile == Profile::Preview {
-            proxies = self.use_proxies(&snapshot, &mut plan);
-            for p in &mut parts {
-                self.use_proxies(&snapshot, p);
+            // Previews read proxies where they exist; exports never do.
+            let mut proxies = 0;
+            if profile == Profile::Preview {
+                proxies = self.use_proxies(&snapshot, &mut plan);
+                for p in &mut parts {
+                    self.use_proxies(&snapshot, p);
+                }
             }
-        }
-        let mut report =
-            render::render_parts(backend, &plan, &parts, profile, out, cache.as_ref(), cancel)
-                .map_err(|e| e.to_string())?;
-        report.proxies = proxies;
+            match render::render_parts(backend, &plan, &parts, profile, out, cache.as_ref(), cancel)
+            {
+                Ok(mut r) => {
+                    r.proxies = proxies;
+                    break (plan, parts, r);
+                }
+                Err(e) if out_of_resources(&e.to_string()) && limit > 8 => limit /= 2,
+                Err(e) => return Err(e.to_string()),
+            }
+        };
         if let Some(t) = target {
             let measure = |plan: &plan::RenderPlan| {
                 cinecut_media::decode::analyze_audio(
@@ -1144,7 +1181,7 @@ impl Engine {
         if let Some(l) = self.cache.loudness("mix", &key) {
             return Ok(l);
         }
-        let (_, parts) = self.plans(p, None, false, cancel)?;
+        let (_, parts) = self.plans(p, None, false, self.render_inputs, cancel)?;
         let a = render::measure_mix(self.need_backend()?, &parts, cancel)
             .map_err(|e| format!("measuring the mix failed: {e}"))?;
         let l = cache::Loudness {
@@ -2283,4 +2320,19 @@ pub fn report_line(r: &RenderReport) -> String {
         r.elapsed_ms,
         r.encoder
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_runs_fit_the_machine() {
+        let n = default_render_inputs();
+        assert!((24..=plan::MAX_RENDER_INPUTS).contains(&n), "{n}");
+        assert!(out_of_resources(
+            "render failed (exit 221): [in#172/mov] pthread_create() failed: Resource temporarily unavailable"
+        ));
+        assert!(!out_of_resources("No such filter: 'drawtext'"));
+    }
 }

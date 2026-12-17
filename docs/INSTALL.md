@@ -13,9 +13,9 @@ Give it to your agent or run it yourself; run it again to update. It works on ma
 3. **Check**: `cinecut doctor` (FFmpeg version, encoders, filters, HDR tone mapping, transcription, cache).
 4. **Agents**: when the `claude` CLI is installed, `claude mcp add --scope user cinecut -- <path to cinecut> mcp` and the skill in `~/.claude/skills/cinecut/SKILL.md`; when the `codex` CLI is installed, `codex mcp add cinecut -- <path to cinecut> mcp`. Otherwise it prints the configuration for any MCP client.
 
-Environment: `CINECUT_FROM_SOURCE=1` builds GitHub's `master` instead of downloading a release; `CINECUT_SRC=/path/to/checkout` builds a local checkout; `CINECUT_RELEASE_URL` changes where release assets come from; `CINECUT_NO_AGENT=1` skips step 4.
+Environment: `CINECUT_FROM_SOURCE=1` builds GitHub's `master` instead of downloading a release; `CINECUT_SRC=/path/to/checkout` builds a local checkout; `CINECUT_RELEASE_URL` changes where release assets come from; `CINECUT_NO_AGENT=1` skips step 4; `CINECUT_MEDIA=/path/one:/path/two` sets the folders the MCP server may read footage from (default: your home folder).
 
-The MCP server only reads and writes inside the folder the agent runs in (its working directory); give it more with `--root DIR` (below).
+The MCP server writes only inside the folder the agent runs in (its working directory) and reads footage from the media folders given at install time (`--read-root`, default: your home folder), so footage elsewhere on the disk can be edited without copying it; other places: `--read-root DIR` or `--root DIR` (below).
 
 ## Requirements
 
@@ -48,7 +48,7 @@ Any MCP client (stdio):
 { "mcpServers": { "cinecut": { "command": "/path/to/cinecut", "args": ["mcp", "--root", "/abs/project/dir", "--project", "/abs/project/dir/edit.cinecut"] } } }
 ```
 
-`--root` (repeatable) sets the folders media may come from and outputs may go to (default: the working directory); `--project` opens or creates a project file that every change is saved to. All options: [MCP.md](MCP.md). Agent instructions: [SKILL.md](../SKILL.md) — for Claude Code, copy it to `~/.claude/skills/cinecut/SKILL.md`.
+`--root` (repeatable; also `CINECUT_ROOTS`, a path list) sets the folders media may come from and outputs may go to (default: the working directory); `--read-root` (repeatable; also `CINECUT_READ_ROOTS`) adds folders that are only read, such as a footage drive; `--project` opens or creates a project file that every change is saved to. All options: [MCP.md](MCP.md). Agent instructions: [SKILL.md](../SKILL.md) — for Claude Code, copy it to `~/.claude/skills/cinecut/SKILL.md`.
 
 ## Speech transcripts (optional)
 

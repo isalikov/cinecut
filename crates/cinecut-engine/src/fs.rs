@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone)]
 pub struct FsPolicy {
     roots: Vec<PathBuf>,
+    /// Roots that are read (media, subtitles, LUTs, projects) but never written.
+    read_only: Vec<PathBuf>,
     unrestricted: bool,
 }
 
@@ -31,14 +33,30 @@ impl FsPolicy {
         }
         Ok(FsPolicy {
             roots: out,
+            read_only: Vec::new(),
             unrestricted: false,
         })
+    }
+
+    /// Also allow reading (never writing) inside `roots` — where source footage lives.
+    pub fn with_read_only(mut self, roots: &[PathBuf]) -> Result<FsPolicy, String> {
+        for r in roots {
+            let c = r
+                .canonicalize()
+                .map_err(|e| format!("read root '{}': {e}", r.display()))?;
+            if !c.is_dir() {
+                return Err(format!("read root '{}' is not a directory", r.display()));
+            }
+            self.read_only.push(c);
+        }
+        Ok(self)
     }
 
     /// No boundary (explicit opt-in, e.g. `--root /`).
     pub fn unrestricted() -> FsPolicy {
         FsPolicy {
             roots: Vec::new(),
+            read_only: Vec::new(),
             unrestricted: true,
         }
     }
@@ -51,11 +69,21 @@ impl FsPolicy {
         if self.unrestricted {
             "unrestricted".into()
         } else {
-            self.roots
-                .iter()
-                .map(|r| r.display().to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
+            let list = |v: &[PathBuf]| {
+                v.iter()
+                    .map(|r| r.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            if self.read_only.is_empty() {
+                list(&self.roots)
+            } else {
+                format!(
+                    "{}; read-only: {}",
+                    list(&self.roots),
+                    list(&self.read_only)
+                )
+            }
         }
     }
 
@@ -87,9 +115,10 @@ impl FsPolicy {
         if !c.is_file() {
             return Err(format!("'{p}' is not a file"));
         }
-        if !self.inside(&c) {
+        if !self.inside(&c) && !self.read_only.iter().any(|r| c.starts_with(r)) {
+            let dir = c.parent().unwrap_or(&c).display().to_string();
             return Err(format!(
-                "'{p}' is outside the allowed roots ({})",
+                "'{p}' is outside the allowed roots ({}). To read footage from '{dir}', start Cinecut with --read-root '{dir}' (for MCP: add both words to the server's args in the agent's MCP config, then restart the agent) or set CINECUT_READ_ROOTS",
                 self.describe()
             ));
         }
@@ -247,6 +276,30 @@ mod tests {
         write_atomic(&p, b"1").unwrap();
         write_atomic(&p, b"2").unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"2");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn read_only_roots_are_read_but_never_written() {
+        let d = tmpdir("ro");
+        std::fs::create_dir_all(d.join("media")).unwrap();
+        std::fs::write(d.join("media/a.mp4"), b"x").unwrap();
+        let work = d.join("in");
+        let without = FsPolicy::new(std::slice::from_ref(&work)).unwrap();
+        let err = without.input(&work, "../media/a.mp4").unwrap_err();
+        assert!(
+            err.contains("--read-root") && err.contains("media"),
+            "the error says how to allow it: {err}"
+        );
+        let pol = without.with_read_only(&[d.join("media")]).unwrap();
+        assert!(pol.input(&work, "../media/a.mp4").is_ok());
+        assert!(
+            pol.output(&work, "../media/b.mp4", &["mp4"], &[])
+                .unwrap_err()
+                .contains("outside the allowed roots")
+        );
+        assert!(pol.output(&work, "b.mp4", &["mp4"], &[]).is_ok());
+        assert!(pol.describe().contains("read-only:"));
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

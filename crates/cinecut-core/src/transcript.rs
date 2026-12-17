@@ -11,7 +11,8 @@ use crate::time::Time;
 use serde::{Deserialize, Serialize};
 
 /// Bumped when the transcript format or the region rules change (part of cache keys).
-pub const TRANSCRIPT_VERSION: u32 = 1;
+/// 2: no text context between windows, likely hallucinations dropped.
+pub const TRANSCRIPT_VERSION: u32 = 2;
 /// Silences at least this long are not sent to the speech model.
 pub const MIN_SKIPPED_SILENCE: Time = Time(705_600_000);
 /// Measured silence kept around speech, so word onsets are not clipped.
@@ -37,6 +38,10 @@ pub struct Transcript {
     /// Source ranges sent to the model; time outside them is measured silence.
     pub regions: Vec<(Time, Time)>,
     pub words: Vec<Word>,
+    /// Words the model produced that were dropped as likely hallucinations
+    /// (`drop_hallucinations`).
+    #[serde(default)]
+    pub dropped: usize,
 }
 
 impl Transcript {
@@ -155,6 +160,98 @@ pub fn map_back(regions: &[(Time, Time)], t: Time) -> Time {
     regions.last().map(|r| r.1).unwrap_or(t)
 }
 
+/// Words longer than this are not speech: whisper stretches a hallucinated word over noise
+/// (a 12 s "DimaTorzok" at confidence 1.0 was seen on wind noise).
+pub const MAX_WORD: Time = Time(2 * crate::time::FLICKS + crate::time::FLICKS / 2);
+
+/// Phrases whisper models write on silence and noise: subtitle credits from their training
+/// data, matched on lower-case tokens.
+const HALLUCINATED: &[&[&str]] = &[
+    &["редактор", "субтитров"],
+    &["субтитры", "сделал"],
+    &["субтитры", "делал"],
+    &["субтитры", "создавал"],
+    &["субтитры", "подогнал"],
+    &["корректор", "а"],
+    &["dimatorzok"],
+    &["продолжение", "следует"],
+    &["amara", "org"],
+    &["subtitles", "by"],
+    &["thanks", "for", "watching"],
+];
+
+/// Drop what a speech model invents rather than hears: subtitle-credit phrases, a phrase of up
+/// to four words repeated three or more times in a row (decoder loops; the first time is kept),
+/// and over-long words. Returns the kept words and how many were dropped.
+pub fn drop_hallucinations(words: Vec<Word>) -> (Vec<Word>, usize) {
+    let n = words.len();
+    let toks: Vec<Vec<String>> = words.iter().map(|w| tokens(&w.text)).collect();
+    let mut drop = vec![false; n];
+    for (i, w) in words.iter().enumerate() {
+        if w.end.saturating_sub(w.start) > MAX_WORD {
+            drop[i] = true;
+        }
+    }
+    // Credit phrases: the phrase's tokens over consecutive words, then the rest of that
+    // sentence (names and initials follow them).
+    let flat: Vec<(usize, &str)> = toks
+        .iter()
+        .enumerate()
+        .flat_map(|(i, t)| t.iter().map(move |x| (i, x.as_str())))
+        .collect();
+    for phrase in HALLUCINATED {
+        for k in 0..flat.len() {
+            if flat.len() - k >= phrase.len()
+                && phrase.iter().enumerate().all(|(j, p)| flat[k + j].1 == *p)
+            {
+                let first = flat[k].0;
+                let mut i = first;
+                while i < n {
+                    drop[i] = true;
+                    let ends = words[i].text.trim_end().ends_with(['.', '!', '?']);
+                    i += 1;
+                    if ends && i > flat[k + phrase.len() - 1].0 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    // Loops: a run of 1..=4 words repeated at least three times in a row.
+    let key = |i: usize| toks[i].join(" ");
+    let mut i = 0;
+    while i < n {
+        let mut skipped = false;
+        for len in 1..=4usize {
+            let mut reps = 1;
+            while i + (reps + 1) * len <= n
+                && (0..len).all(|j| key(i + j) == key(i + reps * len + j) && !key(i + j).is_empty())
+            {
+                reps += 1;
+            }
+            if reps >= 3 {
+                for d in drop.iter_mut().take(i + reps * len).skip(i + len) {
+                    *d = true;
+                }
+                i += reps * len;
+                skipped = true;
+                break;
+            }
+        }
+        if !skipped {
+            i += 1;
+        }
+    }
+    let dropped = drop.iter().filter(|d| **d).count();
+    let kept = words
+        .into_iter()
+        .zip(drop)
+        .filter(|(_, d)| !d)
+        .map(|(w, _)| w)
+        .collect();
+    (kept, dropped)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,6 +353,7 @@ mod tests {
             conf: None,
         };
         let t = Transcript {
+            dropped: 0,
             version: TRANSCRIPT_VERSION,
             model: "m".into(),
             language: None,
@@ -267,5 +365,45 @@ mod tests {
             .map(|w| w.text.as_str())
             .collect();
         assert_eq!(got, vec!["b", "c"]);
+    }
+
+    #[test]
+    fn hallucinated_words_are_dropped() {
+        let w = |a: i64, b: i64, t: &str| Word {
+            start: Time::from_millis(a),
+            end: Time::from_millis(b),
+            text: t.into(),
+            conf: Some(0.9),
+        };
+        let words = vec![
+            w(0, 400, "Это"),
+            w(400, 900, "Казахстан?"),
+            w(1000, 13000, "DimaTorzok"),
+            w(14000, 14300, "Редактор"),
+            w(14300, 14800, "субтитров"),
+            w(14800, 15000, "А.Семкин."),
+            w(16000, 16300, "Ага,"),
+            w(16300, 16700, "уезжай."),
+            w(17000, 17300, "Ага,"),
+            w(17300, 17700, "уезжай."),
+            w(18000, 18300, "Ага,"),
+            w(18300, 18700, "уезжай."),
+            w(19000, 19400, "Красиво."),
+        ];
+        let (kept, dropped) = drop_hallucinations(words);
+        let texts: Vec<&str> = kept.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            vec!["Это", "Казахстан?", "Ага,", "уезжай.", "Красиво."]
+        );
+        assert_eq!(dropped, 8);
+        // Ordinary speech, including a word said twice, stays.
+        let (kept, dropped) = drop_hallucinations(vec![
+            w(0, 300, "Да,"),
+            w(300, 600, "да,"),
+            w(700, 1200, "редактор"),
+            w(1200, 1700, "сказал."),
+        ]);
+        assert_eq!((kept.len(), dropped), (4, 0));
     }
 }
