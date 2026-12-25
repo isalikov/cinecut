@@ -4,6 +4,7 @@
 //!   and answers with whisper.cpp's real JSON format. Checks that long measured silences are
 //!   not sent to the model, that the WAV is 16 kHz mono, that word times map back to source
 //!   time, that transcripts are cached, and the error paths.
+//! - Always (Unix): a stub that answers differently per pass, for `verify=true`.
 //! - With `CINECUT_WHISPER_MODEL` (a real model) and macOS `say`: real speech after 2 s of
 //!   silence; the first word must start where the speech starts.
 
@@ -128,7 +129,9 @@ JSON
         .ok
     );
     let ffmpeg_path = e.backend().unwrap().ffmpeg.clone();
-    let w = WhisperCpp::new(stub.clone(), model.clone(), ffmpeg_path, "auto").unwrap();
+    let w = WhisperCpp::new(stub.clone(), model.clone(), ffmpeg_path, "auto")
+        .unwrap()
+        .with_lock(dir.join("whisper.lock"));
     e.set_transcriber(Some(Box::new(w)));
     assert!(
         e.doctor()
@@ -228,6 +231,90 @@ JSON
         "{}",
         r.text
     );
+}
+
+/// `verify=true` through the real backend code: six cuts, one run of the program, one vote per
+/// word; the cache; cancelling a running check.
+#[cfg(unix)]
+#[test]
+fn checks_through_a_stub_binary() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = common::workdir("verify-stub");
+    let (stub, model) = common::whisper_stub(&dir);
+    let runs = || {
+        std::fs::read_to_string(dir.join("runs.txt"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let mut e = engine(&dir);
+    assert!(
+        e.eval(
+            "red = load(\"red.mp4\")",
+            &EvalOpts::default(),
+            &CancelToken::new()
+        )
+        .ok
+    );
+    let ffmpeg_path = e.backend().unwrap().ffmpeg.clone();
+    let w = WhisperCpp::new(stub, model, ffmpeg_path, "en")
+        .unwrap()
+        .with_lock(dir.join("whisper.lock"));
+    e.set_transcriber(Some(Box::new(w)));
+    let verify = |e: &mut Engine, to: f64, cancel: &CancelToken| {
+        e.inspect(
+            &InspectReq {
+                q: Some("transcript".into()),
+                id: Some("red".into()),
+                from: Some(1.into()),
+                to: Some(to.into()),
+                verify: true,
+                ..Default::default()
+            },
+            cancel,
+        )
+    };
+    let c = CancelToken::new();
+    let r = verify(&mut e, 2.4, &c);
+    assert!(r.ok, "{}", r.text);
+    assert!(
+        r.text
+            .contains("\nwe [? run 3 | walk 3] home\nwords: 2 confirmed, 1 NOT confirmed")
+            && r.text.contains("\n  raw +0.3s: we run home\n")
+            && r.text.contains("\n  speech band +2.5s: we walk home\n"),
+        "{}",
+        r.text
+    );
+    assert_eq!(runs(), 1, "all passes in one run");
+    let r = verify(&mut e, 2.4, &c);
+    assert!(r.ok && r.text.contains("(cached)"), "{}", r.text);
+    assert_eq!(runs(), 1);
+
+    // Cancelled while the program runs: it is stopped and nothing is cached.
+    std::fs::write(dir.join("slow"), "").unwrap();
+    let stop = CancelToken::new();
+    let t0 = std::time::Instant::now();
+    let r = std::thread::scope(|s| {
+        s.spawn(|| {
+            while runs() < 2 && t0.elapsed().as_secs() < 30 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            stop.cancel();
+        });
+        verify(&mut e, 2.5, &stop)
+    });
+    assert!(
+        !r.ok && r.text.contains("speech check failed"),
+        "{}",
+        r.text
+    );
+    assert!(t0.elapsed().as_secs() < 40, "{:?}", t0.elapsed());
+    std::fs::remove_file(dir.join("slow")).unwrap();
+    let r = verify(&mut e, 2.5, &c);
+    assert!(r.ok && r.text.contains("(took "), "{}", r.text);
+    assert_eq!(runs(), 3);
 }
 
 /// Real whisper.cpp: set CINECUT_WHISPER_MODEL to a ggml model (and have whisper-cli and

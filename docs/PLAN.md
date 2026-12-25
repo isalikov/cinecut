@@ -537,10 +537,12 @@ footage.
   Tests: golden hashes of 0.4.1 titles, JSON byte for byte, weights, collections, shadow, box
   geometry, engine `tests/text_style.rs` (pixels of rendered files, reopened projects, preview
   caches after a style or font change). Decision D44.
-- [ ] **P11.2 Checked speech.** `inspect(q="transcript", id=, from=, to=, verify=true)`: transcribe
-  a range several times (original sound, denoised, speech band; narrow and wide context), align
-  the words and say for each how many passes agree; words without agreement are marked as
-  unconfirmed, never chosen. One whisper.cpp run at a time, results cached.
+- [x] **P11.2 Checked speech.** Done: `inspect(q="transcript", id=, from=, to=, verify=true)`;
+  `core::hearing` (`agree`: alignment and votes), `Transcriber::hear` (six passes in one run),
+  `media::lock` (one speech-model run at a time on the machine), engine `hearing.rs` (cache per
+  range, reply, lint `SUBTITLE_UNCONFIRMED` and `SUBTITLE_UNCHECKED`), CLI `--verify`. Tests:
+  core unit tests, engine `tests/hearing.rs` and `tests/transcripts.rs` (stub), CLI and MCP.
+  Schema 1,421 → 1,446. Decision D45.
 
 ---
 

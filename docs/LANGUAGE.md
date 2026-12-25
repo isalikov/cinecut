@@ -304,7 +304,9 @@ subtitles(from="timeline", style="clean")     # from every V1 clip's transcript
 
 - Burned in by default (`burn=true`): each cue is drawn like a title (`pos="bottom"`, `size=0.055`, white with a dark outline unless `bg=`; `style=` and every look parameter of [titles](#titles) work the same), frame-exact, over everything else. `export kind=subtitles out="x.srt"|"x.vtt"` writes them (with `from`/`to`, shifted to the range start).
 - Transcript cues are rebuilt at the end of every `eval`, so they follow the cut. A cue ends at a pause of 0.5 s, after a sentence, or before exceeding two lines of 42 characters or 6 s. Assets without a transcript contribute nothing (`from=asset` without one is an error).
+- Transcript cues show what one run of the speech model wrote, wrong words included. Check each line, about 0.5 s wider on both sides, before it is burned in (`inspect q=transcript id= from= to= verify=true`, [PERCEPTION.md](PERCEPTION.md#checked-speech)). To correct them, export them (`export kind=subtitles out="fixed.srt"`), fix the text and use `subtitles("fixed.srt")`; from then on they are file cues and no longer follow the cut.
 - File cues are fixed — they belong to the edit they were written for. Markup (`<i>`, `{\an8}`) is dropped; only one set of subtitles exists at a time.
+- Lint `SUBTITLE_UNCONFIRMED` (WARN): the cue has words that a cached speech check of the V1 sound under it does not confirm; the message names them and what the passes heard. When checks disagree it gives their ranges; checking another range does not clear it, except for a word at the edge of the checked range, which a wider one decides. The lint reply starts with how many cues were compared (`subtitles: 1 of 1 cues compared with speech checks, all words confirmed`). Thin support is not reported. Burned or not, from a file or transcripts. Words are compared like `phrase()` matches them, with ё as е; a number written in digits differs from the spoken word. Speech on overlay and music tracks is not considered. `SUBTITLE_UNCHECKED` (INFO): burned transcript cues with words that no check covers, with the call for the first one.
 - Lint `SUBTITLE_OVERFLOW` (WARN): more than 2 lines, a line over 42 characters, or more than 20 characters per second. `TEXT_MISSING_GLYPHS`, `FONT_CHANGED` and `MISSING_FONT` as for titles, for burned-in cues. `BAD_SUBTITLES` errors for empty cues or a look value out of range.
 
 ## Speech
@@ -317,7 +319,7 @@ answer = interview | phrase("we shipped it", n=2, pad=0.15s)
 tail   = answer | phrase("it")                          # on a clip: only its range, its volume/fades kept
 ```
 
-- Matching ignores case and punctuation and works on the model's words (check them with `inspect q=transcript`).
+- Matching ignores case and punctuation and works on the model's words (check them with `inspect q=transcript`; add `from=`, `to=` and `verify=true` to see which words hold up).
 - Several occurrences need `n=` (the error lists their times); no occurrence, or no transcript, is an error — `phrase()` never transcribes and never guesses.
 - `pad=` widens both ends (clamped to the asset or clip).
 - Lint `CUT_IN_SPEECH` (WARN) flags a clip that starts or ends inside a transcribed word by at least 50 ms.

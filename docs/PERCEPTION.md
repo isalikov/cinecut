@@ -48,6 +48,19 @@ Transcription is an optional backend; without it nothing is transcribed and `ins
 - Using transcripts (only cached ones; nothing transcribes implicitly): `watch mode=audio` adds up to 12 transcript lines for the range (asset/clip in source time; `target="timeline"`: the words of the unmuted V1 clips at their timeline times, cut to each clip); `inspect q=search text="..."` finds a phrase in every transcribed asset (with where V1 plays it) and in annotation texts, and lists assets that were not searched; `phrase()` turns spoken words into a clip; lint `CUT_IN_SPEECH` flags cuts inside words.
 - Accuracy is the model's: on synthetic speech `ggml-tiny.en` placed word starts within about 0.1 s of the measured onsets; larger models are expected to do better but have not been measured here. Whisper's DTW token timestamps were measured lagging by up to 0.5 s on the same material and are not used.
 
+### Checked speech
+
+One run of a speech model writes plausible words where the sound is unclear, and running it again on the same sound proves nothing. `inspect q=transcript id=<asset> from= to= verify=true` recognises one range (0.2–25 s) six times: the sound as it is, denoised, and cut to the speech band, each with 0.3 s and with 2.5 s of context on both sides.
+
+- The words of all passes are aligned and voted on. A word is confirmed when at least three passes have it and at most one pass with a vote has something else or nothing there. Case and punctuation do not count, ё equals е. A pass that heard nothing in the range has no vote; one whose words there were all dropped as inventions votes against.
+- Everything else is unknown: `[? ship 3 | chip 3]` for rivals, `(? so 1)` for a word most passes do not have. Nothing is chosen, and the most frequent reading is not a recommendation. A word in `(? …)` may be left out of a caption; `[? …]` breaks the line, and words are not joined across it. The reply lists the unbroken runs with their source times.
+- A confirmed word shows its passes when another word was heard (`{5 of 6}`) or when only half of the passes back it because the others heard no speech (`{3 of 6}`, thin support, seen over music). Thin support is no lint finding: listen to the place or ask the owner.
+- Agreement is evidence, not proof: the passes share one model and can share a mistake.
+- Measured with large-v3-turbo on field footage: a 3.4 s line took 6.3 s, and one of its words was confirmed by five passes against one that heard another; 5 s of music without speech gave only dropped inventions and confirmed nothing.
+- The result is cached per source content, model and range (whole milliseconds). It neither needs nor makes a transcript, and runs only when asked for.
+- Lint compares cached checks with subtitles on V1. When several checks cover a word with at least 0.4 s of room on both sides, all of them have to confirm it; when all of them have it at their edge, all of those have to, and a check 0.5 s wider decides. The lint reply says how many cues were compared (`subtitles: 1 of 1 cues compared with speech checks, all words confirmed`), and how many confirmed words have thin support. Limits: words left out of a cue are not reported; words that may lie in unchecked sound, at a place without V1 sound (muted clip, gap) or just behind a cut, and first or last words of a cue that were confirmed up to 1.5 s outside it, are not reported, only counted as not judged; text in `[…]` or `(…)` is taken for a description of a sound and skipped, and so is a speaker label at the start of a line (up to three capitalised words or numbers and a colon: `Speaker 1:`), so a spoken "However:" there is not compared either; digits do not match spoken numbers; a voice-over on another track is compared with V1 when the V1 sound under it was checked; titles are not compared.
+- One whisper.cpp run at a time on the machine, for transcripts and checks alike, across all Cinecut processes; others wait.
+
 ## Colour
 
 Frames are shown as renders convert them (D26): BT.601 sources (tagged, or untagged at standard definition) and BT.709 ones (tagged, or untagged HD) each read with their own matrix, full-range files expanded, non-square pixels stretched to the display size, and HDR (PQ/HLG) sources tone-mapped to SDR BT.709 when the FFmpeg build has `zscale` (libzimg). Without `zscale` an HDR source is shown as its tags say, untone-mapped (flat and desaturated), and lint reports `HDR_UNSUPPORTED`. Timeline frames come from the preview render, which is BT.709. Analysis decodes luma only and is not colour-converted: sharpness of an HDR shot is measured on its untone-mapped picture.
@@ -58,7 +71,7 @@ Heavy sources — larger than 1920x1080, or more than 8 bits per sample (4K and 
 
 ## Cache
 
-Analyses, transcripts, extracted frames and previews live in a content-addressed cache (`<root>/.cinecut-cache` by default): keyed by fingerprint + algorithm version + FFmpeg major version, so changed files or upgrades never reuse stale results, and unchanged footage is never analyzed twice.
+Analyses, extracted frames and previews live in a content-addressed cache (`<root>/.cinecut-cache` by default): keyed by fingerprint + algorithm version + FFmpeg major version, so changed files or upgrades never reuse stale results, and unchanged footage is never analyzed twice. Transcripts and speech checks are keyed by fingerprint, their own version and the speech model (a check also by its range), not by the FFmpeg version.
 
 ## Prompt injection
 

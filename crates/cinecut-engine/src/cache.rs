@@ -5,6 +5,7 @@
 //! <cache>/v1/media/<fingerprint>/video-a<N>-ff<M>.json   structural video analysis
 //! <cache>/v1/media/<fingerprint>/audio-a<N>-ff<M>.json   audio analysis
 //! <cache>/v1/media/<fingerprint>/transcript-<model key>.json   speech transcript
+//! <cache>/v1/media/<fingerprint>/hearing-v<N>-<model key>-<from>-<to>.json   checked speech of a range (flicks)
 //! <cache>/v1/media/<fingerprint>/frames/<t>_<w>x<h>_<look>.ppm  extracted frames
 //! <cache>/v1/previews/<content_id>.mp4                   timeline previews by project state
 //! <cache>/v1/loudness/<kind>-<key>-a<N>-ff<M>.json        mix loudness (before the master
@@ -14,6 +15,7 @@
 //! major version, so a changed file, algorithm or decoder never reuses stale results.
 
 use crate::fs::write_atomic;
+use cinecut_core::hearing::{HEARING_VERSION, Hearing};
 use cinecut_core::project::{MediaInfo, fnv1a64};
 use cinecut_core::time::Time;
 use cinecut_core::transcript::{TRANSCRIPT_VERSION, Transcript};
@@ -133,10 +135,10 @@ impl Cache {
             return;
         };
         let p = self.probe_path(path);
-        if let Some(dir) = p.parent() {
-            if Self::ensure(dir).is_err() {
-                return;
-            }
+        if let Some(dir) = p.parent()
+            && Self::ensure(dir).is_err()
+        {
+            return;
         }
         let e = ProbeEntry {
             version: PROBE_VERSION,
@@ -244,6 +246,51 @@ impl Cache {
         Self::write_json(&self.transcript_path(fp, model_key), t)
     }
 
+    /// Start of the file names of all checks of a source by one model.
+    fn hearing_prefix(model_key: &str) -> String {
+        let safe: String = model_key
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect();
+        format!("hearing-v{HEARING_VERSION}-{safe}-")
+    }
+
+    fn hearing_path(&self, fp: &str, model_key: &str, from: Time, to: Time) -> PathBuf {
+        let prefix = Self::hearing_prefix(model_key);
+        self.media_dir(fp)
+            .join(format!("{prefix}{}-{}.json", from.0, to.0))
+    }
+
+    /// Checked speech of exactly this source range by the model with this cache key.
+    pub fn hearing(&self, fp: &str, model_key: &str, from: Time, to: Time) -> Option<Hearing> {
+        Self::read_json::<Hearing>(&self.hearing_path(fp, model_key, from, to))
+            .filter(|h| h.version == HEARING_VERSION)
+    }
+
+    /// Every checked range of a source by this model, by start time.
+    pub fn hearings(&self, fp: &str, model_key: &str) -> Vec<Hearing> {
+        let prefix = Self::hearing_prefix(model_key);
+        let Ok(dir) = std::fs::read_dir(self.media_dir(fp)) else {
+            return Vec::new();
+        };
+        let mut all: Vec<Hearing> = dir
+            .flatten()
+            .filter(|e| {
+                let name = e.file_name();
+                let name = name.to_string_lossy();
+                name.starts_with(&prefix) && name.ends_with(".json")
+            })
+            .filter_map(|e| Self::read_json::<Hearing>(&e.path()))
+            .filter(|h| h.version == HEARING_VERSION)
+            .collect();
+        all.sort_by_key(|h| (h.from, h.to));
+        all
+    }
+
+    pub fn put_hearing(&self, fp: &str, model_key: &str, h: &Hearing) -> Result<(), String> {
+        Self::write_json(&self.hearing_path(fp, model_key, h.from, h.to), h)
+    }
+
     fn loudness_path(&self, kind: &str, key: &str) -> PathBuf {
         let safe: String = key.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
         self.root.join("loudness").join(format!(
@@ -278,10 +325,10 @@ impl Cache {
 
     pub fn put_frame(&self, fp: &str, t: Time, look: u64, img: &Image) {
         let p = self.frame_path(fp, t, img.w, img.h, look);
-        if let Some(dir) = p.parent() {
-            if Self::ensure(dir).is_err() {
-                return;
-            }
+        if let Some(dir) = p.parent()
+            && Self::ensure(dir).is_err()
+        {
+            return;
         }
         let mut bytes = format!("P6\n{} {}\n255\n", img.w, img.h).into_bytes();
         bytes.extend_from_slice(&img.px);

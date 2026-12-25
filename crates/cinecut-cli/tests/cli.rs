@@ -158,6 +158,50 @@ fn init_eval_export_with_relative_paths() {
     assert!(String::from_utf8_lossy(&lint.stdout).contains("GAP"));
 }
 
+/// `inspect … transcript --verify` with a stub whisper.cpp.
+#[cfg(unix)]
+#[test]
+fn verify_checks_a_line_of_speech() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = common::workdir("cli-verify");
+    let (whisper, model) = common::whisper_stub(&dir);
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_cinecut"))
+            .args(args)
+            .current_dir(&dir)
+            .env("HOME", &dir)
+            .env("CINECUT_CONFIG", "/dev/null")
+            .env("CINECUT_CACHE", dir.join(".cache"))
+            .env("CINECUT_WHISPER", &whisper)
+            .env("CINECUT_WHISPER_MODEL", &model)
+            .output()
+            .unwrap()
+    };
+    std::fs::write(dir.join("a.cine"), "red = load(\"red.mp4\")").unwrap();
+    let ev = run(&["eval", "a.cine", "--project", "p.cinecut"]);
+    assert_eq!(ev.status.code(), Some(0));
+    let line = ["--id", "red", "--from", "1s", "--to", "2.4s", "--verify"];
+    let ok = run(&[&["inspect", "p.cinecut", "transcript", "--json"], &line[..]].concat());
+    assert_eq!(ok.status.code(), Some(0));
+    let v: serde_json::Value = serde_json::from_slice(&ok.stdout).unwrap();
+    assert_eq!(v["data"]["reading"], "we [? run 3 | walk 3] home");
+    let no_range = run(&[
+        &["inspect", "p.cinecut", "transcript"],
+        &line[..2],
+        &line[6..],
+    ]
+    .concat());
+    assert_eq!(no_range.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&no_range.stdout).contains("needs both from= and to="));
+    let wrong = run(&["lint", "p.cinecut", "--verify"]);
+    assert_eq!(wrong.status.code(), Some(1));
+    let help = run(&["--help"]);
+    assert!(String::from_utf8_lossy(&help.stdout).contains("--verify"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `doctor` warns (but still succeeds) when FFmpeg is older than the supported minimum.
 /// A wrapper script reports version 5.1.4 and forwards everything else to the real FFmpeg.
 #[cfg(unix)]

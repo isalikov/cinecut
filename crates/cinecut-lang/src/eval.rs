@@ -275,16 +275,16 @@ impl Args {
             }
         }
         for (i, name) in allowed.iter().enumerate() {
-            if i < self.pos.len() {
-                if let Some((_, _, sp)) = self.kw.iter().find(|(k, _, _)| k == name) {
-                    return Err(LangError::new(
-                        *sp,
-                        format!(
-                            "{}(): '{name}' given both by position and by name",
-                            self.fname
-                        ),
-                    ));
-                }
+            if i < self.pos.len()
+                && let Some((_, _, sp)) = self.kw.iter().find(|(k, _, _)| k == name)
+            {
+                return Err(LangError::new(
+                    *sp,
+                    format!(
+                        "{}(): '{name}' given both by position and by name",
+                        self.fname
+                    ),
+                ));
             }
         }
         Ok(())
@@ -2042,10 +2042,10 @@ impl Ev<'_> {
         ids.dedup();
         let mut transcripts = Vec::new();
         for id in ids {
-            if let Some(a) = self.p.assets.get(&id).cloned() {
-                if let Some(t) = self.host.transcript(&a) {
-                    transcripts.push((id, t.words));
-                }
+            if let Some(a) = self.p.assets.get(&id).cloned()
+                && let Some(t) = self.host.transcript(&a)
+            {
+                transcripts.push((id, t.words));
             }
         }
         subtitle::cues_from_words(&subtitle::timeline_words(&self.p, &transcripts))
@@ -2104,7 +2104,7 @@ impl Ev<'_> {
                             return Err(LangError::new(
                                 sp,
                                 format!(
-                                    "'{id}' has no transcript yet; run inspect(q=\"transcript\", id=\"{id}\") first"
+                                    "'{id}' has no transcript yet; run inspect(q=\"transcript\", id=\"{id}\") first, then check each line you caption with from=, to=, verify=true"
                                 ),
                             ));
                         }

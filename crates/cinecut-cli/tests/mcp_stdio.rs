@@ -24,6 +24,14 @@ struct Client {
 
 impl Client {
     fn start(dir: &std::path::Path, extra: &[&str]) -> Client {
+        Client::start_with(dir, extra, &[])
+    }
+
+    fn start_with(
+        dir: &std::path::Path,
+        extra: &[&str],
+        env: &[(&str, &std::path::Path)],
+    ) -> Client {
         let mut child = Command::new(env!("CARGO_BIN_EXE_cinecut"))
             .arg("mcp")
             .args([
@@ -34,6 +42,7 @@ impl Client {
             ])
             .args(extra)
             .current_dir(dir)
+            .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -402,4 +411,68 @@ fn reads_are_answered_while_a_render_runs() {
     );
     assert!(!dir.join("big.mp4").exists());
     eprintln!("reads answered {read_time:?} into the render");
+}
+
+/// `verify=true` with a stub whisper.cpp: found in the tool list, structured, answered beside
+/// other reads, cancellable.
+#[cfg(unix)]
+#[test]
+fn speech_checks_over_mcp() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = common::workdir("mcp-verify");
+    let (whisper, model) = common::whisper_stub(&dir);
+    let mut c = Client::start_with(
+        &dir,
+        &[],
+        &[
+            ("HOME", &dir),
+            ("CINECUT_CONFIG", std::path::Path::new("/dev/null")),
+            ("CINECUT_WHISPER", &whisper),
+            ("CINECUT_WHISPER_MODEL", &model),
+        ],
+    );
+    c.request("initialize", json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "0" } }));
+    let tools = c.request("tools/list", json!({}));
+    let inspect = &tools["result"]["tools"][1];
+    assert_eq!(
+        inspect["inputSchema"]["properties"]["verify"]["type"],
+        "boolean"
+    );
+    assert!(
+        inspect["description"]
+            .as_str()
+            .unwrap()
+            .contains("before captioning a line: verify=true"),
+        "{inspect}"
+    );
+    assert_eq!(
+        c.call("eval", json!({ "code": "red = load(\"red.mp4\")" }))["isError"],
+        false
+    );
+    let args = json!({ "q": "transcript", "id": "red", "from": 1, "to": "2.4s", "verify": true });
+    let r = c.call("inspect", args.clone());
+    assert_eq!(r["isError"], false, "{r}");
+    assert!(text(&r).contains("we [? run 3 | walk 3] home"), "{r}");
+    let data = &r["structuredContent"];
+    assert_eq!(data["slots"][1]["variants"][1]["text"], "walk", "{data}");
+    assert_eq!(data["passes"].as_array().unwrap().len(), 6);
+    let r = c.call("inspect", json!({ "q": "status", "verify": true }));
+    assert_eq!(r["isError"], true, "{r}");
+
+    // A running check lets other reads through and can be cancelled.
+    std::fs::write(dir.join("slow"), "").unwrap();
+    let mut other = args.clone();
+    other["to"] = json!(2.6);
+    c.send(&json!({ "jsonrpc": "2.0", "id": 500, "method": "tools/call", "params": { "name": "inspect", "arguments": other } }));
+    c.send(&json!({ "jsonrpc": "2.0", "id": 501, "method": "tools/call", "params": { "name": "inspect", "arguments": args } }));
+    let r = c.recv_id(&json!(501), Duration::from_secs(20));
+    assert!(text(&r["result"]).contains("(cached)"), "{r}");
+    assert!(c.held.is_empty(), "{:?}", c.held);
+    c.send(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 500 } }));
+    c.send(&json!({ "jsonrpc": "2.0", "id": 502, "method": "tools/call", "params": { "name": "tx", "arguments": { "action": "status" } } }));
+    let r = c.recv_id(&json!(502), Duration::from_secs(20));
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    assert!(c.held.is_empty(), "no response: {:?}", c.held);
 }

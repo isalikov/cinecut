@@ -8,6 +8,7 @@
 pub mod cache;
 mod duck;
 pub mod fs;
+pub mod hearing;
 pub mod history;
 pub mod host;
 mod level;
@@ -122,6 +123,10 @@ pub struct InspectReq {
     /// Source range for `transcript` queries.
     pub from: Option<Value>,
     pub to: Option<Value>,
+    /// `transcript` with `from` and `to`: recognise the range several times and say which words
+    /// hold up.
+    #[serde(default)]
+    pub verify: bool,
     /// Run structural/audio analysis for `asset` queries when it is missing.
     #[serde(default)]
     pub analyze: bool,
@@ -460,11 +465,11 @@ impl Engine {
             text.push('\n');
             text.push_str(&w);
         }
-        if self.rev() != rev {
-            if let Some(w) = self.persist_history() {
-                text.push('\n');
-                text.push_str(&w);
-            }
+        if self.rev() != rev
+            && let Some(w) = self.persist_history()
+        {
+            text.push('\n');
+            text.push_str(&w);
         }
         let mut reply = Reply::ok(text);
         if opts.preview && !self.project().main_track().items.is_empty() {
@@ -561,17 +566,16 @@ impl Engine {
         } else {
             t.push_str(&format!("\ndiff: {}", d.join(" ")));
         }
-        if d.iter().any(|x| x.ends_with("subtitles"))
-            || (p.subtitles.is_some() && d.iter().any(|x| x == "~timeline"))
+        if (d.iter().any(|x| x.ends_with("subtitles"))
+            || (p.subtitles.is_some() && d.iter().any(|x| x == "~timeline")))
+            && let Some(line) = subtitles_line(p)
         {
-            if let Some(line) = subtitles_line(p) {
-                t.push_str(&format!("\n{line}"));
-            }
+            t.push_str(&format!("\n{line}"));
         }
-        if d.iter().any(|x| x == "~markers") {
-            if let Some(line) = markers_line(p) {
-                t.push_str(&format!("\n{line}"));
-            }
+        if d.iter().any(|x| x == "~markers")
+            && let Some(line) = markers_line(p)
+        {
+            t.push_str(&format!("\n{line}"));
         }
         for id in d.iter().filter_map(|x| x.strip_prefix('+')) {
             if let Some(a) = p.assets.get(id) {
@@ -744,10 +748,10 @@ impl Engine {
                     }
                 }
                 // The history changes with every action but status and open (which loads it).
-                if !matches!(action, "status" | "history" | "open") {
-                    if let Some(w) = self.persist_history() {
-                        t.push_str(&format!("\n{w}"));
-                    }
+                if !matches!(action, "status" | "history" | "open")
+                    && let Some(w) = self.persist_history()
+                {
+                    t.push_str(&format!("\n{w}"));
                 }
                 Reply::ok(t).with_data(json!({ "rev": self.rev() }))
             }
@@ -1275,6 +1279,12 @@ impl Engine {
 
     pub fn inspect(&mut self, req: &InspectReq, cancel: &CancelToken) -> Reply {
         let q = req.q.as_deref().unwrap_or("status");
+        if req.verify && q != "transcript" {
+            return Reply::err(format!(
+                "ERR verify=true checks speech and goes with q=transcript, not q={q}: {}",
+                hearing::EXAMPLE
+            ));
+        }
         let limit = req.limit.unwrap_or(50).clamp(1, 500);
         let offset = req.offset.unwrap_or(0);
         let p = std::sync::Arc::clone(self.session.project());
@@ -1614,10 +1624,20 @@ impl Engine {
                     .take(limit)
                     .map(|d| d.to_string())
                     .collect();
+                let compared = self
+                    .transcriber
+                    .as_ref()
+                    .and_then(|t| hearing::coverage(&p, &self.cache, t.key()))
+                    .map(|line| format!("{line}\n"))
+                    .unwrap_or_default();
                 Reply::ok(
-                    format!("lint: {}\n{}", validate::summary(&diags), lines.join("\n"))
-                        .trim_end()
-                        .to_string(),
+                    format!(
+                        "lint: {}\n{compared}{}",
+                        validate::summary(&diags),
+                        lines.join("\n")
+                    )
+                    .trim_end()
+                    .to_string(),
                 )
                 .with_data(serde_json::to_value(&diags).unwrap_or(Value::Null))
             }
@@ -1632,6 +1652,7 @@ impl Engine {
                 },
             },
             "doctor" | "caps" => self.doctor(),
+            "transcript" if req.verify => self.inspect_hearing(req, cancel),
             "transcript" => self.inspect_transcript(req, cancel),
             "search" => self.inspect_search(req),
             "proxy" => self.inspect_proxy(req.id.as_deref(), cancel),
@@ -1842,55 +1863,49 @@ impl Engine {
             .ok_or_else(|| format!("no asset '{id}'"))?;
         let mut parts = Vec::new();
         let t0 = std::time::Instant::now();
-        if let Some(v) = &a.media.video {
-            if self.cache.video(&a.fingerprint).is_none() {
-                let proxy = self.proxy_of(&a);
-                let backend = self.need_backend()?;
-                // A proxy is H.264 at 720p, timed from 0 like Cinecut's source time.
-                let (file, origin, hw, display) = match &proxy {
-                    Some(p) => (
-                        p.clone(),
-                        Time::ZERO,
-                        None,
-                        cinecut_media::proxy::proxy_size((v.display_width, v.display_height)),
-                    ),
-                    None => (
-                        PathBuf::from(&a.path),
-                        a.media.start,
-                        backend
-                            .caps
-                            .analysis_hwaccel(&v.codec, v.pix_fmt.as_deref()),
-                        (v.display_width, v.display_height),
-                    ),
-                };
-                let r = cinecut_media::decode::analyze_video(
-                    backend,
-                    &file,
-                    origin,
-                    a.video_duration(),
-                    v.rate,
-                    hw,
-                    cancel,
-                )
-                .map_err(|e| e.to_string())?;
-                let mut r = r;
-                cinecut_media::decode::measure_sharpness(
-                    backend,
-                    &file,
-                    &mut r.shots,
-                    display,
-                    cancel,
-                );
-                if proxy.is_some() {
-                    parts.push("from its proxy".to_string());
-                }
-                self.cache.put_video(&a.fingerprint, &r)?;
-                parts.push(format!(
-                    "video: {} frames, {} shots",
-                    r.frames,
-                    r.shots.len()
-                ));
+        if let Some(v) = &a.media.video
+            && self.cache.video(&a.fingerprint).is_none()
+        {
+            let proxy = self.proxy_of(&a);
+            let backend = self.need_backend()?;
+            // A proxy is H.264 at 720p, timed from 0 like Cinecut's source time.
+            let (file, origin, hw, display) = match &proxy {
+                Some(p) => (
+                    p.clone(),
+                    Time::ZERO,
+                    None,
+                    cinecut_media::proxy::proxy_size((v.display_width, v.display_height)),
+                ),
+                None => (
+                    PathBuf::from(&a.path),
+                    a.media.start,
+                    backend
+                        .caps
+                        .analysis_hwaccel(&v.codec, v.pix_fmt.as_deref()),
+                    (v.display_width, v.display_height),
+                ),
+            };
+            let r = cinecut_media::decode::analyze_video(
+                backend,
+                &file,
+                origin,
+                a.video_duration(),
+                v.rate,
+                hw,
+                cancel,
+            )
+            .map_err(|e| e.to_string())?;
+            let mut r = r;
+            cinecut_media::decode::measure_sharpness(backend, &file, &mut r.shots, display, cancel);
+            if proxy.is_some() {
+                parts.push("from its proxy".to_string());
             }
+            self.cache.put_video(&a.fingerprint, &r)?;
+            parts.push(format!(
+                "video: {} frames, {} shots",
+                r.frames,
+                r.shots.len()
+            ));
         }
         if a.media.audio.is_some() {
             let (r, computed) = self.audio_analysis(&a, cancel)?;

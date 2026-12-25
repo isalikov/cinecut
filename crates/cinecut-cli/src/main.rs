@@ -24,6 +24,8 @@ USAGE:
                                                    annotations kept), so re-running it leaves nothing stale
   cinecut inspect <project.cinecut> [status|assets|asset|timeline|annotations|transcript|proxy|lint|spec|doctor]
                 [--id ID] [--tag TAG] [--text TEXT] [--from T] [--to T] [--analyze] [--limit N] [--offset N]
+                transcript --id ID --from T --to T --verify   before captioning a line: recognise it six times
+                                                   and show which words agree
   cinecut lint <project.cinecut>
   cinecut preview <project.cinecut> --out preview.mp4 [--from T] [--to T]
   cinecut export <project.cinecut> --out final.mp4|edit.otio|edit.edl|edit.fcpxml|subs.srt|subs.vtt [--from T] [--to T]
@@ -73,6 +75,7 @@ const BOOL_FLAGS: &[&str] = &[
     "--json",
     "--no-strict",
     "--replace",
+    "--verify",
     "--analyze",
     "--help",
     "-h",
@@ -582,6 +585,7 @@ fn run(cmd: &str, args: &Args) -> Result<(), Fail> {
                 topic: args.pos.get(2).cloned(),
                 from: time_value(args.get("--from")),
                 to: time_value(args.get("--to")),
+                verify: args.has("--verify"),
                 analyze: args.has("--analyze"),
                 limit: args.get("--limit").and_then(|v| v.parse().ok()),
                 offset: args.get("--offset").and_then(|v| v.parse().ok()),

@@ -84,10 +84,10 @@ pub fn transcript_lines_with(words: &[&Word], audio: Option<&AudioAnalysis>) -> 
         cur.clear();
     };
     for w in words {
-        if let Some(prev) = cur.last() {
-            if w.start.saturating_sub(prev.end) >= LINE_PAUSE {
-                flush(&mut cur, &mut lines);
-            }
+        if let Some(prev) = cur.last()
+            && w.start.saturating_sub(prev.end) >= LINE_PAUSE
+        {
+            flush(&mut cur, &mut lines);
         }
         cur.push(w);
         let sentence_end = w.text.ends_with(['.', '?', '!']);
@@ -431,6 +431,11 @@ impl Engine {
             text.push_str(&format!(
                 "\nnot transcribed (measured silence): {}",
                 skipped.join(" ")
+            ));
+        }
+        if !words.is_empty() {
+            text.push_str(&format!(
+                "\nbefore captioning a line, check its words: inspect(q=\"transcript\", id=\"{id}\", from=<start - 0.5>, to=<end + 0.5>, verify=true)"
             ));
         }
         let data = json!({

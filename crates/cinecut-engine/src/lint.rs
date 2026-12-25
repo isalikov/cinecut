@@ -1,7 +1,8 @@
 //! Media-aware lint: structural validation plus checks that need the filesystem or cached
 //! analysis (missing/changed sources, black or frozen frames, clipping, very quiet audio,
-//! cuts inside spoken words). Analysis-based checks only run for assets that have been
-//! analyzed or transcribed; nothing is inferred.
+//! cuts inside spoken words, captions that a speech check does not confirm). Analysis-based
+//! checks only run for assets that have been analyzed, transcribed or checked; nothing is
+//! inferred.
 
 use crate::cache::Cache;
 use cinecut_core::project::{PlacedKind, Project};
@@ -420,11 +421,11 @@ pub fn lint(
         out.extend(missing_glyphs(&t.text, font, &t.id).map(|d| d.at(s, e)));
     }
     if let Some(st) = &p.subtitles {
-        if st.burn {
-            if let Some(font) = text_font(&mut fonts, &st.style, "subtitles", &mut out) {
-                let all: String = st.cues.iter().map(|c| c.text.as_str()).collect();
-                out.extend(missing_glyphs(&all, font, "subtitles"));
-            }
+        if st.burn
+            && let Some(font) = text_font(&mut fonts, &st.style, "subtitles", &mut out)
+        {
+            let all: String = st.cues.iter().map(|c| c.text.as_str()).collect();
+            out.extend(missing_glyphs(&all, font, "subtitles"));
         }
         for (i, c) in st.cues.iter().enumerate() {
             if let Some(why) = cinecut_core::subtitle::overflow(c) {
@@ -440,14 +441,17 @@ pub fn lint(
             }
         }
     }
-    if let Some(t) = p.settings.loudness {
-        if let Some(l) = cache
+    if let Some(key) = transcript_key {
+        out.extend(crate::hearing::lint_subtitles(p, cache, key));
+    }
+    if let Some(t) = p.settings.loudness
+        && let Some(l) = cache
             .loudness("render", &p.content_id())
             .and_then(|r| r.lufs)
-        {
-            let off = l as f64 - t;
-            if off.abs() > 1.0 {
-                out.push(Diagnostic::new(
+    {
+        let off = l as f64 - t;
+        if off.abs() > 1.0 {
+            out.push(Diagnostic::new(
                     Severity::Warn,
                     "LOUDNESS_OFF_TARGET",
                     "timeline",
@@ -455,7 +459,6 @@ pub fn lint(
                         "the last full render measured {l:.1} LUFS, {off:+.1} LU from the {t} LUFS target; the -1 dBFS peak limit caps loud mixes (lower the target or the loudest parts)"
                     ),
                 ));
-            }
         }
     }
     validate::apply_policy(p, &mut out);

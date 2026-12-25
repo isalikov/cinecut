@@ -26,7 +26,7 @@ Manual installation, other MCP clients, requirements and optional speech transcr
 
 - **Eyes and ears**: contact sheets, a frame per shot, exact frames around a cut, waveforms — of the source clips and of the rendered timeline.
 - **Fast looks at heavy footage**: a 720p proxy of 4K or 10-bit sources on request, about 5x faster sheets, analysis and previews; exports use the originals.
-- **Measurements, not guesses**: hard cuts, dissolves and fades, black and frozen frames, blur, silence, clipping, loudness; optional word-level transcripts (local whisper.cpp) with phrase search.
+- **Measurements, not guesses**: hard cuts, dissolves and fades, black and frozen frames, blur, silence, clipping, loudness; optional word-level transcripts (local whisper.cpp) with phrase search and a check that shows which words of a line hold up before it is captioned.
 - **A timeline it edits in a small language** (Cine-Pipe): trims, gaps, dissolves, fades, speed, split/roll/slip, overlays and picture in picture, titles, subtitles, music and ambience on several tracks (ducking under dialogue), keyframes, colour grades and `.cube` LUTs, a loudness target. Every edit is atomic and can be undone.
 - **Critique**: lint flags cuts inside words, text outside the safe area, blurry shots, clipping and more.
 - **Delivery**: an MP4 that is checked after encoding (frames, duration, audio), SRT/VTT subtitles, OpenTimelineIO, EDL and FCPXML for other editors.

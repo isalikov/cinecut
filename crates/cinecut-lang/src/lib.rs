@@ -130,9 +130,10 @@ const TOPIC_COLOR: &str = r#"Colour (renders are SDR BT.709, limited range)
 
 const TOPIC_LINT: &str = r#"Lint codes (ERROR blocks strict eval; WARN/INFO never block and can be ignored via lint_policy)
 ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN BAD_SPEED BAD_KEYS NO_VIDEO NO_AUDIO_STREAM AUDIO_OVERLAP BAD_PLACEMENT BAD_ITEM BAD_TRACK BAD_TRANSFORM VIDEO_OVERLAP BAD_TRANSITION TRANSITION_TOO_LONG BAD_TITLE UNKNOWN_TITLE BAD_SUBTITLES BAD_MARKER BAD_SEQUENCE UNKNOWN_SEQUENCE HDR_UNSUPPORTED BAD_GRADE MISSING_LUT LUT_CHANGED MISSING_FONT RENDER_TOO_COMPLEX BAD_LOUDNESS BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS
-WARN: SHORT_CLIP (below min_clip) BLACK_FRAMES FROZEN_FRAMES BLURRY_SHOT AUDIO_CLIPPING LOUD_AUDIO QUIET_AUDIO LOUDNESS_OFF_TARGET CUT_IN_SPEECH TEXT_OUTSIDE_SAFE_AREA TEXT_TOO_SMALL TEXT_MISSING_GLYPHS FONT_CHANGED SUBTITLE_OVERFLOW OVERLAY_OUTSIDE_FRAME ANCHOR_LOST TEXT_HEAVY (titles and burned subtitles over 30% of a film of 1 min or more)
-INFO: NO_AUDIO RATE_CONVERSION VFR_SOURCE LETTERBOX GAP EMPTY_TIMELINE AUDIO_PAST_END TITLE_PAST_END VIDEO_PAST_END MARKER_PAST_END HDR_TONEMAPPED
+WARN: SHORT_CLIP (below min_clip) BLACK_FRAMES FROZEN_FRAMES BLURRY_SHOT AUDIO_CLIPPING LOUD_AUDIO QUIET_AUDIO LOUDNESS_OFF_TARGET CUT_IN_SPEECH TEXT_OUTSIDE_SAFE_AREA TEXT_TOO_SMALL TEXT_MISSING_GLYPHS FONT_CHANGED SUBTITLE_OVERFLOW SUBTITLE_UNCONFIRMED OVERLAY_OUTSIDE_FRAME ANCHOR_LOST TEXT_HEAVY (titles and burned subtitles over 30% of a film of 1 min or more)
+INFO: NO_AUDIO RATE_CONVERSION VFR_SOURCE LETTERBOX GAP EMPTY_TIMELINE AUDIO_PAST_END TITLE_PAST_END VIDEO_PAST_END MARKER_PAST_END HDR_TONEMAPPED SUBTITLE_UNCHECKED
 Analysis-based checks (BLACK_FRAMES, FROZEN_FRAMES, BLURRY_SHOT, AUDIO_CLIPPING, LOUD_AUDIO, QUIET_AUDIO) run only for assets that have been analyzed (watch mode="shots" or `cinecut scan`); CUT_IN_SPEECH only for transcribed ones (inspect q=transcript).
+SUBTITLE_UNCONFIRMED: a cue has words that a speech check (inspect q=transcript verify=true) of the V1 sound under it does not confirm; it names them and what the passes heard; re-checking another range does not clear it, unless the word was at the edge of the checked range. SUBTITLE_UNCHECKED: burned transcript cues with words that no check covers, with the call to make. The line "subtitles: N of M cues compared with speech checks" above the findings says how many were compared. Lint never runs a check itself.
 Each finding names the object and its timeline range; fix it with trim/remove/volume or suppress it with lint_policy(ignore=[...])."#;
 
 const TOPIC_WATCH: &str = r#"watch: actual images of source footage or of the rendered timeline
@@ -175,11 +176,22 @@ timeline(a, dissolve(0.5s), b)   append(dip(12f), c)   insert(wipe(1s, dir="up")
 
 const TOPIC_SPEECH: &str = r#"Speech (optional backend: whisper.cpp with CINECUT_WHISPER_MODEL; inspect q=doctor shows it)
 inspect(q="transcript", id="a", from=, to=)   transcribe on first use (cached per file and model); lines "00:02.010-00:04.800 The quick brown fox …"
+inspect(q="transcript", id="a", from=12.1, to=15.4, verify=true)   check one line before captioning it (steps: topic subtitles): six passes over 0.2-25 s, cached; needs no transcript
 inspect(q="search", text="lazy dog")          the phrase in every transcribed asset (and where V1 plays it) and in annotation texts
 c = a | phrase("lazy dog")                    clip from the first matched word's start to the last one's end
 c = a | phrase("lazy dog", n=2, pad=0.1s)     n picks an occurrence (required when there are several); pad widens both ends
 c | phrase("dog")                             searches within a clip's range and keeps its volume/fades
-- Matching ignores case and punctuation; words are the model's ("Seneca" for "Cinecut" happens), so check with inspect q=transcript.
+- Matching ignores case and punctuation; words are the model's ("Seneca" for "Cinecut" happens), so check with inspect q=transcript (a single run: enough to find a place, not to caption it).
+- verify=true: take the line with about 0.5 s more on both sides; a word that starts before from= is left out. Marks in the reading:
+  ready               confirmed: 3 or more passes agree, at most one differs
+  ship{5 of 6}        confirmed, but one pass heard another word
+  ship{3 of 6}        THIN SUPPORT: the other passes heard no speech; listen to the place or ask the owner before captioning the line
+  [? ship 3 | chip 3]   unknown: what the passes heard, and how many of them. It breaks the line: never join words across it
+  [? ship 4 | (nothing) 2]   "(nothing) 2": two passes heard speech but no word here; that counts as differing, so ship is not confirmed
+  (? so 1)            a word most passes do not have: leave it out; the words around it may be joined
+  NO SPEECH           no pass heard a word (music, noise): no caption
+  The line "confirmed, source seconds: 12.60-13.40 we are | 13.90-14.80 on Friday" gives the unbroken runs with their times, for the cue and the cut.
+  Never pick a variant, not even the most frequent or the one that makes sense. Agreement is not proof: all passes share one model.
 - phrase() never transcribes: without a transcript it is an error, never a guess.
 - Words the model invents on noise are dropped and counted in the transcript header: subtitle-credit phrases, a phrase repeated 3+ times in a row, words over 2.5 s. A ggml-silero*.bin next to the model turns on VAD.
 - watch mode="audio" adds transcript lines for the range (asset/clip: source time; timeline: words of the unmuted V1 clips at their timeline times).
@@ -209,7 +221,15 @@ options: burn=true (draw into renders; false = export only), size=0.055 (clean/b
 remove_subtitles()                         export(kind="subtitles", out="x.srt"|"x.vtt", from=, to=) writes them (a range shifts them to 0)
 - Transcript cues are rebuilt after every eval, so they follow the cut; a cue ends at a pause (0.5 s), a sentence end, 2 lines of 42 characters or 6 s.
 - File cues are fixed: they belong to the edit they were written for. Markup (<i>, {n8}) is dropped.
-- SUBTITLE_OVERFLOW (WARN): more than 2 lines, a line over 42 characters, or more than 20 characters per second."##;
+- SUBTITLE_OVERFLOW (WARN): more than 2 lines, a line over 42 characters, or more than 20 characters per second.
+From "caption this line" to a correct caption (a transcript is one run of a model and contains wrong words):
+1. inspect(q="transcript", id="a")   find the line and its source times.
+2. inspect(q="transcript", id="a", from=<start - 0.5>, to=<end + 0.5>, verify=true)   one call per line.
+3. Read the marks (topic speech). Plain words are confirmed; [? ...] and (? ...) are not; word{3 of 6} needs a listen or the owner's word.
+4. Write only confirmed words, unchanged and in order; case and punctuation are yours. Leave out (? ...), also from the middle of a line. [? ...] breaks the line: caption only an unbroken run on one side of it, never join across it, and only if the run makes sense on its own; otherwise ask the owner or leave the line without a caption. Names, numbers and dates: from the owner or the picture.
+5. Put them on screen at timeline times: a .srt with subtitles("subs.srt"), or title("...", at=start(c)+1s, dur=2s) for a single line. subtitles(from=a) shows the transcript as it is, so check every line of it.
+6. inspect(q="lint"): SUBTITLE_UNCONFIRMED names words that a check does not confirm (correct the text; re-checking another range does not clear it, except for a word at the edge of the checked range, which a wider one decides), SUBTITLE_UNCHECKED gives the next call for transcript cues. The line "subtitles: 1 of 1 cues compared with speech checks, all words confirmed" says what was compared; no such line, no comparison. Words you left out are not reported. Titles are not compared: check them against step 2 yourself.
+Correct transcript cues as a file: export(kind="subtitles", out="fixed.srt"), fix the text, subtitles("fixed.srt") with the same options. They no longer follow the cut, so do it when the cut is final."##;
 
 const TOPIC_OVERLAYS: &str = r#"Overlay video tracks V2..V9: clips drawn over V1 (cutaways, picture in picture, logos); higher tracks draw on top, titles and subtitles above all.
 pip = place(cam | trim(5s, 12s) | transform(scale=0.3, pos=(0.82, 0.8)), at=4s)    V2 by default; track="V3" for another layer

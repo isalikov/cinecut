@@ -21,7 +21,7 @@ Tool failures, including invalid arguments, are results with `isError: true` (so
 
 Order and concurrency. Calls that change the project (`eval`, `tx`) run one at a time, in the order they arrive, and every call sees the changes of the calls sent before it. While a call that leaves the project unchanged runs — an `export`, a `watch` (a timeline watch renders a preview), an `inspect` with analysis or transcription — read-only calls that arrive after it (`inspect`, `watch` of an asset or clip) are answered at once from the same state, in parallel; other calls wait. So an agent can look at footage while a long export renders. `notifications/cancelled` with a request id stops that request: a running render or analysis is killed (temporary files removed, the destination left untouched), a waiting call is dropped, and the cancelled request gets no response.
 
-## Tools (1,421 o200k tokens in total)
+## Tools (1,446 o200k tokens in total)
 
 ### eval `{code | file, replace?=false, strict?=true, preview?=false}`
 Runs Cine-Pipe atomically: `code`, or the `.cine` script `file` (inside the allowed roots; up to 4 MB) so a long script is not sent with every call. `replace=true` runs it on the project with its edit cleared (assets and annotations kept), so a script that builds the whole edit can be re-run after every change with nothing stale left over. Reply:
@@ -36,8 +36,38 @@ preview: stale (rev 6) | export: none
 
 Markers add `; N markers` and, when they change, a line `markers: 00:04.000 beat, 00:12.500 drop`. Overlay tracks add `; V2: N clips` and a line per track `V2: pip[00:04.000+210f 30%, (0.82, 0.8)]`. Titles add `; T1: N titles` and a line `T1: hello[00:02.000+3s "Hello, world"]`. Sped clips show their factor (`fast[00:00.000+75f 4x]`). Dissolves appear in the V1 line as `dissolve[15f]` and in the counts (`V1: 3 clips, 1 dissolve`). When the A2 music track has items the first line adds `; A2: N items` and a line `A2: bed[00:00.500+13s -18.0dB]` follows the V1 line. With `preview: true` the reply also contains a rendered contact sheet of the new cut (8 frames) — edit and look in one call. Errors: `ERR line L:C: ...` plus `rolled back: rev=N unchanged`.
 
-### inspect `{q, id?, tag?, text?, topic?, from?, to?, analyze?, limit?, offset?}`
-`status` · `assets` · `asset` (`id`; `analyze=true` runs shot/audio analysis) · `timeline` (V1, then the overlay tracks with source ranges and transforms, A2 with positions, gains and fades, titles, markers and subtitles) · `annotations` (`id`=asset, `tag`, `text`; then notes other projects wrote about the same files, marked `source=library (project #id)`) · `transcript` (`id`=asset, `from`/`to`; transcribes with the optional whisper.cpp backend on first use, then cached; lines `00:02.010-00:04.800 The quick brown fox …`, all words in `structuredContent.words`) · `search` (`text`: the phrase in every transcribed asset, with `on V1: clip@time`, and in annotation texts) · `proxy` (`id`=asset: builds a 720p proxy once; watch, analysis and previews read it, exports the original — [PERCEPTION.md](PERCEPTION.md#proxies)) · `lint` · `spec` (`topic`: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays, editing, color) · `doctor` (FFmpeg version against the 6.0 minimum, encoders, filters, hardware decode, transcription backend, cache). Lists paginate with `limit`/`offset`.
+### inspect `{q, id?, tag?, text?, topic?, from?, to?, verify?, analyze?, limit?, offset?}`
+`status` · `assets` · `asset` (`id`; `analyze=true` runs shot/audio analysis) · `timeline` (V1, then the overlay tracks with source ranges and transforms, A2 with positions, gains and fades, titles, markers and subtitles) · `annotations` (`id`=asset, `tag`, `text`; then notes other projects wrote about the same files, marked `source=library (project #id)`) · `transcript` (`id`=asset, `from`/`to`; transcribes with the optional whisper.cpp backend on first use, then cached; lines `00:02.010-00:04.800 The quick brown fox …`, all words in `structuredContent.words`; with `verify=true` and both `from` and `to` it checks that range instead, see [Checked speech](#checked-speech)) · `search` (`text`: the phrase in every transcribed asset, with `on V1: clip@time`, and in annotation texts) · `proxy` (`id`=asset: builds a 720p proxy once; watch, analysis and previews read it, exports the original — [PERCEPTION.md](PERCEPTION.md#proxies)) · `lint` · `spec` (`topic`: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays, editing, color) · `doctor` (FFmpeg version against the 6.0 minimum, encoders, filters, hardware decode, transcription backend, cache). Lists paginate with `limit`/`offset`.
+
+#### Checked speech
+
+`{"q": "transcript", "id": "c0006", "from": 29.4, "to": 32.8, "verify": true}` — for every line before it becomes a caption. It recognises the range six times and shows which words hold up ([PERCEPTION.md](PERCEPTION.md#checked-speech)). A reply on real footage:
+
+```
+checked speech of c0006 00:29.400-00:32.800: 6 passes by whisper.cpp 1.9.6 ggml-large-v3-turbo-q8_0.bin (took 6293 ms)
+(? да 1) Бегать{5 of 6} начинаешь (? как 2) (? то 1) вроде (? и 1) неплохо
+words: 4 confirmed, 4 NOT confirmed [? word passes | ...], 4 of them (? ...): most passes have no word there; word{n of 6}: confirmed by n passes, one heard another word; 6 of 6 passes heard speech
+confirmed, source seconds: 29.54-32.94 Бегать начинаешь вроде неплохо
+passes (words outside the range in parentheses):
+  raw +0.3s: Двигать начинаешь? Вроде неплохо.
+  denoised +0.3s: Бегать начинаешь? Вроде неплохо.
+  speech band +0.3s: (А) бегать начинаешь? Вроде неплохо.
+  raw +2.5s: (тяжело с утра лень какая-то) бегать начинаешь как вроде неплохо (приходите на тренировки)
+  denoised +2.5s: (О, тяжело с утра, обедень какая-то, да?) Бегать начинаешь? Как-то вроде неплохо. (Кайф, приходите на тренировки.)
+  speech band +2.5s: (Тяжело, тяжело с утра, лень какая-то,) да? Бегать начинаешь, вроде и неплохо. (По-кайфу, приходите на тренировки.)
+Caption the confirmed words in this order: no rewording, nothing added. Leave out (? ...), a word most passes did not hear; the words around it may be joined. …
+```
+
+Here "А" starts before 29.4 and is left out: give the line about 0.5 s more on both sides.
+
+- Plain word: confirmed. `word{5 of 6}`: confirmed, but one pass heard another word. `word{3 of 6}`: thin support, the other passes heard no speech.
+- `[? a 3 | b 2 | (nothing) 1]`: unknown, with the passes per reading; "(nothing) 1" is a pass without a word there and counts as differing. It breaks the line: a caption takes an unbroken run of confirmed words on one side of it. `(? a 1)`: a word most passes do not have; it is left out and the words around it may be joined.
+- `confirmed, source seconds:` lists those runs with their times, separated by `|`; the times of single words are in `structuredContent.slots`.
+- A check or a transcription may first wait for another process's run of the speech model (one at a time on the machine). Read-only calls are still answered meanwhile; `eval` and `tx` wait behind it. Cancelling the call ends the wait.
+- `NO SPEECH`: no pass heard a word. `(only invented words, dropped)`: a pass whose words were all removed as inventions.
+- `the ordinary transcript … says:` appears when a cached transcript has other words.
+
+`structuredContent`: `reading`, `confirmed`, `unconfirmed`, `thin`, `heard` (passes that heard speech), `slots[]` (`start`, `end`, `confirmed` or null, `agreed`, `heard` (passes with a vote), `thin`, `variants[]`), `passes[]` with `words` and `dropped`, `transcript` when it differs. Times are source seconds. The range is 0.2 to 25 s, inside the sound. The result is cached; a check runs beside other reads, can be cancelled, and neither needs nor makes a transcript. `verify` with another `q` is an error.
 
 ### watch `{target, mode?, from?, to?, n?, size?, times?, format?}`
 Returns standard image content blocks (`{"type":"image","data":<base64>,"mimeType":"image/jpeg"}`) plus a text mapping and `structuredContent.frames[]` (`i`, source/clip/timeline times, shot, item).

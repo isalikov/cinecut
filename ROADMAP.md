@@ -26,6 +26,7 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ✅ Agent-authored annotations; tag/text queries
 - ✅ Optional transcription backend (whisper.cpp CLI), word timestamps, `inspect q=transcript`, cached per source and model
 - ✅ Transcript search (`inspect q=search`, also annotations), `phrase()` selection, transcript lines in `watch mode=audio` (also on the timeline), `CUT_IN_SPEECH` lint
+- ✅ Checked speech (`inspect q=transcript verify=true`): six passes over one line, votes per word, nothing chosen; lint `SUBTITLE_UNCONFIRMED`, `SUBTITLE_UNCHECKED`
 - ✅ Dissolve and fade detection in source footage (shots split at their middle)
 - ✅ Sharpness per shot (Laplacian variance at 320 px), `BLURRY_SHOT` lint
 - ✅ Cross-project annotation library keyed by fingerprint (`source=library` in `inspect q=annotations`)

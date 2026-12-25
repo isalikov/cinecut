@@ -29,7 +29,26 @@ Cinecut is a headless video editor driven through MCP (`eval`, `inspect`, `watch
 
 - Burned subtitles on every line: only when the brief asks for full subtitles, or for lines that are hard to hear — `inspect q=transcript` marks lines that rise less than 10 dB over the background. Otherwise `export kind=subtitles` gives a sidecar the viewer can switch on. Lint `TEXT_HEAVY` warns when text covers over 30 % of the film.
 - Titles, chapter cards and credits only as the brief asks; when it says nothing, a short title at most. Music credits go in the description file, not on screen, unless the brief or the licence asks for them.
+- Words nobody said. A transcript is one run of a model: good for finding a place, not a source for text on screen. See "Captions".
 - Transcripts can still contain what the model invented on noise; check a line with `watch mode="audio"` (levels) before building a joke or a cut on it.
+
+## Captions: only what was said
+
+For every spoken line that goes on screen (subtitles, titles, a `.srt`), in this order:
+
+1. Find it: `inspect {"q":"transcript","id":"a"}` gives lines with source times.
+2. Check it, one line per call, about 0.5 s wider on both sides (a word that starts before `from` is left out): `inspect {"q":"transcript","id":"a","from":12.1,"to":15.4,"verify":true}`.
+3. Read the marks:
+   - `ready` — confirmed by repeated recognition. `ship{5 of 6}` — confirmed, one pass heard another word.
+   - `ship{3 of 6}` with `THIN SUPPORT` — the other passes heard no speech: listen to the place or ask the owner first.
+   - `[? ship 3 | chip 3]` — unknown; it breaks the line. In `[? ship 4 | (nothing) 2]` two passes have no word there, which counts as differing.
+   - `(? so 1)` — a word most passes do not have: leave it out, also from the middle of a line.
+   - `NO SPEECH` — no caption.
+4. Write only confirmed words, unchanged and in order; case and punctuation are yours. At `[? …]` caption only an unbroken run of confirmed words on one side of it, never join across it, and only when the run makes sense on its own. The line `confirmed, source seconds: …` lists the runs with their times. Never pick a variant, not even the most frequent one or the one that fits the meaning. Otherwise ask the owner, or leave the line without a caption and say so in your report. Agreement is not proof (all passes share one model): take names, numbers and dates from the owner or the picture.
+5. `subtitles("subs.srt")` or `title(...)`, at timeline times.
+6. `inspect {"q":"lint"}`: `SUBTITLE_UNCONFIRMED` names words that a check does not confirm; correct the text, because checking another range does not clear it (except for a word at the edge of the checked range, which a wider one decides). `SUBTITLE_UNCHECKED` gives the next call for cues made with `subtitles(from=…)`. The line `subtitles: 1 of 1 cues compared with speech checks, …` says what was compared. Titles are not, and words you left out are not reported.
+
+To correct cues made with `subtitles(from=…)`: `export {"kind":"subtitles","out":"fixed.srt"}`, fix the text, `subtitles("fixed.srt")`. Do it when the cut is final: file cues do not follow it.
 
 ## Rules that save turns
 
@@ -41,7 +60,7 @@ Cinecut is a headless video editor driven through MCP (`eval`, `inspect`, `watch
 - Any error rolls the whole `eval` back and points at `line:col`. Fix and resend.
 - `ERROR` lint blocks strict evals and renders; `WARN`/`INFO` do not. Suppress intentional ones: `lint_policy(ignore=["LETTERBOX"])`.
 - V1 is magnetic (clips butt together); sources at other fps/sizes are resampled and letterboxed automatically.
-- Subtitles: `subtitles(from="timeline")` after transcribing (cues follow the cut), or `subtitles("subs.srt")`; `export {"kind":"subtitles","out":"subs.srt"}` writes a sidecar; fix `SUBTITLE_OVERFLOW`.
+- Subtitles: `subtitles(from="timeline")` after transcribing (cues follow the cut; check every line first, see Captions), or `subtitles("subs.srt")`; `export {"kind":"subtitles","out":"subs.srt"}` writes a sidecar; fix `SUBTITLE_OVERFLOW`.
 - Titles: `t = title("Text", at=2s, dur=3s, pos="bottom", style="clean", fade=0.2s)`; `style="clean"` (light, soft shadow) or `"boxed"` also for `subtitles(...)`, `font="fonts/My.ttc", face="Medium"` for a font file; in vertical video `size=0.037` (subtitles 0.025) and `margin=0.32`; check them on a rendered frame (`watch` timeline `frames`) and fix `TEXT_OUTSIDE_SAFE_AREA`/`TEXT_TOO_SMALL`.
 - Overlays: `pip = place(cam | trim(5s, 12s) | transform(scale=0.3, pos=(0.82, 0.8)), at=4s)` draws a picture in picture on V2 (`track="V3"` for another layer; without a transform the clip is a full-frame cutaway; `| mute` for a silent one); check it on a rendered frame and fix `OVERLAY_OUTSIDE_FRAME`.
 - Fine cuts: `a = a | trim_in(+5f)`, `a = a | trim_out(-0.2s)` (V1 ripples), `roll(a, b, +3f)` moves a cut without changing the length, `slip(c, -10f)` changes what a clip shows.
