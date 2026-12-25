@@ -11,6 +11,7 @@ mod common;
 
 use cinecut_core::Rate;
 use cinecut_core::project::TitlePos;
+use cinecut_core::text::TextStyle;
 use cinecut_engine::fs::FsPolicy;
 use cinecut_engine::{Config, Engine, EvalOpts, ExportReq};
 use cinecut_media::CancelToken;
@@ -84,9 +85,7 @@ card = title("TITLE", at=0.5s, dur=1s, pos=(0.5, 0.75), size=0.2, bg="#ff00ff", 
     let (_, bx, by, _, _) = cinecut_perception::text::title_layout(
         "TITLE",
         TitlePos::At { x: 0.5, y: 0.75 },
-        0.2,
-        [255, 255, 255, 255],
-        Some([255, 0, 255, 255]),
+        &TextStyle::new(0.2, [255; 4], Some([255, 0, 255, 255])),
         (320, 180),
     );
     let (px, py) = ((bx + 4) as u32, (by + 4) as u32);

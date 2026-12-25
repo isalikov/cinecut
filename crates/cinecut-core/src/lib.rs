@@ -16,6 +16,7 @@ pub mod otio;
 pub mod plan;
 pub mod project;
 pub mod subtitle;
+pub mod text;
 pub mod time;
 pub mod transcript;
 pub mod validate;

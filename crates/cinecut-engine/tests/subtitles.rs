@@ -10,6 +10,7 @@ mod common;
 
 use cinecut_core::Rate;
 use cinecut_core::project::TitlePos;
+use cinecut_core::text::TextStyle;
 use cinecut_core::time::Time;
 use cinecut_core::transcript::{TRANSCRIPT_VERSION, Transcript, Word};
 use cinecut_engine::fs::FsPolicy;
@@ -115,9 +116,7 @@ fn burned_in_and_exported_subtitles() {
     let (_, bx, by, _, _) = cinecut_perception::text::title_layout(
         "CUE",
         TitlePos::Bottom,
-        0.15,
-        [255, 255, 255, 255],
-        Some([0, 255, 0, 255]),
+        &TextStyle::new(0.15, [255; 4], Some([0, 255, 0, 255])),
         (320, 180),
     );
     let at = |k: i64| {

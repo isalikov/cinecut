@@ -14,6 +14,7 @@ use cinecut_core::project::{
     TransitionKind, audio_track_number, overlay_track_number,
 };
 use cinecut_core::subtitle::{self, SubtitleSource, Subtitles};
+use cinecut_core::text::TextStyle;
 use cinecut_core::time::{Rate, Speed, Time, div_round};
 use cinecut_core::transcript::{Transcript, find_phrase};
 
@@ -2108,10 +2109,7 @@ impl Ev<'_> {
             Some((v, sp)) => self.to_bool(&v, sp, "burn")?,
             None => true,
         };
-        let size = match a.kw("size") {
-            Some((v, sp)) => self.to_num(&v, sp, "size (fraction of the frame height)")?,
-            None => 0.055,
-        };
+        let style = self.text_style(&a, 0.055)?;
         let pos = match a.kw("pos") {
             None => TitlePos::Bottom,
             Some((Val::Str(s), sp)) => match s.as_str() {
@@ -2135,26 +2133,12 @@ impl Ev<'_> {
                 ));
             }
         };
-        let color = match a.kw("color") {
-            Some((v, sp)) => {
-                parse_color(self.to_str(&v, sp, "color")?).map_err(|m| LangError::new(sp, m))?
-            }
-            None => [255, 255, 255, 255],
-        };
-        let bg = match a.kw("bg") {
-            Some((Val::Bool(false), _)) | None => None,
-            Some((v, sp)) => {
-                Some(parse_color(self.to_str(&v, sp, "bg")?).map_err(|m| LangError::new(sp, m))?)
-            }
-        };
         let mut st = Subtitles {
             source,
             cues: cues.unwrap_or_default(),
             burn,
-            size,
             pos,
-            color,
-            bg,
+            style,
         };
         if let SubtitleSource::Transcripts { assets } = &st.source {
             let assets = assets.clone();
@@ -2162,6 +2146,32 @@ impl Ev<'_> {
         }
         self.p.subtitles = Some(st);
         Ok(Val::Unit)
+    }
+
+    /// The parameters of `TEXT_PARAMS`: how a title or the subtitles look.
+    fn text_style(&mut self, a: &Args, size: f64) -> Result<TextStyle, LangError> {
+        let color = |ev: &Self, key: &str| -> Result<Option<[u8; 4]>, LangError> {
+            a.kw(key)
+                .map(|(v, sp)| {
+                    parse_color(ev.to_str(&v, sp, key)?).map_err(|m| LangError::new(sp, m))
+                })
+                .transpose()
+        };
+        let bg = match a.kw("bg") {
+            Some((Val::Bool(false), _)) => None,
+            _ => color(self, "bg")?,
+        };
+        let size = match a.kw("size") {
+            Some((v, sp)) => {
+                self.to_num(&v, sp, "size (fraction of the frame height, e.g. 0.07)")?
+            }
+            None => size,
+        };
+        Ok(TextStyle::new(
+            size,
+            color(self, "color")?.unwrap_or([255; 4]),
+            bg,
+        ))
     }
 
     /// `title("text", at=0s, dur=3s, pos="center", size=0.07, color="white", bg=, fade=)`: a
@@ -2224,24 +2234,7 @@ impl Ev<'_> {
                 ));
             }
         };
-        let size = match a.kw("size") {
-            Some((v, sp)) => {
-                self.to_num(&v, sp, "size (fraction of the frame height, e.g. 0.07)")?
-            }
-            None => 0.07,
-        };
-        let color = match a.kw("color") {
-            Some((v, sp)) => {
-                parse_color(self.to_str(&v, sp, "color")?).map_err(|m| LangError::new(sp, m))?
-            }
-            None => [255, 255, 255, 255],
-        };
-        let bg = match a.kw("bg") {
-            Some((Val::Bool(false), _)) | None => None,
-            Some((v, sp)) => {
-                Some(parse_color(self.to_str(&v, sp, "bg")?).map_err(|m| LangError::new(sp, m))?)
-            }
-        };
+        let style = self.text_style(&a, 0.07)?;
         let id = match bind {
             Some(name) => {
                 if self.p.clips.contains_key(name)
@@ -2271,9 +2264,7 @@ impl Ev<'_> {
                 text,
                 dur,
                 pos,
-                size,
-                color,
-                bg,
+                style,
                 fade_in,
                 fade_out,
             },

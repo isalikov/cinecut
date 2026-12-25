@@ -319,7 +319,7 @@ pub fn lint(
             fps.frames_to_time(x.start),
             fps.frames_to_time(x.start + x.frames),
         );
-        if t.size < TEXT_MIN_SIZE {
+        if t.style.size < TEXT_MIN_SIZE {
             out.push(
                 Diagnostic::new(
                     Severity::Warn,
@@ -327,8 +327,8 @@ pub fn lint(
                     t.id.clone(),
                     format!(
                         "font height {:.1}% of the frame ({:.0} px at {}p) is below {:.1}%; hard to read on small screens",
-                        t.size * 100.0,
-                        t.size * frame.1 as f64,
+                        t.style.size * 100.0,
+                        t.style.size * frame.1 as f64,
                         frame.1,
                         TEXT_MIN_SIZE * 100.0
                     ),
@@ -337,7 +337,7 @@ pub fn lint(
             );
         }
         let (_, bx, by, bw, bh) =
-            cinecut_perception::text::title_layout(&t.text, t.pos, t.size, t.color, t.bg, frame);
+            cinecut_perception::text::title_layout(&t.text, t.pos, &t.style, frame);
         let (fw, fh) = (frame.0 as f64, frame.1 as f64);
         if (bx as f64) < fw * 0.05
             || (by as f64) < fh * 0.05

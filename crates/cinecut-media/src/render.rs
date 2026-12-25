@@ -139,7 +139,7 @@ pub fn title_images(
     let mut out = Vec::new();
     for (j, t) in plan.titles.iter().enumerate() {
         let (style, x, y, _, _) =
-            cinecut_perception::text::title_layout(&t.text, t.pos, t.size, t.color, t.bg, size);
+            cinecut_perception::text::title_layout(&t.text, t.pos, &t.style, size);
         let img = cinecut_perception::text::render(&t.text, &style).map_err(MediaError::Io)?;
         let path = dir.join(format!("title{j}.png"));
         std::fs::write(&path, cinecut_perception::encode::png_rgba(&img))
@@ -1950,14 +1950,13 @@ mod tests {
     fn titles_overlay_the_joined_picture() {
         use cinecut_core::plan::PlannedTitle;
         use cinecut_core::project::TitlePos;
+        use cinecut_core::text::TextStyle;
         let mut p = plan();
         let t = |offset, head, frames| PlannedTitle {
             id: "t".into(),
             text: "Hi".into(),
             pos: TitlePos::Bottom,
-            size: 0.07,
-            color: [255; 4],
-            bg: None,
+            style: TextStyle::new(0.07, [255; 4], None),
             total_frames: 30,
             head,
             frames,
@@ -2013,6 +2012,7 @@ mod tests {
     fn overlays_are_cropped_scaled_faded_and_drawn_before_titles() {
         use cinecut_core::plan::{PlannedOverlay, PlannedTitle};
         use cinecut_core::project::{TitlePos, Transform};
+        use cinecut_core::text::TextStyle;
         let mut p = plan();
         let o = |head, frames, offset, fade_in, fade_out| PlannedOverlay {
             track: "V2".into(),
@@ -2080,9 +2080,7 @@ mod tests {
             id: "t".into(),
             text: "Hi".into(),
             pos: TitlePos::Bottom,
-            size: 0.07,
-            color: [255; 4],
-            bg: None,
+            style: TextStyle::new(0.07, [255; 4], None),
             total_frames: 30,
             head: 0,
             frames: 30,

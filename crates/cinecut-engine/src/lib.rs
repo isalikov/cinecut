@@ -2184,9 +2184,9 @@ fn title_flags(t: &cinecut_core::project::Title) -> Vec<String> {
             TitlePos::Bottom => "bottom".into(),
             TitlePos::At { x, y } => format!("({x}, {y})"),
         },
-        format!("{:.1}%", t.size * 100.0),
+        format!("{:.1}%", t.style.size * 100.0),
     ];
-    if t.bg.is_some() {
+    if t.style.bg.is_some() {
         f.push("box".into());
     }
     if t.fade_in.0 > 0 || t.fade_out.0 > 0 {
@@ -2224,7 +2224,7 @@ fn subtitles_line(p: &Project) -> Option<String> {
         "subtitles: {} cues from {source} ({}, {:.1}%)",
         st.cues.len(),
         if st.burn { "burned in" } else { "export only" },
-        st.size * 100.0
+        st.style.size * 100.0
     ))
 }
 

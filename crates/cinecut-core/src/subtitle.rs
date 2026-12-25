@@ -39,17 +39,42 @@ pub enum SubtitleSource {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Subtitles {
     pub source: SubtitleSource,
     pub cues: Vec<Cue>,
     /// Draw the cues into renders (otherwise they are only exported).
     pub burn: bool,
-    /// Font height as a fraction of the frame height.
-    pub size: f64,
     pub pos: TitlePos,
-    pub color: [u8; 4],
-    pub bg: Option<[u8; 4]>,
+    #[serde(flatten)]
+    pub style: crate::text::TextStyle,
+}
+
+/// Written in the field order of format 1 (`size` before `pos`): `Project::content_id` hashes
+/// the JSON, and the undo history next to a project file is found by that id.
+impl Serialize for Subtitles {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Fields<'a> {
+            source: &'a SubtitleSource,
+            cues: &'a [Cue],
+            burn: bool,
+            size: f64,
+            pos: TitlePos,
+            color: [u8; 4],
+            bg: Option<[u8; 4]>,
+        }
+        Fields {
+            source: &self.source,
+            cues: &self.cues,
+            burn: self.burn,
+            size: self.style.size,
+            pos: self.pos,
+            color: self.style.color,
+            bg: self.style.bg,
+        }
+        .serialize(s)
+    }
 }
 
 /// `HH:MM:SS,mmm` / `HH:MM:SS.mmm` / `MM:SS.mmm` (WebVTT short form).
@@ -318,6 +343,18 @@ mod tests {
 
     const SRT: &str = "\u{feff}1\r\n00:00:01,500 --> 00:00:03,000\r\n<i>Hello</i> there\r\n\r\n2\r\n00:00:04,000 --> 00:00:06,250\r\n{\\an8}Second\r\nline two\r\n";
     const VTT: &str = "WEBVTT\n\nNOTE written by hand\n\nintro\n00:01.500 --> 00:03.000 align:start position:10%\nHello there\n\n00:00:04.000 --> 00:00:06.250\nSecond\nline two\n";
+
+    /// The JSON (and so `content_id`) of subtitles and titles without newer parameters is
+    /// byte for byte what 0.4.1 wrote.
+    #[test]
+    fn style_fields_keep_their_place_in_the_json() {
+        let subs = r#"{"source":{"transcripts":{"assets":[]}},"cues":[],"burn":true,"size":0.055,"pos":"bottom","color":[255,255,255,255],"bg":null}"#;
+        let st: Subtitles = serde_json::from_str(subs).unwrap();
+        assert_eq!(serde_json::to_string(&st).unwrap(), subs);
+        let title = r#"{"id":"t","text":"Hi","dur":705600000,"pos":{"at":{"x":0.5,"y":0.9}},"size":0.07,"color":[255,214,10,255],"bg":[0,0,0,128],"fade_in":0,"fade_out":0}"#;
+        let t: crate::project::Title = serde_json::from_str(title).unwrap();
+        assert_eq!(serde_json::to_string(&t).unwrap(), title);
+    }
 
     #[test]
     fn parses_srt_and_vtt_alike() {

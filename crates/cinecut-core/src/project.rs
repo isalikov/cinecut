@@ -883,12 +883,8 @@ pub struct Title {
     pub text: String,
     pub dur: Time,
     pub pos: TitlePos,
-    /// Font height (ascender to descender) as a fraction of the frame height.
-    pub size: f64,
-    /// RGBA.
-    pub color: [u8; 4],
-    /// Box behind the text (RGBA); without one the text gets a dark outline.
-    pub bg: Option<[u8; 4]>,
+    #[serde(flatten)]
+    pub style: crate::text::TextStyle,
     #[serde(default)]
     pub fade_in: Time,
     #[serde(default)]

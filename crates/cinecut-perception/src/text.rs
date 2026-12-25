@@ -10,6 +10,7 @@
 //! Output is straight-alpha RGBA (`RgbaImage`), for overlaying on video.
 
 use ab_glyph::{Font, FontRef, GlyphId, PxScale, ScaleFont, point};
+use cinecut_core::text::TextStyle;
 use std::sync::OnceLock;
 use ttf_parser::gpos::{PairAdjustment, PositioningSubtable};
 
@@ -40,7 +41,7 @@ pub enum Align {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct TextStyle {
+pub struct PixelStyle {
     /// Font height in pixels (ascender to descender).
     pub size: f32,
     pub color: [u8; 4],
@@ -53,9 +54,9 @@ pub struct TextStyle {
     pub max_width: Option<u32>,
 }
 
-impl Default for TextStyle {
+impl Default for PixelStyle {
     fn default() -> Self {
-        TextStyle {
+        PixelStyle {
             size: 48.0,
             color: [255, 255, 255, 255],
             outline: None,
@@ -72,14 +73,13 @@ impl Default for TextStyle {
 pub fn title_layout(
     text: &str,
     pos: cinecut_core::project::TitlePos,
-    size: f64,
-    color: [u8; 4],
-    bg: Option<[u8; 4]>,
+    look: &TextStyle,
     (w, h): (u32, u32),
-) -> (TextStyle, i64, i64, u32, u32) {
+) -> (PixelStyle, i64, i64, u32, u32) {
     use cinecut_core::project::TitlePos;
+    let TextStyle { size, color, bg } = *look;
     let px = (size * h as f64).max(1.0) as f32;
-    let style = TextStyle {
+    let style = PixelStyle {
         size: px,
         color,
         outline: bg
@@ -207,14 +207,14 @@ fn line_width<F: Font>(scaled: &ab_glyph::PxScaleFont<&F>, line: &str) -> f32 {
     w
 }
 
-fn padding(style: &TextStyle) -> f32 {
+fn padding(style: &PixelStyle) -> f32 {
     style.outline.map(|o| o.0.max(0.0)).unwrap_or(0.0)
         + style.background.map(|b| b.1.max(0.0)).unwrap_or(0.0)
 }
 
 /// Lines of `text` after splitting at `\n` and wrapping to `style.max_width` (a single word
 /// wider than the limit stays on its own line).
-pub fn layout_lines(text: &str, style: &TextStyle) -> Vec<String> {
+pub fn layout_lines(text: &str, style: &PixelStyle) -> Vec<String> {
     let Ok(f) = font() else {
         return text.lines().map(String::from).collect();
     };
@@ -249,7 +249,7 @@ pub fn layout_lines(text: &str, style: &TextStyle) -> Vec<String> {
 }
 
 /// Size in pixels of the rendered text (including outline and background padding).
-pub fn measure(text: &str, style: &TextStyle) -> (u32, u32) {
+pub fn measure(text: &str, style: &PixelStyle) -> (u32, u32) {
     let Ok(f) = font() else { return (0, 0) };
     let scaled = f.as_scaled(PxScale::from(style.size.max(1.0)));
     let lines = layout_lines(text, style);
@@ -283,7 +283,7 @@ fn over(dst: &mut [f32; 4], rgb: [u8; 4], a: f32) {
 
 /// Render `text` (lines separated by `\n`, wrapped to `max_width`) to a straight-alpha RGBA
 /// image just large enough for it.
-pub fn render(text: &str, style: &TextStyle) -> Result<RgbaImage, String> {
+pub fn render(text: &str, style: &PixelStyle) -> Result<RgbaImage, String> {
     let f = font()?;
     let scale = PxScale::from(style.size.max(1.0));
     let scaled = f.as_scaled(scale);
@@ -387,7 +387,12 @@ mod tests {
         use cinecut_core::project::TitlePos;
         let frame = (1920, 1080);
         let white = [255, 255, 255, 255];
-        let (style, x, y, w, h) = title_layout("Hello", TitlePos::Bottom, 0.1, white, None, frame);
+        let (style, x, y, w, h) = title_layout(
+            "Hello",
+            TitlePos::Bottom,
+            &TextStyle::new(0.1, white, None),
+            frame,
+        );
         assert_eq!(style.size, 108.0, "10% of 1080");
         assert!(style.outline.is_some() && style.background.is_none());
         assert_eq!(
@@ -400,14 +405,17 @@ mod tests {
             (1080.0f64 * 0.92).round() as i64,
             "bottom edge at 92%"
         );
-        let (_, _, y, _, _) = title_layout("Hello", TitlePos::Top, 0.1, white, None, frame);
+        let (_, _, y, _, _) = title_layout(
+            "Hello",
+            TitlePos::Top,
+            &TextStyle::new(0.1, white, None),
+            frame,
+        );
         assert_eq!(y, (1080.0f64 * 0.08).round() as i64);
         let (_, x, y, w, h) = title_layout(
             "Hello",
             TitlePos::At { x: 0.25, y: 0.75 },
-            0.05,
-            white,
-            Some([0, 0, 0, 255]),
+            &TextStyle::new(0.05, white, Some([0, 0, 0, 255])),
             frame,
         );
         assert!(
@@ -420,7 +428,12 @@ mod tests {
         );
         // Long text wraps inside the 90% title-safe width.
         let long = "word ".repeat(60);
-        let (_, x, _, w, _) = title_layout(&long, TitlePos::Center, 0.05, white, None, frame);
+        let (_, x, _, w, _) = title_layout(
+            &long,
+            TitlePos::Center,
+            &TextStyle::new(0.05, white, None),
+            frame,
+        );
         assert!(w <= 1728 && x >= 96, "{x} {w}");
     }
 
@@ -432,7 +445,7 @@ mod tests {
 
     #[test]
     fn renders_glyph_coverage_where_the_letters_are() {
-        let style = TextStyle {
+        let style = PixelStyle {
             size: 100.0,
             ..Default::default()
         };
@@ -452,7 +465,7 @@ mod tests {
 
     #[test]
     fn size_scales_and_kerning_applies() {
-        let s = |size| TextStyle {
+        let s = |size| PixelStyle {
             size,
             ..Default::default()
         };
@@ -474,7 +487,7 @@ mod tests {
 
     #[test]
     fn outline_and_background() {
-        let style = TextStyle {
+        let style = PixelStyle {
             size: 80.0,
             color: [255, 255, 255, 255],
             outline: Some((4.0, [0, 0, 0, 255])),
@@ -496,7 +509,7 @@ mod tests {
         assert_eq!(row[0][3], 0);
         let boxed = render(
             "O",
-            &TextStyle {
+            &PixelStyle {
                 background: Some(([16, 32, 64, 200], 10.0)),
                 ..style
             },
@@ -516,7 +529,7 @@ mod tests {
 
     #[test]
     fn wraps_and_aligns_lines() {
-        let style = TextStyle {
+        let style = PixelStyle {
             size: 40.0,
             max_width: Some(300),
             ..Default::default()
@@ -533,12 +546,12 @@ mod tests {
             lines.join(" "),
             "the quick brown fox jumps over the lazy dog"
         );
-        assert_eq!(layout_lines("a\nb", &TextStyle::default()), vec!["a", "b"]);
+        assert_eq!(layout_lines("a\nb", &PixelStyle::default()), vec!["a", "b"]);
         // A short line is centred / left-aligned under a long one.
         let first_col = |align| {
             let img = render(
                 "WWWWWW\nI",
-                &TextStyle {
+                &PixelStyle {
                     size: 40.0,
                     align,
                     ..Default::default()
@@ -601,7 +614,8 @@ mod tests {
         let got: Vec<(i64, i64, u64)> = cases
             .iter()
             .map(|&(text, pos, size, color, bg, frame)| {
-                let (style, x, y, w, h) = title_layout(text, pos, size, color, bg, frame);
+                let (style, x, y, w, h) =
+                    title_layout(text, pos, &TextStyle::new(size, color, bg), frame);
                 let img = render(text, &style).unwrap();
                 assert_eq!((img.w, img.h), (w, h));
                 (x, y, hash(&img))

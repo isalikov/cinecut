@@ -719,7 +719,7 @@ fn titles_on_t1() {
     let p = out.project;
     let t = &p.titles["hello"];
     assert_eq!(
-        (t.pos, t.size, t.color, t.bg),
+        (t.pos, t.style.size, t.style.color, t.style.bg),
         (
             TitlePos::Bottom,
             0.08,
@@ -737,7 +737,7 @@ fn titles_on_t1() {
     );
     let corner = &p.titles["title_1"];
     assert_eq!(
-        (corner.pos, corner.dur, corner.size),
+        (corner.pos, corner.dur, corner.style.size),
         (TitlePos::At { x: 0.1, y: 0.9 }, Time::from_secs(3), 0.07)
     );
     let track = p

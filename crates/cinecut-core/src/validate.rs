@@ -74,8 +74,6 @@ impl fmt::Display for Diagnostic {
 /// Hard limits that keep evaluation and rendering bounded.
 pub const MAX_TIMELINE_ITEMS: usize = 2_000;
 pub const MAX_ASSETS: usize = 500;
-/// Accepted title font heights, as fractions of the frame height.
-pub const TITLE_SIZE: (f64, f64) = (0.01, 0.5);
 /// Accepted loudness targets in LUFS (EBU R128 broadcast is -23, streaming platforms -14..-16).
 pub const LOUDNESS_RANGE: (f64, f64) = (-50.0, -5.0);
 /// Accepted overlay scales (relative to the source fitted into the frame).
@@ -659,11 +657,8 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
         if fps.time_to_frames_round(t.dur) < 1 {
             bad(format!("duration {} is shorter than one frame", t.dur));
         }
-        if !t.size.is_finite() || !(TITLE_SIZE.0..=TITLE_SIZE.1).contains(&t.size) {
-            bad(format!(
-                "size {} must be within {}..{} of the frame height",
-                t.size, TITLE_SIZE.0, TITLE_SIZE.1
-            ));
+        if let Some(msg) = t.style.invalid() {
+            bad(msg);
         }
         if let crate::project::TitlePos::At { x, y } = t.pos {
             if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
@@ -683,15 +678,12 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
         }
     }
     if let Some(st) = &p.subtitles {
-        if !st.size.is_finite() || !(TITLE_SIZE.0..=TITLE_SIZE.1).contains(&st.size) {
+        if let Some(msg) = st.style.invalid() {
             out.push(Diagnostic::new(
                 Severity::Error,
                 "BAD_SUBTITLES",
                 "subtitles",
-                format!(
-                    "size {} must be within {}..{} of the frame height",
-                    st.size, TITLE_SIZE.0, TITLE_SIZE.1
-                ),
+                msg,
             ));
         }
         for (i, c) in st.cues.iter().enumerate() {
@@ -1813,6 +1805,7 @@ mod tests {
     #[test]
     fn title_rules() {
         use crate::project::{Title, TitlePos};
+        use crate::text::TextStyle;
         let mut p = project();
         p.clips.insert(
             "c".into(),
@@ -1826,9 +1819,7 @@ mod tests {
             text: text.into(),
             dur: Time::from_secs(1),
             pos,
-            size,
-            color: [255; 4],
-            bg: None,
+            style: TextStyle::new(size, [255; 4], None),
             fade_in: Time::ZERO,
             fade_out: Time::ZERO,
         };
@@ -1922,10 +1913,8 @@ mod tests {
                 })
                 .collect(),
             burn: true,
-            size: 0.05,
             pos: crate::project::TitlePos::Bottom,
-            color: [255; 4],
-            bg: None,
+            style: crate::text::TextStyle::new(0.05, [255; 4], None),
         };
         let heavy = |p: &Project| validate(p).iter().any(|d| d.code == "TEXT_HEAVY");
         p.subtitles = Some(subs(100));
