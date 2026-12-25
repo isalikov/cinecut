@@ -23,26 +23,32 @@ pub struct Font {
     name: String,
 }
 
+/// The font file of a weight of the bundled Inter, and the full name of its face. Titles and
+/// drawings share these bytes, so the binary holds one copy.
+pub fn bundled_font(weight: Weight) -> (&'static [u8], &'static str) {
+    match weight {
+        Weight::Regular => (
+            include_bytes!("../../../assets/fonts/Inter-Regular.ttf"),
+            "Inter 4.1 Regular",
+        ),
+        Weight::Medium => (
+            include_bytes!("../../../assets/fonts/Inter-Medium.ttf"),
+            "Inter 4.1 Medium",
+        ),
+        Weight::Semibold => (
+            include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf"),
+            "Inter 4.1 SemiBold",
+        ),
+        Weight::Bold => (
+            include_bytes!("../../../assets/fonts/Inter-Bold.ttf"),
+            "Inter 4.1 Bold",
+        ),
+    }
+}
+
 impl Font {
     pub fn bundled(weight: Weight) -> Font {
-        let (data, name): (&'static [u8], _) = match weight {
-            Weight::Regular => (
-                include_bytes!("../../../assets/fonts/Inter-Regular.ttf"),
-                "Inter 4.1 Regular",
-            ),
-            Weight::Medium => (
-                include_bytes!("../../../assets/fonts/Inter-Medium.ttf"),
-                "Inter 4.1 Medium",
-            ),
-            Weight::Semibold => (
-                include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf"),
-                "Inter 4.1 SemiBold",
-            ),
-            Weight::Bold => (
-                include_bytes!("../../../assets/fonts/Inter-Bold.ttf"),
-                "Inter 4.1 Bold",
-            ),
-        };
+        let (data, name) = bundled_font(weight);
         Font {
             data: Cow::Borrowed(data),
             index: 0,

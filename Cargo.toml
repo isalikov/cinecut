@@ -4,6 +4,7 @@ members = [
     "crates/cinecut-core",
     "crates/cinecut-lang",
     "crates/cinecut-perception",
+    "crates/cinecut-effects",
     "crates/cinecut-media",
     "crates/cinecut-engine",
     "crates/cinecut-mcp",
@@ -21,6 +22,7 @@ publish = false
 cinecut-core = { path = "crates/cinecut-core" }
 cinecut-lang = { path = "crates/cinecut-lang" }
 cinecut-perception = { path = "crates/cinecut-perception" }
+cinecut-effects = { path = "crates/cinecut-effects" }
 cinecut-media = { path = "crates/cinecut-media" }
 cinecut-engine = { path = "crates/cinecut-engine" }
 cinecut-mcp = { path = "crates/cinecut-mcp" }
@@ -32,6 +34,13 @@ ab_glyph = { version = "0.2.33", default-features = false, features = ["std"] }
 ttf-parser = { version = "0.25", default-features = false, features = ["std", "opentype-layout"] }
 # Same results for sin, cos, exp, pow, atan2 on every platform (effects).
 libm = "0.2"
+# Drawings (D46): no system fonts, no memory-mapped fonts, no SVGZ.
+resvg = { version = "0.51", default-features = false, features = ["text", "raster-images"] }
+svgtypes = "0.16"
+simplecss = "0.2"
+log = "0.4"
+png = "0.18"
+zune-jpeg = "0.5"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

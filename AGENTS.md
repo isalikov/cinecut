@@ -28,6 +28,7 @@ Layout and dependency rules (acyclic; enforced by Cargo):
 - `cinecut-core` — time, project model, history, validation, render plans. No I/O, no processes.
 - `cinecut-lang` — Cine-Pipe. Depends on core only; media access goes through the `Host` trait.
 - `cinecut-perception` — pure analysis/imaging algorithms. Depends on core only.
+- `cinecut-effects` — drawings of effects: strict SVG check, `resvg` rendering, layers of a frame. Pure (no I/O, no processes, no system fonts); depends on core, lang and perception.
 - `cinecut-media` — the only crate that spawns FFmpeg/FFprobe and the optional whisper.cpp CLI (`process.rs`: no shell, timeouts, cancellation).
 - `cinecut-engine` — the single API used by every interface. Business logic lives here or below, never in CLI/MCP.
 - `cinecut-mcp`, `cinecut-cli` — argument/response translation only.

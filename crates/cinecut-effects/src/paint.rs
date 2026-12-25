@@ -1,0 +1,528 @@
+//! Frames of an effect: its layers at a time, drawn and laid over each other.
+
+use crate::draw::{self, Fault, Job};
+use crate::library::Library;
+use crate::limits;
+use cinecut_core::look::Grade;
+use cinecut_core::time::Time;
+use cinecut_lang::fx::{Bound, Drawn, FxError, LayerKind, LayerOp, Place};
+use std::collections::VecDeque;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// Pixels: premultiplied RGBA, 8 bits, encoded BT.709, rows without padding.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Canvas {
+    pub w: u32,
+    pub h: u32,
+    pub px: Vec<u8>,
+}
+
+impl Canvas {
+    /// A transparent canvas.
+    pub fn new(w: u32, h: u32) -> Canvas {
+        Canvas {
+            w,
+            h,
+            px: vec![0; w as usize * h as usize * 4],
+        }
+    }
+}
+
+/// Draws one drawing over nothing, at the size of `out` (`out.w` x `out.h`; smaller than the
+/// frame for previews, the same composition). `frame`: the project's frame, the drawing's
+/// units.
+pub fn draw(
+    drawn: &Drawn,
+    library: &Library,
+    frame: (u32, u32),
+    out: &mut Canvas,
+) -> Result<(), FxError> {
+    let start = || drawn.locate(0);
+    sizes(frame, (out.w, out.h)).map_err(|m| FxError::new(start(), m))?;
+    let job = Job {
+        svg: &drawn.svg,
+        library,
+        frame,
+    };
+    let buf = std::mem::take(&mut out.px);
+    out.px = draw::render(job, (out.w, out.h), buf).map_err(|f| error(f, drawn, &start()))?;
+    Ok(())
+}
+
+/// Everything that would make [`draw`] fail, without drawing.
+pub fn check_drawing(drawn: &Drawn, library: &Library, frame: (u32, u32)) -> Result<(), FxError> {
+    let start = drawn.locate(0);
+    sizes(frame, frame).map_err(|m| FxError::new(start.clone(), m))?;
+    let job = Job {
+        svg: &drawn.svg,
+        library,
+        frame,
+    };
+    draw::check(job).map_err(|f| error(f, drawn, &start))
+}
+
+/// Everything that would make `paint` fail at `at`, without drawing (for checks at eval).
+pub fn check(bound: &Bound, library: &Library, at: Time) -> Result<(), FxError> {
+    let stage = bound.stage();
+    let frame = (stage.width, stage.height);
+    sizes(frame, frame).map_err(|m| FxError::new(Place::default(), m))?;
+    for layer in bound.frame(at, library)? {
+        unsupported(&layer.kind, &layer.ops, &layer.place)?;
+        if let LayerKind::Drawing(drawn) = &layer.kind {
+            let job = Job {
+                svg: &drawn.svg,
+                library,
+                frame,
+            };
+            draw::check(job).map_err(|f| error(f, drawn, &layer.place))?;
+        }
+    }
+    Ok(())
+}
+
+fn sizes(frame: (u32, u32), out: (u32, u32)) -> Result<(), String> {
+    let ok = |(w, h): (u32, u32)| {
+        (1..=limits::CANVAS_SIDE).contains(&w) && (1..=limits::CANVAS_SIDE).contains(&h)
+    };
+    if !ok(frame) {
+        return Err(format!(
+            "a frame of {}x{} pixels cannot be drawn; drawings take 1 to {} pixels a side",
+            frame.0,
+            frame.1,
+            limits::CANVAS_SIDE
+        ));
+    }
+    if !ok(out) {
+        return Err(format!(
+            "a picture of {}x{} pixels cannot be drawn; 1 to {} pixels a side",
+            out.0,
+            out.1,
+            limits::CANVAS_SIDE
+        ));
+    }
+    Ok(())
+}
+
+/// A fault of a drawing as an error at its place in the template, or at the layer.
+fn error(f: Fault, drawn: &Drawn, fallback: &Place) -> FxError {
+    let place = f.byte.map_or_else(|| fallback.clone(), |b| drawn.locate(b));
+    FxError::new(place, f.message)
+}
+
+fn unsupported(kind: &LayerKind, ops: &[LayerOp], place: &Place) -> Result<(), FxError> {
+    if let LayerKind::Picture(_) = kind {
+        return Err(FxError::new(
+            place.clone(),
+            "this layer shows the clip's picture, which is not drawn here",
+        ));
+    }
+    if ops.iter().any(|o| matches!(o, LayerOp::Lut(_))) {
+        return Err(FxError::new(
+            place.clone(),
+            "lut() is not applied to drawings and fills",
+        ));
+    }
+    Ok(())
+}
+
+/// Draws the frames of one effect at one output size. Shared by threads.
+pub struct Painter {
+    bound: Bound,
+    library: Arc<Library>,
+    size: (u32, u32),
+    cache: Mutex<Cache>,
+    spare: Mutex<Vec<Vec<u8>>>,
+}
+
+impl std::fmt::Debug for Painter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Painter")
+            .field("effect", &self.bound.effect().name())
+            .field("size", &self.size)
+            .finish()
+    }
+}
+
+/// Buffers kept for drawings that are not cached.
+const SPARE: usize = 2;
+/// Texts remembered without pixels, to see which come again.
+const SEEN: usize = 16;
+/// Memory for cached pictures.
+const CACHE_BYTES: usize = 96 << 20;
+
+/// Pictures of drawings whose text came again. A text drawn once is only remembered; when it
+/// comes a second time its picture is kept, and later frames with the same text (a title that
+/// stands still) copy it instead of drawing it again. Threads that ask for a picture that is
+/// being drawn wait for it.
+struct Cache {
+    capacity: usize,
+    seen: VecDeque<u64>,
+    entries: VecDeque<Entry>,
+}
+
+type Cell = Arc<OnceLock<Result<Arc<Vec<u8>>, Fault>>>;
+
+struct Entry {
+    hash: u64,
+    svg: Arc<str>,
+    cell: Cell,
+}
+
+enum Pixels {
+    Shared(Arc<Vec<u8>>),
+    Owned(Vec<u8>),
+}
+
+impl Pixels {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Pixels::Shared(p) => p,
+            Pixels::Owned(p) => p,
+        }
+    }
+}
+
+impl Painter {
+    /// `size`: the output, the frame's size or smaller with the same shape for previews.
+    pub fn new(bound: Bound, library: Arc<Library>, size: (u32, u32)) -> Painter {
+        let bytes = (size.0 as usize * size.1 as usize * 4).max(1);
+        Painter {
+            bound,
+            library,
+            size,
+            cache: Mutex::new(Cache {
+                capacity: (CACHE_BYTES / bytes).min(8),
+                seen: VecDeque::new(),
+                entries: VecDeque::new(),
+            }),
+            spare: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    fn frame(&self) -> (u32, u32) {
+        let s = self.bound.stage();
+        (s.width, s.height)
+    }
+
+    /// The effect at time `at` (since its start), over nothing. `out` is overwritten.
+    pub fn paint(&self, at: Time, out: &mut Canvas) -> Result<(), FxError> {
+        sizes(self.frame(), self.size).map_err(|m| FxError::new(Place::default(), m))?;
+        let layers = self.bound.frame(at, &*self.library)?;
+        let n = self.size.0 as usize * self.size.1 as usize * 4;
+        out.w = self.size.0;
+        out.h = self.size.1;
+        out.px.resize(n, 0);
+        let mut empty = true;
+        for layer in &layers {
+            unsupported(&layer.kind, &layer.ops, &layer.place)?;
+            let opacity: f64 = layer
+                .ops
+                .iter()
+                .map(|o| match o {
+                    LayerOp::Opacity(k) => k.clamp(0.0, 1.0),
+                    _ => 1.0,
+                })
+                .product();
+            if opacity <= 0.0 {
+                continue;
+            }
+            let grades: Vec<&Grade> = layer
+                .ops
+                .iter()
+                .filter_map(|o| match o {
+                    LayerOp::Grade(g) if !g.is_neutral() => Some(g),
+                    _ => None,
+                })
+                .collect();
+            let k = (opacity * 65_536.0).round() as u32;
+            match &layer.kind {
+                LayerKind::Fill(rgba) => {
+                    let mut c = premultiply(*rgba);
+                    for g in &grades {
+                        let t = GradeTable::new(g);
+                        t.apply(&mut c);
+                    }
+                    fill(&mut out.px, c, k, empty);
+                }
+                LayerKind::Drawing(drawn) => {
+                    let mut pixels = self.drawing(drawn, &layer.place)?;
+                    if !grades.is_empty() {
+                        let mut own = match pixels {
+                            Pixels::Owned(p) => p,
+                            Pixels::Shared(p) => p.as_ref().clone(),
+                        };
+                        for g in &grades {
+                            let t = GradeTable::new(g);
+                            for px in own.as_chunks_mut::<4>().0 {
+                                t.apply(px);
+                            }
+                        }
+                        pixels = Pixels::Owned(own);
+                    }
+                    over(&mut out.px, pixels.bytes(), k, empty);
+                    if let Pixels::Owned(buf) = pixels
+                        && let Ok(mut spare) = self.spare.lock()
+                        && spare.len() < SPARE
+                    {
+                        spare.push(buf);
+                    }
+                }
+                LayerKind::Picture(_) => {}
+            }
+            empty = false;
+        }
+        if empty {
+            out.px.fill(0);
+        }
+        Ok(())
+    }
+
+    /// The pixels of a drawing at this painter's size, from the cache when its text came before.
+    fn drawing(&self, drawn: &Drawn, place: &Place) -> Result<Pixels, FxError> {
+        let mut hasher = std::hash::DefaultHasher::new();
+        drawn.svg.hash(&mut hasher);
+        let hash = hasher.finish();
+        let cell = {
+            let mut cache = self.cache.lock().map_err(|_| {
+                FxError::new(
+                    place.clone(),
+                    "the picture cache was left broken by a failed draw",
+                )
+            })?;
+            cache.cell(hash, &drawn.svg)
+        };
+        let render = || {
+            let buf = self
+                .spare
+                .lock()
+                .ok()
+                .and_then(|mut s| s.pop())
+                .unwrap_or_default();
+            let job = Job {
+                svg: &drawn.svg,
+                library: &self.library,
+                frame: self.frame(),
+            };
+            draw::render(job, self.size, buf)
+        };
+        match cell {
+            Some(cell) => cell
+                .get_or_init(|| render().map(Arc::new))
+                .clone()
+                .map(Pixels::Shared)
+                .map_err(|f| error(f, drawn, place)),
+            None => render()
+                .map(Pixels::Owned)
+                .map_err(|f| error(f, drawn, place)),
+        }
+    }
+}
+
+impl Cache {
+    /// The cell of a text that came before, or `None` the first time (and always when not even
+    /// one picture fits the memory of the cache).
+    fn cell(&mut self, hash: u64, svg: &str) -> Option<Cell> {
+        if self.capacity == 0 {
+            return None;
+        }
+        if let Some(i) = self
+            .entries
+            .iter()
+            .position(|e| e.hash == hash && *e.svg == *svg)
+        {
+            let e = self.entries.remove(i)?;
+            let cell = e.cell.clone();
+            self.entries.push_back(e);
+            return Some(cell);
+        }
+        if self.seen.contains(&hash) {
+            let cell: Cell = Arc::new(OnceLock::new());
+            self.entries.push_back(Entry {
+                hash,
+                svg: Arc::from(svg),
+                cell: cell.clone(),
+            });
+            while self.entries.len() > self.capacity {
+                self.entries.pop_front();
+            }
+            return Some(cell);
+        }
+        self.seen.push_back(hash);
+        if self.seen.len() > SEEN {
+            self.seen.pop_front();
+        }
+        None
+    }
+}
+
+fn premultiply([r, g, b, a]: [u8; 4]) -> [u8; 4] {
+    let m = |c: u8| div255(u32::from(c) * u32::from(a)) as u8;
+    [m(r), m(g), m(b), a]
+}
+
+/// `x / 255`, rounded, for `x` up to 255 * 255.
+#[inline]
+fn div255(x: u32) -> u32 {
+    (x + 128 + ((x + 128) >> 8)) >> 8
+}
+
+/// `c * k / 65536`, rounded; `k` is at most 65536.
+#[inline]
+fn scale(c: u8, k: u32) -> u32 {
+    (u32::from(c) * k + 32_768) >> 16
+}
+
+/// Lays premultiplied `src`, times `k` / 65536, over `dst`; `first`: `dst` is empty.
+fn over(dst: &mut [u8], src: &[u8], k: u32, first: bool) {
+    if first && k >= 65_536 {
+        dst.copy_from_slice(src);
+        return;
+    }
+    let pairs = dst
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(src.as_chunks::<4>().0);
+    for (d, s) in pairs {
+        if *s == [0, 0, 0, 0] {
+            if first {
+                *d = [0, 0, 0, 0];
+            }
+            continue;
+        }
+        let s = s.map(|c| scale(c, k));
+        let inv = if first { 0 } else { 255 - s[3] };
+        for (d, s) in d.iter_mut().zip(s) {
+            *d = (s + div255(u32::from(*d) * inv)).min(255) as u8;
+        }
+    }
+}
+
+/// Lays one premultiplied colour, times `k` / 65536, over all of `dst`.
+fn fill(dst: &mut [u8], c: [u8; 4], k: u32, first: bool) {
+    let s = c.map(|c| scale(c, k));
+    let inv = if first { 0 } else { 255 - s[3] };
+    for d in dst.as_chunks_mut::<4>().0 {
+        for (d, s) in d.iter_mut().zip(s) {
+            *d = (s + div255(u32::from(*d) * inv)).min(255) as u8;
+        }
+    }
+}
+
+/// A grade for 8-bit values: white balance, exposure and contrast per channel from tables, then
+/// saturation, exactly as `cinecut_perception::look::grade_rgb` computes them.
+struct GradeTable {
+    pre: [[f64; 256]; 3],
+    saturation: f64,
+}
+
+impl GradeTable {
+    fn new(g: &Grade) -> GradeTable {
+        use cinecut_perception::look::{from_linear, mid_grey, to_linear};
+        let gain = 2f64.powf(g.exposure);
+        let wb = [1.0 + 0.2 * g.temp, 1.0 - 0.2 * g.tint, 1.0 - 0.2 * g.temp];
+        let p = mid_grey();
+        let mut pre = [[0.0; 256]; 3];
+        for (i, table) in pre.iter_mut().enumerate() {
+            for (v, out) in table.iter_mut().enumerate() {
+                let c = from_linear((to_linear(v as f64 / 255.0) * wb[i] * gain).clamp(0.0, 1.0));
+                *out = p + (c - p) * g.contrast;
+            }
+        }
+        GradeTable {
+            pre,
+            saturation: g.saturation,
+        }
+    }
+
+    /// Grades one premultiplied pixel.
+    fn apply(&self, px: &mut [u8; 4]) {
+        let a = u32::from(px[3]);
+        if a == 0 {
+            return;
+        }
+        let straight = |c: u8| ((u32::from(c) * 255 + a / 2) / a).min(255) as usize;
+        let c = [
+            self.pre[0][straight(px[0])],
+            self.pre[1][straight(px[1])],
+            self.pre[2][straight(px[2])],
+        ];
+        let y = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        for i in 0..3 {
+            let v = (y + (c[i] - y) * self.saturation).clamp(0.0, 1.0);
+            let straight = (v * 255.0).round() as u32;
+            px[i] = div255(straight * a) as u8;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rounding_helpers_are_exact() {
+        for x in 0..=255 * 255 {
+            assert_eq!(div255(x), (f64::from(x) / 255.0).round() as u32, "{x}");
+        }
+        assert_eq!(scale(200, 65_536), 200);
+        assert_eq!(scale(200, 32_768), 100);
+    }
+
+    #[test]
+    fn layers_lie_over_each_other_like_porter_duff() {
+        let mut dst = vec![0u8; 8];
+        fill(&mut dst, premultiply([255, 0, 0, 255]), 65_536, true);
+        assert_eq!(&dst[..4], &[255, 0, 0, 255]);
+        // Half-transparent white over red.
+        over(&mut dst, &[128, 128, 128, 128, 0, 0, 0, 0], 65_536, false);
+        assert_eq!(&dst[..4], &[255, 128, 128, 255]);
+        assert_eq!(&dst[4..], &[255, 0, 0, 255]);
+        // Opacity 0.5 of an opaque blue on an empty canvas.
+        let mut d = vec![9u8; 4];
+        over(&mut d, &[0, 0, 255, 255], 32_768, true);
+        assert_eq!(d, vec![0, 0, 128, 128]);
+    }
+
+    #[test]
+    fn the_grade_table_agrees_with_the_grade_of_looks() {
+        let g = Grade {
+            exposure: 0.7,
+            contrast: 1.3,
+            saturation: 0.4,
+            temp: 0.5,
+            tint: -0.3,
+        };
+        let t = GradeTable::new(&g);
+        for &rgb in &[[255u8, 0, 0], [10, 200, 90], [128, 128, 128], [0, 0, 0]] {
+            let mut px = [rgb[0], rgb[1], rgb[2], 255];
+            t.apply(&mut px);
+            let want = cinecut_perception::look::grade_rgb(&g, rgb.map(|c| f64::from(c) / 255.0))
+                .map(|c| (c * 255.0).round() as u8);
+            assert_eq!(&px[..3], &want[..], "{rgb:?}");
+        }
+    }
+
+    #[test]
+    fn a_text_is_kept_when_it_comes_again() {
+        let mut c = Cache {
+            capacity: 2,
+            seen: VecDeque::new(),
+            entries: VecDeque::new(),
+        };
+        assert!(c.cell(1, "a").is_none());
+        let first = c.cell(1, "a").unwrap();
+        let again = c.cell(1, "a").unwrap();
+        assert!(Arc::ptr_eq(&first, &again));
+        // The same hash with another text is another picture.
+        assert!(c.cell(1, "b").is_some());
+        assert!(c.cell(2, "c").is_none());
+        assert!(c.cell(2, "c").is_some());
+        assert_eq!(c.entries.len(), 2, "bounded");
+    }
+}
