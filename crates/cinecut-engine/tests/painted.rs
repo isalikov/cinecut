@@ -619,6 +619,106 @@ fn the_cache_keeps_painted_previews_within_its_limit() {
 }
 
 #[test]
+fn watch_shows_a_definition_with_its_defaults() {
+    let dir = plain_dir("defaults");
+    let mut e = engine(&dir, None);
+    ok(
+        &mut e,
+        r##"project(fps=30, size=(320,180))
+effect tint(k=0.5) {
+  picture | opacity(1 - k)
+}
+effect badge(label="NEW") {
+  draw("""<svg viewBox="0 0 {w} {h}"><rect x="0" y="0" width="{w / 2}" height="{h}" fill="#ffffff"/><text x="{w / 2 + 20}" y="{h - 40}" font-size="40" fill="#00ff00">{label}</text></svg>""")
+}
+effect named(name) {
+  draw("""<svg viewBox="0 0 {w} {h}"><text x="10" y="100" font-size="30" fill="#ffffff">{name}</text></svg>""")
+}
+card = draw("cards/card.svg", dur=1s, title="x", logo=image("logo.png")) | tint()
+timeline(card, badge(dur=1s), named(name="Ann", dur=1s))"##,
+    );
+    let watch = |e: &mut Engine, target: &str| {
+        let req = cinecut_engine::WatchReq {
+            target: target.into(),
+            mode: Some("frames".into()),
+            times: Some(vec![json!("1s")]),
+            format: Some("png".into()),
+            ..cinecut_engine::WatchReq::default()
+        };
+        e.watch(&req, &CancelToken::new())
+    };
+    let r = watch(&mut e, "effect:badge");
+    assert!(r.ok, "{}", r.text);
+    assert!(
+        r.text.contains("effect:badge (badge(label=\"NEW\"))"),
+        "{}",
+        r.text
+    );
+    assert!(r.text.contains("effect:badge frame 30"), "{}", r.text);
+    let r2 = watch(&mut e, "effect:tint");
+    assert!(r2.ok, "{}", r2.text);
+    assert!(
+        r2.text.contains("tint(k=0.5) over a neutral picture"),
+        "{}",
+        r2.text
+    );
+    let r3 = watch(&mut e, "effect:named");
+    assert!(
+        !r3.ok
+            && r3
+                .text
+                .contains("effect:named cannot be shown with its defaults: 'name' has none"),
+        "{}",
+        r3.text
+    );
+    let r4 = watch(&mut e, "effect:none");
+    assert!(
+        !r4.ok
+            && r4
+                .text
+                .contains("no effect 'none' (effects: badge, named, tint)"),
+        "{}",
+        r4.text
+    );
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let img = png_rgb(&dir, &r.images[0].data, 320, 180);
+    near(
+        img.get(40, 90),
+        [255, 255, 255],
+        4,
+        "the drawing's white half",
+    );
+    near(
+        img.get(220, 60),
+        [128, 128, 128],
+        4,
+        "grey where it draws nothing",
+    );
+    let green = (160..320)
+        .flat_map(|x| (100..150).map(move |y| (x, y)))
+        .filter(|&(x, y)| {
+            let [r, g, b] = img.get(x, y);
+            g > 150 && r < 100 && b < 100
+        })
+        .count();
+    assert!(green > 50, "the default label: {green} green pixels");
+    // The neutral picture at half opacity over the grey: two greys, no colour.
+    let img = png_rgb(&dir, &r2.images[0].data, 320, 180);
+    let (a, b) = (img.get(10, 90), img.get(30, 90));
+    for px in [a, b] {
+        assert!(
+            px[0].abs_diff(px[1]) <= 3 && px[1].abs_diff(px[2]) <= 3,
+            "grey: {px:?}"
+        );
+        assert!((100..=150).contains(&px[1]), "about middle grey: {px:?}");
+    }
+    assert!(a[1].abs_diff(b[1]) >= 6, "the squares show: {a:?} {b:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn previews_from_proxies_never_stand_in_for_finals() {
     if !common::ffmpeg_available() {
         return;

@@ -1184,3 +1184,33 @@ fn a_paint_names_the_files_it_draws_with() {
 fn card_look(p: &Project) -> Option<Box<Look>> {
     p.clips["card"].look.clone()
 }
+
+#[test]
+fn a_definition_alone_is_painted_with_its_defaults() {
+    let p = film();
+    let fps = p.settings.fps;
+    let over = cinecut_core::plan::effect_paint(&p, "vf", 90, true).expect("a paint");
+    assert_eq!(over.clip, "effect:vf");
+    assert_eq!((over.drawing.as_ref(), over.fx.len()), (None, 1));
+    assert!(over.fx[0].args.is_empty(), "its defaults");
+    assert_eq!(
+        over.inputs.len(),
+        1,
+        "a neutral picture stands for the clip's"
+    );
+    assert_eq!(over.inputs[0].size, (p.settings.width, p.settings.height));
+    assert_eq!(
+        (over.clip_frames, over.src_len),
+        (90, fps.frames_to_time(90))
+    );
+    assert_eq!(over.effects.keys().collect::<Vec<_>>(), ["vf"]);
+    let alone = cinecut_core::plan::effect_paint(&p, "vf", 90, false).expect("a paint");
+    assert!(alone.inputs.is_empty() && alone.fx.is_empty());
+    assert_eq!(
+        alone.drawing.as_ref().and_then(Drawing::effect),
+        Some("vf"),
+        "drawn as a clip of its own"
+    );
+    assert_ne!(over.key(), alone.key());
+    assert!(cinecut_core::plan::effect_paint(&p, "none", 90, true).is_none());
+}

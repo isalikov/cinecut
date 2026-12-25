@@ -362,6 +362,58 @@ pub fn paint_of(project: &Project, c: &Clip) -> Option<Box<Paint>> {
     }))
 }
 
+/// The paint of definition `name` alone, with its defaults, over `frames` frames from its start:
+/// what `watch target="effect:name"` shows. `picture` says that the definition treats a picture
+/// (the caller compiled it); a neutral input of the frame's size stands for it, whose frames the
+/// caller supplies. Otherwise the definition is drawn as a clip of its own.
+pub fn effect_paint(
+    project: &Project,
+    name: &str,
+    frames: i64,
+    picture: bool,
+) -> Option<Box<Paint>> {
+    if !project.effects.contains_key(name) {
+        return None;
+    }
+    let fps = project.settings.fps;
+    let frame = (project.settings.width, project.settings.height);
+    let (drawing, fx, inputs) = if picture {
+        let neutral = PaintInput {
+            asset: String::new(),
+            path: String::new(),
+            fingerprint: "neutral".into(),
+            src_in: Time::ZERO,
+            speed: Speed::ONE,
+            size: frame,
+            picture: SourcePicture::default(),
+            seekable: true,
+        };
+        let used = EffectUse::new(name, BTreeMap::new());
+        (None, vec![used], vec![neutral])
+    } else {
+        let drawn = Drawing {
+            source: effect::DrawingSource::Effect { name: name.into() },
+            args: BTreeMap::new(),
+        };
+        (Some(drawn), Vec::new(), Vec::new())
+    };
+    Some(Box::new(Paint {
+        clip: format!("effect:{name}"),
+        fps,
+        frame,
+        drawing,
+        fx,
+        effects: effect::needed(&project.effects, std::iter::once(name)),
+        src_in: Time::ZERO,
+        speed: Speed::ONE,
+        src_len: fps.frames_to_time(frames),
+        clip_frames: frames.max(1),
+        inputs,
+        look: None,
+        crop: [0.0; 4],
+    }))
+}
+
 /// How a source's pictures must be converted to the timeline's SDR BT.709 frames.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct SourcePicture {

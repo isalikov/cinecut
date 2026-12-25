@@ -4,11 +4,12 @@
 //! text reply repeats the same mapping, so an agent can paste times straight into `trim()`.
 //! Timeline views are taken from a real preview render of the current state, so they show
 //! the composition (fit/letterbox, fades, gaps) rather than the sources. Drawings (a drawn
-//! asset or clip) are drawn directly, as renders draw them, on neutral grey where they are
+//! asset or clip) and definitions of effects (`effect:name`, with their defaults, over a neutral
+//! picture) are drawn directly, as renders draw them, on neutral grey where they are
 //! transparent.
 
 use crate::{Engine, ImageOut, Reply};
-use cinecut_core::plan::{Paint, SourcePicture, paint_of, source_picture};
+use cinecut_core::plan::{Paint, SourcePicture, effect_paint, paint_of, source_picture};
 use cinecut_core::project::{Clip, PlacedKind, Project};
 use cinecut_core::time::{Rate, Time};
 use cinecut_media::CancelToken;
@@ -25,6 +26,11 @@ pub const MAX_FRAMES_IMAGES: usize = 8;
 const SHEET_MAX_W: u32 = 1600;
 /// What shows through where a drawing is transparent.
 const BACKDROP: u8 = 128;
+/// How long `watch target="effect:name"` shows a definition.
+const EFFECT_SECONDS: i64 = 3;
+/// The neutral picture under a definition that treats one: two greys (Y', limited range) in
+/// squares of a ninth of the frame's height.
+const NEUTRAL: [u8; 2] = [112, 136];
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct WatchReq {
@@ -74,16 +80,19 @@ enum Subject {
         origin: Time,
         len: Time,
     },
-    /// A drawing (a drawn asset, or a clip of one), drawn directly: frames of the clip.
+    /// A drawing (a drawn asset, or a clip of one) or a definition with its defaults, drawn
+    /// directly: frames of the clip.
     Drawn {
-        /// The drawn asset.
+        /// The drawn asset, or `effect:name`.
         id: String,
-        /// The clip, or the asset.
+        /// The clip, the asset or `effect:name`.
         label: String,
-        /// What the drawing is (`Drawing::label`).
+        /// What is shown, for the title.
         what: String,
         paint: Box<Paint>,
         len: Time,
+        /// The definition treats a picture: the neutral one stands for it.
+        neutral: bool,
     },
     Timeline,
 }
@@ -114,7 +123,10 @@ impl Engine {
         }
     }
 
-    fn subject(&self, target: &str) -> Result<Subject, String> {
+    fn subject(&mut self, target: &str) -> Result<Subject, String> {
+        if let Some(name) = target.strip_prefix("effect:") {
+            return self.effect_subject(name);
+        }
         let p = self.project();
         if target == "timeline" {
             return Ok(Subject::Timeline);
@@ -153,9 +165,10 @@ impl Engine {
             return Ok(Subject::Drawn {
                 id: a.id.clone(),
                 label: target.to_string(),
-                what,
+                what: format!("drawing: {what}"),
                 len: p.settings.fps.frames_to_time(paint.clip_frames),
                 paint,
+                neutral: false,
             });
         }
         if p.assets.contains_key(target) {
@@ -172,6 +185,58 @@ impl Engine {
             "unknown target '{target}' (targets: {})",
             known.join(", ")
         ))
+    }
+
+    /// `effect:name`: the definition with its defaults, over `EFFECT_SECONDS`.
+    fn effect_subject(&mut self, name: &str) -> Result<Subject, String> {
+        let Some(def) = self.project().effects.get(name).cloned() else {
+            let names: Vec<String> = self.project().effects.keys().cloned().collect();
+            return Err(format!(
+                "no effect '{name}' (effects: {})",
+                if names.is_empty() {
+                    "none".to_string()
+                } else {
+                    names.join(", ")
+                }
+            ));
+        };
+        let fx = (self.compiled.effect(&def))
+            .map_err(|e| format!("effect {name} does not compile: {e}"))?;
+        let missing: Vec<String> = (fx.params().iter())
+            .filter(|p| p.default.is_none())
+            .map(|p| format!("'{}'", p.name))
+            .collect();
+        if !missing.is_empty() {
+            return Err(format!(
+                "effect:{name} cannot be shown with its defaults: {} {} none",
+                missing.join(", "),
+                if missing.len() == 1 { "has" } else { "have" }
+            ));
+        }
+        let fps = self.project().settings.fps;
+        let frames = fps.time_to_frames_round(Time::from_secs(EFFECT_SECONDS));
+        let picture = fx.uses_picture();
+        let paint = effect_paint(self.project(), name, frames, picture)
+            .ok_or_else(|| format!("no effect '{name}'"))?;
+        let defaults: Vec<String> = (fx.params().iter())
+            .map(|p| format!("{}={}", p.name, p.default.as_deref().unwrap_or_default()))
+            .collect();
+        Ok(Subject::Drawn {
+            id: format!("effect:{name}"),
+            label: format!("effect:{name}"),
+            what: format!(
+                "{name}({}){}",
+                defaults.join(", "),
+                if picture {
+                    " over a neutral picture"
+                } else {
+                    ""
+                }
+            ),
+            len: fps.frames_to_time(frames),
+            paint,
+            neutral: picture,
+        })
     }
 
     fn watch_inner(&mut self, req: &WatchReq, cancel: &CancelToken) -> Result<Reply, String> {
@@ -435,9 +500,14 @@ impl Engine {
                     let frame = fps.time_to_frames_floor(p.t);
                     p.label = format!("{label} +{}", p.t.clock_short());
                     if p.sub.is_none() {
-                        p.sub = Some(format!("drawing {id} frame {frame}"));
+                        p.sub = Some(format!("{id} frame {frame}"));
                     }
-                    let mut m = json!({ "drawing": id, "t": p.t.clock_short(), "t_s": p.t.as_secs_f64(), "frame": frame });
+                    let kind = if id.starts_with("effect:") {
+                        "effect"
+                    } else {
+                        "drawing"
+                    };
+                    let mut m = json!({ kind: id, "t": p.t.clock_short(), "t_s": p.t.as_secs_f64(), "frame": frame });
                     if label != id {
                         m["clip"] = json!(label);
                     }
@@ -448,7 +518,7 @@ impl Engine {
                     self.project().settings.height,
                 );
                 let title = format!(
-                    "{label} (drawing: {what}) {}-{} {mode}{header_extra}, drawn on grey",
+                    "{label} ({what}) {}-{} {mode}{header_extra}, drawn on grey",
                     from.clock_short(),
                     to.clock_short()
                 );
@@ -620,13 +690,13 @@ impl Engine {
                 frames[k] = Some(img);
             }
         }
-        if let Subject::Drawn { paint, .. } = subject {
+        if let Subject::Drawn { paint, neutral, .. } = subject {
             let ns: Vec<i64> = picks
                 .iter()
                 .map(|p| fps.time_to_frames_floor(p.t))
                 .collect();
             for (k, img) in self
-                .draw_frames(paint, &ns, (w, h))?
+                .draw_frames(paint, &ns, (w, h), *neutral)?
                 .into_iter()
                 .enumerate()
             {
@@ -704,22 +774,34 @@ impl Engine {
     }
 
     /// Clip frames `ns` of a drawing at `size`, drawn as renders draw them (through the
-    /// planes of a render, with alpha), on neutral grey where they are transparent.
+    /// planes of a render, with alpha), on neutral grey where they are transparent. `neutral`:
+    /// the neutral picture is the clip's own.
     fn draw_frames(
         &mut self,
         paint: &Paint,
         ns: &[i64],
         (w, h): (u32, u32),
+        neutral: bool,
     ) -> Result<Vec<Image>, String> {
         let library = (self.shelf.prepare(&self.fs, &self.base_dir, [paint])?).library;
         let composer = cinecut_effects::Composer::new(paint, library, (w, h), true)
             .map_err(|e| e.to_string())?;
         let mut planes = vec![0u8; composer.frame_len()];
+        let own = neutral.then(|| neutral_picture(w, h));
         let mut canvas = cinecut_effects::Canvas::new(w, h);
         let mut out = Vec::with_capacity(ns.len());
         for &n in ns {
+            let picture = own.as_ref().map(|data| cinecut_effects::Picture {
+                planes: cinecut_effects::Planes {
+                    w,
+                    h,
+                    data,
+                    alpha: true,
+                },
+                inside: cinecut_effects::Rect::full(w, h),
+            });
             composer
-                .paint(n, None, &mut planes)
+                .paint(n, picture, &mut planes)
                 .map_err(|e| format!("frame {n}: {e}"))?;
             let p = cinecut_effects::Planes {
                 w,
@@ -922,4 +1004,18 @@ fn encode_image(img: &Image, fmt: Format) -> Result<ImageOut, String> {
         width: img.w,
         height: img.h,
     })
+}
+
+/// The neutral picture of `w` x `h`, yuva420p: two greys in squares, opaque.
+fn neutral_picture(w: u32, h: u32) -> Vec<u8> {
+    let (wu, hu) = (w as usize, h as usize);
+    let side = (hu / 9).max(1);
+    let mut data = Vec::with_capacity(cinecut_effects::yuv::frame_len(w, h, true));
+    for y in 0..hu {
+        data.extend((0..wu).map(|x| NEUTRAL[(x / side + y / side) % 2]));
+    }
+    let chroma = wu.div_ceil(2) * hu.div_ceil(2);
+    data.resize(data.len() + 2 * chroma, 128);
+    data.resize(data.len() + wu * hu, 255);
+    data
 }
