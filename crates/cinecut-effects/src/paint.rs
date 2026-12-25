@@ -484,23 +484,8 @@ impl Stack {
     /// Marks the pixels a drawing covers. `Touched::cover` takes a canvas: an owned picture
     /// lends its buffer, a cached one is copied (0.2 ms at 1080p).
     fn cover(&self, t: &mut Touched, pixels: Pixels) -> Result<Pixels, FxError> {
-        let (w, h) = self.size;
-        let px = match pixels {
-            Pixels::Owned(px) => px,
-            Pixels::Shared(p) => {
-                let mut own = self.buffer();
-                own.clear();
-                own.extend_from_slice(&p);
-                let canvas = Canvas { w, h, px: own };
-                let done = t.cover(&canvas);
-                self.give_back(Pixels::Owned(canvas.px));
-                done.map_err(fault)?;
-                return Ok(Pixels::Shared(p));
-            }
-        };
-        let canvas = Canvas { w, h, px };
-        t.cover(&canvas).map_err(fault)?;
-        Ok(Pixels::Owned(canvas.px))
+        t.cover_px(pixels.bytes()).map_err(fault)?;
+        Ok(pixels)
     }
 
     fn buffer(&self) -> Vec<u8> {
