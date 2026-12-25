@@ -312,7 +312,7 @@ impl Engine {
     }
 
     /// A copy for read-only work on another thread while this engine runs a request. `inspect`
-    /// and `watch` of sources (assets and clips, not the timeline) on the copy answer exactly as
+    /// and `watch` of anything but the timeline (`effect:NAME` too) on the copy answer exactly as
     /// this engine would, as long as its project does not change meanwhile — `export`,
     /// `inspect` and `watch` never change it; `eval` and `tx` do. Both may write the shared
     /// cache (atomically). Whatever the copy itself changes is discarded with it. Cheap: the

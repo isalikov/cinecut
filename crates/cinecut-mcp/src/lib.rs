@@ -6,10 +6,10 @@
 //!
 //! Requests that change the project (`eval`, `tx`) run one at a time, in order. While a call
 //! that leaves the project unchanged runs (`export`, `watch`, `inspect`), later read-only calls
-//! (`inspect`, `watch` of sources) are answered at once from a snapshot of the engine
-//! (`Engine::snapshot`); everything else waits its turn. A reader thread keeps consuming stdin,
-//! so `notifications/cancelled` stops a running render, analysis or waiting call; a cancelled
-//! request gets no response.
+//! (`inspect`, `watch` of anything but the timeline) are answered at once from a snapshot of
+//! the engine (`Engine::snapshot`); everything else waits its turn. A reader thread keeps
+//! consuming stdin, so `notifications/cancelled` stops a running render, analysis or waiting
+//! call; a cancelled request gets no response.
 
 use cinecut_engine::{Engine, EvalOpts, ExportReq, InspectReq, Reply, WatchReq};
 use cinecut_media::CancelToken;
@@ -70,7 +70,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "watch",
-            "description": "See footage: returns labelled images. target: asset id, clip id or \"timeline\" (renders the current edit). mode: sheet (n frames, default 12) | shots (one per detected shot / per timeline item) | frames (times=[...], up to 8 large) | audio (waveform, levels, silences). from/to narrow the range (\"12.4s\", \"01:15.5\", seconds).",
+            "description": "See footage: returns labelled images. target: asset id, clip id, \"effect:NAME\" (a definition alone) or \"timeline\" (renders the current edit). mode: sheet (n frames, default 12) | shots (one per detected shot / per timeline item) | frames (times=[...], up to 8 large) | audio (waveform, levels, silences). from/to narrow the range (\"12.4s\", \"01:15.5\", seconds).",
             "inputSchema": { "type": "object", "properties": {
                 "target": { "type": "string" },
                 "mode": { "type": "string", "enum": ["sheet", "shots", "frames", "audio"] },

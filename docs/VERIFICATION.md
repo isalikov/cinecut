@@ -51,7 +51,7 @@ Apple M3 Pro, macOS 27.0, FFmpeg 9.0.2, release build, synthetic demo media (`sc
 | eval a 4-clip timeline (process start to saved project) | 146 ms |
 | preview render of a 13 s timeline at 640x360, verified | 0.79 s (16.4x realtime) |
 | final render, 13 s at 1280x720 libx264 crf 18, verified | 2.74 s (4.7x realtime) |
-| MCP tool schemas (`tools/list`, o200k) | 1,446 tokens |
+| MCP tool schemas (`tools/list`, o200k) | 1,462 tokens |
 | 20 s 4K 10-bit HEVC (debug build, loaded machine): proxy build; 12-frame sheet, analysis, 20 s preview without → with the proxy | 3.3 s; 2.42 → 0.44 s, 3.19 → 0.57 s, 3.59 → 0.69 s |
 
 The render rows were measured before renders ran picture and sound in separate FFmpeg runs (P9.1); an A/B of the final render on a heavily loaded machine showed no measurable difference (medians 4.3 s before, 3.8 s after, very noisy). They will be re-measured on an idle machine.
