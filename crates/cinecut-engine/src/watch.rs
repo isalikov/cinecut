@@ -302,6 +302,12 @@ impl Engine {
             Some(o) => return Err(format!("unknown format '{o}' (jpeg, png)")),
         };
         let subject = self.subject(&req.target, mode == "audio")?;
+        if let ("shots", Subject::Drawn { id, label, .. }) = (mode, &subject) {
+            return Err(format!(
+                "'{label}' is {} and has no shots; mode=\"sheet\" shows its frames",
+                drawn_kind(id)
+            ));
+        }
         let fps = self.project().settings.fps;
         // Range within the subject: source time for sources (relative to a clip's in point
         // for clips), timeline time for the timeline.
@@ -596,7 +602,11 @@ impl Engine {
                     let frame = fps.time_to_frames_floor(p.t);
                     p.label = format!("{label} +{}", p.t.clock_short());
                     if p.sub.is_none() {
-                        p.sub = Some(format!("{id} frame {frame}"));
+                        p.sub = Some(if label == id {
+                            format!("frame {frame}")
+                        } else {
+                            format!("{id} frame {frame}")
+                        });
                     }
                     let kind = if id.starts_with("effect:") {
                         "effect"
@@ -1086,8 +1096,8 @@ impl Engine {
         cancel: &CancelToken,
     ) -> Result<Reply, String> {
         let (analysis, origin, title, note) = match subject {
-            Subject::Drawn { label, .. } => {
-                return Err(format!("'{label}' is a drawing and has no sound"));
+            Subject::Drawn { id, label, .. } => {
+                return Err(format!("'{label}' is {} and has no sound", drawn_kind(id)));
             }
             Subject::Painted { id, .. } => {
                 return Err(format!("'{id}' is heard as its source"));
@@ -1317,4 +1327,13 @@ fn proxy_fits(src: (u32, u32), crop: [f64; 4], (w, h): (u32, u32)) -> bool {
     }
     let s = (f64::from(w) / cw).min(f64::from(h) / ch);
     s * f64::from(src.0) <= f64::from(pw) + 0.5 && s * f64::from(src.1) <= f64::from(ph) + 0.5
+}
+
+/// What a drawn subject is, for messages: a drawing, or the definition of an effect.
+fn drawn_kind(id: &str) -> &'static str {
+    if id.starts_with("effect:") {
+        "an effect"
+    } else {
+        "a drawing"
+    }
 }

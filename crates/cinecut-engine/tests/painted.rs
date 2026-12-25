@@ -248,6 +248,19 @@ fn watch_draws_a_drawing_directly_on_grey() {
         "{}",
         r.text
     );
+    let shots = cinecut_engine::WatchReq {
+        target: "card".into(),
+        mode: Some("shots".into()),
+        ..cinecut_engine::WatchReq::default()
+    };
+    let r = e.watch(&shots, &CancelToken::new());
+    assert!(
+        !r.ok
+            && r.text
+                .contains("'card' is a drawing and has no shots; mode=\"sheet\" shows its frames"),
+        "{}",
+        r.text
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -654,7 +667,27 @@ timeline(card, badge(dur=1s), named(name="Ann", dur=1s))"##,
         "{}",
         r.text
     );
-    assert!(r.text.contains("effect:badge frame 30"), "{}", r.text);
+    assert!(
+        r.text.contains("#1 effect:badge +00:01.000 | frame 30"),
+        "{}",
+        r.text
+    );
+    let shots = e.watch(
+        &cinecut_engine::WatchReq {
+            target: "effect:badge".into(),
+            mode: Some("shots".into()),
+            ..cinecut_engine::WatchReq::default()
+        },
+        &CancelToken::new(),
+    );
+    assert!(
+        !shots.ok
+            && shots.text.contains(
+                "'effect:badge' is an effect and has no shots; mode=\"sheet\" shows its frames"
+            ),
+        "{}",
+        shots.text
+    );
     let r2 = watch(&mut e, "effect:tint");
     assert!(r2.ok, "{}", r2.text);
     assert!(
