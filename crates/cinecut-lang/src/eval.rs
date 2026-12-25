@@ -172,6 +172,25 @@ pub const FUNCTIONS: &[&str] = &[
 /// Functions and operations added with drawings and effects: old scripts may use these words as
 /// names of their own values, so they stay allowed as names.
 const NEW_NAMES: &[&str] = &["draw", "image", "font", "import", "remove_effects"];
+
+/// Whether a script may give `name` to a value (`name = …`): letters, digits and `_`, not
+/// starting with a digit, at most 64 bytes, and neither `true`, `false` nor a function or an
+/// operation of Cine-Pipe. The functions that came with drawings and effects (`draw`, `image`,
+/// `font`, `import`, `remove_effects`) may still be names, so scripts written before them keep
+/// working.
+pub fn is_assignable(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
+        && chars.all(|c| c.is_alphanumeric() || c == '_')
+        && name.len() <= 64
+        && !built_in(name)
+}
+
+/// A word a script cannot assign to.
+fn built_in(name: &str) -> bool {
+    (FUNCTIONS.contains(&name) || PIPE_OPS.contains(&name)) && !NEW_NAMES.contains(&name)
+        || matches!(name, "true" | "false")
+}
 pub const PIPE_OPS: &[&str] = &[
     "loudness",
     "trim",
@@ -446,18 +465,19 @@ impl Ev<'_> {
     }
 
     fn check_bindable(&self, name: &str, span: Span) -> Result<(), LangError> {
-        if (FUNCTIONS.contains(&name) || PIPE_OPS.contains(&name)) && !NEW_NAMES.contains(&name)
-            || matches!(name, "true" | "false")
-        {
-            return Err(LangError::new(
-                span,
-                format!("'{name}' is a built-in name and cannot be assigned"),
-            ));
+        if is_assignable(name) {
+            return Ok(());
         }
-        if name.len() > 64 {
-            return Err(LangError::new(span, "names are limited to 64 characters"));
-        }
-        Ok(())
+        let msg = if built_in(name) {
+            format!("'{name}' is a built-in name and cannot be assigned")
+        } else if name.len() > 64 {
+            "names are limited to 64 characters".to_string()
+        } else {
+            format!(
+                "'{name}' is not a name: use letters, digits and '_', not starting with a digit"
+            )
+        };
+        Err(LangError::new(span, msg))
     }
 
     fn bind(&mut self, name: &str, v: Val, span: Span) -> Result<(), LangError> {

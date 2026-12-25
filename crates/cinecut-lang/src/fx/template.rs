@@ -100,8 +100,12 @@ pub(crate) fn parse(text: &str, map: &TextMap) -> Result<Vec<Piece>, LangError> 
             ));
         }
         let open = at(i);
-        let end = closing(bytes, i + 1).ok_or_else(|| {
-            LangError::new(open, "'{' without '}' (a literal brace is written {{)")
+        let end = closing(bytes, i + 1).map_err(|e| match e {
+            Some(b) => LangError::new(
+                at(b),
+                "a backslash before a quote in {…}: write a plain quote, {image(\"logo.png\")}; nothing is escaped in a \"\"\"…\"\"\" text or a drawing file",
+            ),
+            None => LangError::new(open, "'{' without '}' (a literal brace is written {{)"),
         })?;
         let inner = &text[i + 1..end];
         let place = |b: usize| map.span(text, i + 1 + b);
@@ -195,11 +199,14 @@ pub(crate) fn parse(text: &str, map: &TextMap) -> Result<Vec<Piece>, LangError> 
 
 /// The byte of the `}` that closes the brace opened just before `from`: strings and brackets in
 /// between are skipped.
-fn closing(bytes: &[u8], from: usize) -> Option<usize> {
+/// The `}` that closes the `{` before `from`. `Err(Some(at))`: a backslash before a quote outside
+/// a string (an escape where nothing is escaped); `Err(None)`: no `}`.
+fn closing(bytes: &[u8], from: usize) -> Result<usize, Option<usize>> {
     let mut depth = 0usize;
     let mut i = from;
     while i < bytes.len() {
         match bytes[i] {
+            b'\\' if matches!(bytes.get(i + 1), Some(b'"' | b'\'')) => return Err(Some(i)),
             q @ (b'"' | b'\'') => {
                 i += 1;
                 while i < bytes.len() && bytes[i] != q && bytes[i] != b'\n' {
@@ -211,13 +218,13 @@ fn closing(bytes: &[u8], from: usize) -> Option<usize> {
             }
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' => depth = depth.saturating_sub(1),
-            b'}' if depth == 0 => return Some(i),
+            b'}' if depth == 0 => return Ok(i),
             b'}' => depth -= 1,
             _ => {}
         }
         i += 1;
     }
-    None
+    Err(None)
 }
 
 /// Reads what a `{…}` holds; `place` gives the place of a byte of `inner`.

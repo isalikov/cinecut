@@ -13,7 +13,7 @@ pub mod lexer;
 pub mod parser;
 
 pub use error::LangError;
-pub use eval::{Host, Outcome, TextFile};
+pub use eval::{Host, Outcome, TextFile, is_assignable};
 
 use cinecut_core::Project;
 

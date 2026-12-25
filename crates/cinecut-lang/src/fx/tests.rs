@@ -664,6 +664,7 @@ fn templates() {
         ("{true}{false}", "10"),
         ("{\n  1 +\n  2\n}", "3"),
         ("{join(chars(\"ab\"), \"}\")}", "a}b"),
+        ("{len(\"a\\\"b\")}", "3"),
     ] {
         assert_eq!(render(tpl, 0.0).unwrap(), want, "{tpl}");
     }
@@ -709,6 +710,10 @@ fn templates() {
         (
             "<a {",
             "line 2:17: '{' without '}' (a literal brace is written {{)",
+        ),
+        (
+            "<image href=\"{image(\\\"a.png\\\")}\"/>",
+            "line 2:34: a backslash before a quote in {…}: write a plain quote, {image(\"logo.png\")}; nothing is escaped in a \"\"\"…\"\"\" text or a drawing file",
         ),
         (
             "a}",

@@ -2042,6 +2042,10 @@ fn drawing_errors_point_into_the_script() {
             "line 1:25: cannot read the image 'nope.png'",
         ),
         (
+            "c = draw(\"\"\"<svg>{image(\\\"x.png\\\")}</svg>\"\"\", dur=1s)",
+            "line 1:25: a backslash before a quote in {…}: write a plain quote, {image(\"logo.png\")}; nothing is escaped in a \"\"\"…\"\"\" text or a drawing file",
+        ),
+        (
             "x = image(\"logo.png\")",
             "line 1:5: images and fonts cannot be stored in a name; give image(\"…\") or font(\"…\") to draw() or the effect directly",
         ),
@@ -2356,4 +2360,47 @@ timeline(a, b)
     ] {
         assert_eq!(first_err(src), want, "{src}");
     }
+}
+
+#[test]
+fn names_a_script_may_assign() {
+    for name in [
+        "talk",
+        "_x",
+        "clip2",
+        "image",
+        "draw",
+        "font",
+        "import",
+        "remove_effects",
+        "effect",
+        "ünï",
+    ] {
+        assert!(is_assignable(name), "{name}");
+    }
+    let long = "a".repeat(65);
+    for name in [
+        "trim",
+        "load",
+        "timeline",
+        "true",
+        "false",
+        "2x",
+        "a-b",
+        "",
+        "a b",
+        long.as_str(),
+    ] {
+        assert!(!is_assignable(name), "{name}");
+    }
+    assert!(is_assignable(&"a".repeat(64)));
+    // The script says the same.
+    assert!(
+        run("image = load(\"talk.mp4\")\neffect = image | trim(0s, 1s)\ntimeline(effect)\n")
+            .is_ok()
+    );
+    assert_eq!(
+        first_err("trim = load(\"talk.mp4\")"),
+        "line 1:1: 'trim' is a built-in name and cannot be assigned"
+    );
 }

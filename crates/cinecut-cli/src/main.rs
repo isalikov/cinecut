@@ -334,9 +334,7 @@ fn ident_for(path: &Path, taken: &[String]) -> String {
     if id.is_empty() || id.starts_with(|c: char| c.is_ascii_digit()) {
         id = format!("m_{id}");
     }
-    if cinecut_lang::eval::FUNCTIONS.contains(&id.as_str())
-        || cinecut_lang::eval::PIPE_OPS.contains(&id.as_str())
-    {
+    if !cinecut_lang::is_assignable(&id) {
         id.push_str("_src");
     }
     let base = id.clone();
@@ -653,5 +651,25 @@ fn run(cmd: &str, args: &Args) -> Result<(), Fail> {
                 .map_err(|e| Fail::Error(format!("mcp: {e}")))
         }
         other => Err(Fail::Usage(format!("unknown command '{other}'"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn media_names_are_names_a_script_may_assign() {
+        let name = |file: &str, taken: &[&str]| {
+            let taken: Vec<String> = taken.iter().map(|t| t.to_string()).collect();
+            ident_for(Path::new(file), &taken)
+        };
+        assert_eq!(name("/m/image.png", &[]), "image");
+        assert_eq!(name("/m/Draw.MP4", &[]), "draw");
+        assert_eq!(name("/m/trim.mp4", &[]), "trim_src");
+        assert_eq!(name("/m/true.mov", &[]), "true_src");
+        assert_eq!(name("/m/My Clip-1.mp4", &[]), "my_clip_1");
+        assert_eq!(name("/m/2024.mp4", &[]), "m_2024");
+        assert_eq!(name("/m/talk.mp4", &["talk"]), "talk_2");
     }
 }
