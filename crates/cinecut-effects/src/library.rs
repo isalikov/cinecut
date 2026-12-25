@@ -3,9 +3,10 @@
 
 use crate::image;
 use crate::limits;
-use cinecut_core::fx::ImageFile;
+use cinecut_core::fx::{ImageFile, LutFile};
 use cinecut_core::text::{FontFile, Weight};
 use cinecut_lang::fx::{TextMeasure, font_ref, image_ref};
+use cinecut_perception::look::{Cube, parse_cube};
 use resvg::usvg;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -24,6 +25,8 @@ const INTER_WEIGHTS: [(Weight, u16); 4] = [
 pub struct Library {
     faces: Vec<Face>,
     pictures: HashMap<String, Picture>,
+    /// `.cube` LUTs by fingerprint.
+    cubes: HashMap<String, Cube>,
     widths: Mutex<HashMap<WidthKey, f64>>,
 }
 
@@ -86,6 +89,7 @@ impl std::fmt::Debug for Library {
         f.debug_struct("Library")
             .field("faces", &self.faces.len())
             .field("pictures", &self.pictures.len())
+            .field("luts", &self.cubes.len())
             .finish()
     }
 }
@@ -112,6 +116,7 @@ impl Library {
         Library {
             faces,
             pictures: HashMap::new(),
+            cubes: HashMap::new(),
             widths: Mutex::new(HashMap::new()),
         }
     }
@@ -165,6 +170,17 @@ impl Library {
         self.pictures
             .insert(image_ref(file), Picture { png: Arc::new(png) });
         Ok(())
+    }
+
+    /// Adds a `.cube` LUT (its text), found by its fingerprint by `lut(…)` and by looks.
+    pub fn add_lut(&mut self, file: &LutFile, text: &str) -> Result<(), String> {
+        let cube = parse_cube(text).map_err(|e| format!("{}: {e}", file.path))?;
+        self.cubes.insert(file.fingerprint.clone(), cube);
+        Ok(())
+    }
+
+    pub(crate) fn cube(&self, fingerprint: &str) -> Option<&Cube> {
+        self.cubes.get(fingerprint)
     }
 
     fn clear_widths(&self) {

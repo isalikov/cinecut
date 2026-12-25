@@ -589,7 +589,12 @@ fn paint_keys_change_exactly_when_pixels_would() {
         (k.0 != k0.0, k.1 != k0.1)
     };
     // What decides pixels.
-    let yes: [(&str, Change, (bool, bool)); 12] = [
+    let yes: [(&str, Change, (bool, bool)); 13] = [
+        (
+            "frame size: the units of drawings",
+            &|p| (p.settings.width, p.settings.height) = (1280, 720),
+            (true, true),
+        ),
         (
             "definition",
             &|p| p.effects.get_mut("vf").unwrap().source.push(' '),
@@ -687,7 +692,7 @@ fn paint_keys_change_exactly_when_pixels_would() {
         assert_eq!(changed(f), want, "{what}");
     }
     // What does not.
-    let no: [(&str, Change); 8] = [
+    let no: [(&str, Change); 7] = [
         ("place on the timeline", &|p| {
             p.main_track_mut().items.insert(
                 0,
@@ -717,9 +722,6 @@ fn paint_keys_change_exactly_when_pixels_would() {
             {
                 *file = Some("renamed.svg".into());
             }
-        }),
-        ("frame size", &|p| {
-            (p.settings.width, p.settings.height) = (1280, 720)
         }),
         ("the drawing's tail", &|p| {
             p.clips.get_mut("card").unwrap().src_out = ms(3000)
@@ -1091,4 +1093,92 @@ fn the_files_a_render_draws_with_are_listed_once_per_object() {
     assert_eq!(objects, ["d1", "stamp"].map(String::from).into());
     p.timeline.tracks.truncate(1);
     assert!(named_files(&p).is_empty());
+}
+
+/// What a painter must load for one paint: its own files only, each once.
+#[test]
+fn a_paint_names_the_files_it_draws_with() {
+    let image = |name: &str| ImageFile {
+        path: format!("/i/{name}.png"),
+        fingerprint: format!("fp-{name}"),
+        width: 10,
+        height: 10,
+    };
+    let font = FontFile {
+        path: "/f/inter.ttf".into(),
+        fingerprint: "fp-font".into(),
+        face: 0,
+        name: "Inter".into(),
+    };
+    let lut = |name: &str| LutFile {
+        path: format!("/l/{name}.cube"),
+        fingerprint: format!("fp-{name}"),
+    };
+    let mut p = film();
+    let d = p
+        .assets
+        .get_mut("d1")
+        .and_then(|a| a.drawing.as_deref_mut());
+    if let Some(DrawingSource::Svg { images, fonts, .. }) = d.map(|d| &mut d.source) {
+        images.insert("bg.png".into(), image("bg"));
+        fonts.insert("inter.ttf".into(), font.clone());
+    }
+    let vf = p.effects.get_mut("vf").expect("vf");
+    vf.luts.insert("warm.cube".into(), lut("warm"));
+    vf.images.insert("bg.png".into(), image("bg"));
+    let c1 = p.clips.get_mut("c1").expect("c1");
+    c1.fx[0].args.insert(
+        "marks".into(),
+        FxValue::List(vec![
+            FxValue::Image(image("mark")),
+            FxValue::Font(font.clone()),
+        ]),
+    );
+    // A drawn source with effects: its look's LUT is the painter's.
+    let card = p.clips.get_mut("card").expect("card");
+    card.fx = vec![EffectUse::new("vf", BTreeMap::new())];
+    card.look = Some(Box::new(Look {
+        grade: Grade::default(),
+        lut: Some(cinecut_core::look::Lut {
+            path: "/l/film.cube".into(),
+            fingerprint: "fp-film".into(),
+            mix: 1.0,
+        }),
+    }));
+    // Footage with effects: its look's LUT is the decoder's.
+    p.clips.get_mut("c1").expect("c1").look = card_look(&p);
+    let paints = |p: &Project| -> BTreeMap<String, Paint> {
+        let r = plan(p, None).expect("a plan");
+        let s = r.segments.iter().filter_map(|s| s.paint.as_deref());
+        let o = r.overlays.iter().filter_map(|o| o.paint.as_deref());
+        s.chain(o).map(|x| (x.clip.clone(), x.clone())).collect()
+    };
+    let all = paints(&p);
+    let paths = |clip: &str| {
+        let f = all[clip].files();
+        let mut v: Vec<String> = f.images.iter().map(|i| i.path.clone()).collect();
+        v.extend(f.fonts.iter().map(|i| i.path.clone()));
+        v.extend(f.luts.iter().map(|i| i.path.clone()));
+        v
+    };
+    assert_eq!(
+        paths("c1"),
+        ["/i/mark.png", "/i/bg.png", "/f/inter.ttf", "/l/warm.cube"],
+        "arguments, then the definition; the look's LUT is the decoder's"
+    );
+    assert_eq!(
+        paths("card"),
+        ["/i/bg.png", "/f/inter.ttf", "/l/film.cube", "/l/warm.cube"],
+        "template, look, definition; bg.png once"
+    );
+    assert_eq!(
+        paths("logo"),
+        ["/i/bg.png", "/f/inter.ttf"],
+        "no effects: no look"
+    );
+    assert_eq!(all["logo"].frame, (1920, 1080));
+}
+
+fn card_look(p: &Project) -> Option<Box<Look>> {
+    p.clips["card"].look.clone()
 }

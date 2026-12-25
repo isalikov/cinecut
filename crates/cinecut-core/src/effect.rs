@@ -39,6 +39,8 @@ pub struct EffectDef {
     /// By the path written in the source.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub images: BTreeMap<String, ImageFile>,
+    /// By the path written in the source, followed by ` face=…` when a face is named (the
+    /// language's `FontRef::key`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub fonts: BTreeMap<String, FontFile>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

@@ -51,12 +51,25 @@ pub(crate) fn check(job: Job) -> Result<(), Fault> {
     run(job, None).map(|_| ())
 }
 
-/// Draws `job` at `size`, into `buf` (its contents do not matter; it is resized).
-pub(crate) fn render(job: Job, size: (u32, u32), buf: Vec<u8>) -> Result<Vec<u8>, Fault> {
-    run(job, Some((size, buf))).map(Option::unwrap_or_default)
+/// Draws `job` at `size`, into `buf` (its contents do not matter; it is resized). `at`: from the
+/// frame's units to output pixels; `None` scales the frame to `size`.
+pub(crate) fn render(
+    job: Job,
+    size: (u32, u32),
+    at: Option<tiny_skia::Transform>,
+    buf: Vec<u8>,
+) -> Result<Vec<u8>, Fault> {
+    run(job, Some(Out { size, at, buf })).map(Option::unwrap_or_default)
 }
 
-fn run(job: Job, out: Option<((u32, u32), Vec<u8>)>) -> Result<Option<Vec<u8>>, Fault> {
+/// Where a drawing goes.
+struct Out {
+    size: (u32, u32),
+    at: Option<tiny_skia::Transform>,
+    buf: Vec<u8>,
+}
+
+fn run(job: Job, out: Option<Out>) -> Result<Option<Vec<u8>>, Fault> {
     let svg = job.svg;
     let outcome = guarded(move || net::catch(|| work(job, out)));
     let (result, warnings) = outcome.map_err(|panic| {
@@ -137,7 +150,7 @@ fn options(frame: (u32, u32)) -> Result<usvg::Options, Fault> {
 }
 
 /// The work on the drawing thread.
-fn work(job: Job, out: Option<((u32, u32), Vec<u8>)>) -> Result<Option<Vec<u8>>, Fault> {
+fn work(job: Job, out: Option<Out>) -> Result<Option<Vec<u8>>, Fault> {
     let doc = check::parse(job.svg)?;
     let pre = check::check(&doc, job.library, job.frame)?;
     let fonts = Fonts::new(job.library);
@@ -182,7 +195,12 @@ fn work(job: Job, out: Option<((u32, u32), Vec<u8>)>) -> Result<Option<Vec<u8>>,
     if let Some(p) = lost.lock().ok().and_then(|l| l.first().cloned()) {
         return Err(Fault::new(p));
     }
-    let Some(((w, h), mut buf)) = out else {
+    let Some(Out {
+        size: (w, h),
+        at,
+        mut buf,
+    }) = out
+    else {
         return Ok(None);
     };
     let size = tiny_skia::IntSize::from_wh(w, h)
@@ -191,10 +209,12 @@ fn work(job: Job, out: Option<((u32, u32), Vec<u8>)>) -> Result<Option<Vec<u8>>,
     buf.resize(w as usize * h as usize * 4, 0);
     let mut pixmap = tiny_skia::Pixmap::from_vec(buf, size)
         .ok_or_else(|| Fault::new(format!("cannot draw at {w}x{h} pixels")))?;
-    let scale = tiny_skia::Transform::from_scale(
-        w as f32 / job.frame.0 as f32,
-        h as f32 / job.frame.1 as f32,
-    );
+    let scale = at.unwrap_or_else(|| {
+        tiny_skia::Transform::from_scale(
+            w as f32 / job.frame.0 as f32,
+            h as f32 / job.frame.1 as f32,
+        )
+    });
     resvg::render(&tree, scale.pre_concat(fit), &mut pixmap.as_mut());
     Ok(Some(pixmap.take()))
 }

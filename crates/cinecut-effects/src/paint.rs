@@ -3,10 +3,13 @@
 use crate::draw::{self, Fault, Job};
 use crate::library::Library;
 use crate::limits;
-use cinecut_core::look::Grade;
+use crate::look::Baked;
+use crate::yuv::{Rect, Touched};
+use cinecut_core::look::{Grade, Look, Lut};
 use cinecut_core::time::Time;
-use cinecut_lang::fx::{Bound, Drawn, FxError, LayerKind, LayerOp, Place};
-use std::collections::VecDeque;
+use cinecut_lang::fx::{Bound, Drawn, FxError, Layer, LayerKind, LayerOp, Place};
+use resvg::tiny_skia::Transform;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -46,7 +49,7 @@ pub fn draw(
         frame,
     };
     let buf = std::mem::take(&mut out.px);
-    out.px = draw::render(job, (out.w, out.h), buf).map_err(|f| error(f, drawn, &start()))?;
+    out.px = draw::render(job, (out.w, out.h), None, buf).map_err(|f| error(f, drawn, &start()))?;
     Ok(())
 }
 
@@ -62,13 +65,26 @@ pub fn check_drawing(drawn: &Drawn, library: &Library, frame: (u32, u32)) -> Res
     draw::check(job).map_err(|f| error(f, drawn, &start))
 }
 
-/// Everything that would make `paint` fail at `at`, without drawing (for checks at eval).
+/// Everything that would make painting the effect fail at `at`, without drawing (for checks at
+/// eval): its drawings, and the LUTs it names, which must be in `library`. A layer that shows the
+/// clip's picture is fine here; a [`Painter`] has none (see `Composer`).
 pub fn check(bound: &Bound, library: &Library, at: Time) -> Result<(), FxError> {
     let stage = bound.stage();
     let frame = (stage.width, stage.height);
     sizes(frame, frame).map_err(|m| FxError::new(Place::default(), m))?;
     for layer in bound.frame(at, library)? {
-        unsupported(&layer.kind, &layer.ops, &layer.place)?;
+        if let LayerKind::Picture(i) = layer.kind
+            && i != 0
+        {
+            return Err(only_own_picture(&layer.place));
+        }
+        for op in &layer.ops {
+            if let LayerOp::Lut(lut) = op
+                && library.cube(&lut.fingerprint).is_none()
+            {
+                return Err(lut_missing(lut, &layer.place));
+            }
+        }
         if let LayerKind::Drawing(drawn) = &layer.kind {
             let job = Job {
                 svg: &drawn.svg,
@@ -81,7 +97,23 @@ pub fn check(bound: &Bound, library: &Library, at: Time) -> Result<(), FxError> 
     Ok(())
 }
 
-fn sizes(frame: (u32, u32), out: (u32, u32)) -> Result<(), String> {
+fn only_own_picture(place: &Place) -> FxError {
+    FxError::new(
+        place.clone(),
+        "only the clip's own picture can be shown (picture); other inputs do not exist yet",
+    )
+}
+
+fn lut_missing(lut: &Lut, place: &Place) -> FxError {
+    FxError::new(place.clone(), format!("the LUT {} is not loaded", lut.path))
+}
+
+/// An error that is about no place in a template.
+pub(crate) fn fault(message: impl Into<String>) -> FxError {
+    FxError::new(Place::default(), message)
+}
+
+pub(crate) fn sizes(frame: (u32, u32), out: (u32, u32)) -> Result<(), String> {
     let ok = |(w, h): (u32, u32)| {
         (1..=limits::CANVAS_SIDE).contains(&w) && (1..=limits::CANVAS_SIDE).contains(&h)
     };
@@ -110,38 +142,24 @@ fn error(f: Fault, drawn: &Drawn, fallback: &Place) -> FxError {
     FxError::new(place, f.message)
 }
 
-fn unsupported(kind: &LayerKind, ops: &[LayerOp], place: &Place) -> Result<(), FxError> {
-    if let LayerKind::Picture(_) = kind {
-        return Err(FxError::new(
-            place.clone(),
-            "this layer shows the clip's picture, which is not drawn here",
-        ));
-    }
-    if ops.iter().any(|o| matches!(o, LayerOp::Lut(_))) {
-        return Err(FxError::new(
-            place.clone(),
-            "lut() is not applied to drawings and fills",
-        ));
-    }
-    Ok(())
+/// How the drawings of a [`Stack`] land on its canvas.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Fit {
+    /// The frame scaled to the output.
+    Frame,
+    /// Drawn by `transform` from the frame's units to output pixels, and nothing outside
+    /// `clip`: a drawn source cropped and fitted before its effects.
+    Placed { transform: Transform, clip: Rect },
 }
 
-/// Draws the frames of one effect at one output size. Shared by threads.
-pub struct Painter {
-    bound: Bound,
+/// Lays the layers of one effect over each other at one output size. Shared by threads.
+pub(crate) struct Stack {
     library: Arc<Library>,
+    frame: (u32, u32),
     size: (u32, u32),
+    fit: Fit,
     cache: Mutex<Cache>,
     spare: Mutex<Vec<Vec<u8>>>,
-}
-
-impl std::fmt::Debug for Painter {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Painter")
-            .field("effect", &self.bound.effect().name())
-            .field("size", &self.size)
-            .finish()
-    }
 }
 
 /// Buffers kept for drawings that are not cached.
@@ -181,16 +199,42 @@ impl Pixels {
             Pixels::Owned(p) => p,
         }
     }
+
+    fn into_owned(self) -> Vec<u8> {
+        match self {
+            Pixels::Owned(p) => p,
+            Pixels::Shared(p) => p.as_ref().clone(),
+        }
+    }
 }
 
-impl Painter {
-    /// `size`: the output, the frame's size or smaller with the same shape for previews.
-    pub fn new(bound: Bound, library: Arc<Library>, size: (u32, u32)) -> Painter {
+/// An operation on the colours of a layer, ready for its pixels.
+enum Colour {
+    Grade(Box<GradeTable>),
+    Cube(Arc<Baked>),
+}
+
+impl Colour {
+    fn apply(&self, px: &mut [u8]) {
+        match self {
+            Colour::Grade(t) => {
+                for p in px.as_chunks_mut::<4>().0 {
+                    t.apply(p);
+                }
+            }
+            Colour::Cube(c) => c.apply(px),
+        }
+    }
+}
+
+impl Stack {
+    pub fn new(library: Arc<Library>, frame: (u32, u32), size: (u32, u32), fit: Fit) -> Stack {
         let bytes = (size.0 as usize * size.1 as usize * 4).max(1);
-        Painter {
-            bound,
+        Stack {
             library,
+            frame,
             size,
+            fit,
             cache: Mutex::new(Cache {
                 capacity: (CACHE_BYTES / bytes).min(8),
                 seen: VecDeque::new(),
@@ -200,89 +244,165 @@ impl Painter {
         }
     }
 
-    pub fn size(&self) -> (u32, u32) {
-        self.size
-    }
-
-    fn frame(&self) -> (u32, u32) {
-        let s = self.bound.stage();
-        (s.width, s.height)
-    }
-
-    /// The effect at time `at` (since its start), over nothing. `out` is overwritten.
-    pub fn paint(&self, at: Time, out: &mut Canvas) -> Result<(), FxError> {
-        sizes(self.frame(), self.size).map_err(|m| FxError::new(Place::default(), m))?;
-        let layers = self.bound.frame(at, &*self.library)?;
+    /// The layers bottom first into `out` (overwritten), over nothing. `picture`: what a
+    /// `picture` layer shows, at the output size. `touched` marks what the layers changed of
+    /// the picture: pixels under a drawing or fill with alpha above 0, and everything when the
+    /// picture is not shown as it is (an operation changes it at this frame, it is shown twice,
+    /// or not at all).
+    pub fn compose(
+        &self,
+        layers: &[Layer],
+        picture: Option<&Canvas>,
+        out: &mut Canvas,
+        mut touched: Option<&mut Touched>,
+        looks: &Looks,
+    ) -> Result<(), FxError> {
         let n = self.size.0 as usize * self.size.1 as usize * 4;
         out.w = self.size.0;
         out.h = self.size.1;
         out.px.resize(n, 0);
         let mut empty = true;
-        for layer in &layers {
-            unsupported(&layer.kind, &layer.ops, &layer.place)?;
-            let opacity: f64 = layer
-                .ops
-                .iter()
-                .map(|o| match o {
-                    LayerOp::Opacity(k) => k.clamp(0.0, 1.0),
-                    _ => 1.0,
-                })
-                .product();
+        let mut shown = false;
+        for layer in layers {
+            let mut opacity = 1.0;
+            let mut colours = Vec::new();
+            for op in &layer.ops {
+                match op {
+                    LayerOp::Opacity(k) => opacity *= k.clamp(0.0, 1.0),
+                    LayerOp::Grade(g) if g.is_neutral() => {}
+                    LayerOp::Grade(g) => colours.push(Colour::Grade(Box::new(GradeTable::new(g)))),
+                    LayerOp::Lut(lut) if lut.mix <= 0.0 => {}
+                    LayerOp::Lut(lut) => colours.push(Colour::Cube(looks.lut(lut, &layer.place)?)),
+                }
+            }
+            if let LayerKind::Picture(i) = layer.kind
+                && i != 0
+            {
+                return Err(only_own_picture(&layer.place));
+            }
+            // A layer that is not seen costs nothing.
             if opacity <= 0.0 {
                 continue;
             }
-            let grades: Vec<&Grade> = layer
-                .ops
-                .iter()
-                .filter_map(|o| match o {
-                    LayerOp::Grade(g) if !g.is_neutral() => Some(g),
-                    _ => None,
-                })
-                .collect();
             let k = (opacity * 65_536.0).round() as u32;
             match &layer.kind {
                 LayerKind::Fill(rgba) => {
                     let mut c = premultiply(*rgba);
-                    for g in &grades {
-                        let t = GradeTable::new(g);
-                        t.apply(&mut c);
+                    for op in &colours {
+                        op.apply(&mut c[..]);
+                    }
+                    if c[3] > 0
+                        && let Some(t) = touched.as_deref_mut()
+                    {
+                        t.everything();
                     }
                     fill(&mut out.px, c, k, empty);
                 }
                 LayerKind::Drawing(drawn) => {
                     let mut pixels = self.drawing(drawn, &layer.place)?;
-                    if !grades.is_empty() {
-                        let mut own = match pixels {
-                            Pixels::Owned(p) => p,
-                            Pixels::Shared(p) => p.as_ref().clone(),
-                        };
-                        for g in &grades {
-                            let t = GradeTable::new(g);
-                            for px in own.as_chunks_mut::<4>().0 {
-                                t.apply(px);
-                            }
+                    if !colours.is_empty() {
+                        let mut own = pixels.into_owned();
+                        for op in &colours {
+                            op.apply(&mut own);
                         }
                         pixels = Pixels::Owned(own);
                     }
+                    if let Some(t) = touched.as_deref_mut() {
+                        pixels = self.cover(t, pixels)?;
+                    }
                     over(&mut out.px, pixels.bytes(), k, empty);
-                    if let Pixels::Owned(buf) = pixels
-                        && let Ok(mut spare) = self.spare.lock()
-                        && spare.len() < SPARE
+                    self.give_back(pixels);
+                }
+                LayerKind::Picture(_) => {
+                    let Some(p) = picture else {
+                        return Err(FxError::new(
+                            layer.place.clone(),
+                            "picture: this effect shows the clip's picture, and here there is none",
+                        ));
+                    };
+                    if (p.w, p.h) != self.size {
+                        return Err(fault(format!(
+                            "the picture is {}x{}, the frame {}x{}",
+                            p.w, p.h, self.size.0, self.size.1
+                        )));
+                    }
+                    if let Some(t) = touched.as_deref_mut()
+                        && (shown || k < 65_536 || !colours.is_empty())
                     {
-                        spare.push(buf);
+                        t.everything();
+                    }
+                    shown = true;
+                    if colours.is_empty() {
+                        over(&mut out.px, &p.px, k, empty);
+                    } else {
+                        let mut own = self.buffer();
+                        own.clear();
+                        own.extend_from_slice(&p.px);
+                        for op in &colours {
+                            op.apply(&mut own);
+                        }
+                        over(&mut out.px, &own, k, empty);
+                        self.give_back(Pixels::Owned(own));
                     }
                 }
-                LayerKind::Picture(_) => {}
             }
             empty = false;
         }
         if empty {
             out.px.fill(0);
         }
+        if picture.is_some()
+            && !shown
+            && let Some(t) = touched
+        {
+            t.everything();
+        }
+        if let Fit::Placed { clip, .. } = self.fit {
+            clear_outside(&mut out.px, self.size, clip);
+        }
         Ok(())
     }
 
-    /// The pixels of a drawing at this painter's size, from the cache when its text came before.
+    /// Marks the pixels a drawing covers. `Touched::cover` takes a canvas: an owned picture
+    /// lends its buffer, a cached one is copied (0.2 ms at 1080p).
+    fn cover(&self, t: &mut Touched, pixels: Pixels) -> Result<Pixels, FxError> {
+        let (w, h) = self.size;
+        let px = match pixels {
+            Pixels::Owned(px) => px,
+            Pixels::Shared(p) => {
+                let mut own = self.buffer();
+                own.clear();
+                own.extend_from_slice(&p);
+                let canvas = Canvas { w, h, px: own };
+                let done = t.cover(&canvas);
+                self.give_back(Pixels::Owned(canvas.px));
+                done.map_err(fault)?;
+                return Ok(Pixels::Shared(p));
+            }
+        };
+        let canvas = Canvas { w, h, px };
+        t.cover(&canvas).map_err(fault)?;
+        Ok(Pixels::Owned(canvas.px))
+    }
+
+    fn buffer(&self) -> Vec<u8> {
+        self.spare
+            .lock()
+            .ok()
+            .and_then(|mut s| s.pop())
+            .unwrap_or_default()
+    }
+
+    fn give_back(&self, pixels: Pixels) {
+        if let Pixels::Owned(buf) = pixels
+            && let Ok(mut spare) = self.spare.lock()
+            && spare.len() < SPARE
+        {
+            spare.push(buf);
+        }
+    }
+
+    /// The pixels of a drawing at this stack's size, from the cache when its text came before.
     fn drawing(&self, drawn: &Drawn, place: &Place) -> Result<Pixels, FxError> {
         let mut hasher = std::hash::DefaultHasher::new();
         drawn.svg.hash(&mut hasher);
@@ -297,18 +417,20 @@ impl Painter {
             cache.cell(hash, &drawn.svg)
         };
         let render = || {
-            let buf = self
-                .spare
-                .lock()
-                .ok()
-                .and_then(|mut s| s.pop())
-                .unwrap_or_default();
             let job = Job {
                 svg: &drawn.svg,
                 library: &self.library,
-                frame: self.frame(),
+                frame: self.frame,
             };
-            draw::render(job, self.size, buf)
+            let at = match self.fit {
+                Fit::Frame => None,
+                Fit::Placed { transform, .. } => Some(transform),
+            };
+            let mut px = draw::render(job, self.size, at, self.buffer())?;
+            if let Fit::Placed { clip, .. } = self.fit {
+                clear_outside(&mut px, self.size, clip);
+            }
+            Ok(px)
         };
         match cell {
             Some(cell) => cell
@@ -320,6 +442,127 @@ impl Painter {
                 .map(Pixels::Owned)
                 .map_err(|f| error(f, drawn, place)),
         }
+    }
+}
+
+/// Makes every pixel outside `clip` transparent.
+fn clear_outside(px: &mut [u8], (w, h): (u32, u32), clip: Rect) {
+    let (w, h) = (w as usize, h as usize);
+    let x0 = (clip.x as usize).min(w);
+    let x1 = (clip.x as usize + clip.w as usize).min(w);
+    let y0 = (clip.y as usize).min(h);
+    let y1 = (clip.y as usize + clip.h as usize).min(h);
+    for (y, row) in px.chunks_exact_mut(w * 4).enumerate() {
+        if y < y0 || y >= y1 || x0 >= x1 {
+            row.fill(0);
+        } else {
+            row[..x0 * 4].fill(0);
+            row[x1 * 4..].fill(0);
+        }
+    }
+}
+
+/// Looks and LUTs baked into cubes, each once. Shared by threads.
+pub(crate) struct Looks {
+    library: Arc<Library>,
+    baked: Mutex<HashMap<String, Arc<Baked>>>,
+}
+
+/// Cubes kept; the table starts again when it is full.
+const LOOKS: usize = 32;
+
+impl Looks {
+    pub fn new(library: Arc<Library>) -> Looks {
+        Looks {
+            library,
+            baked: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// A clip's look: its grade, then its LUT blended by the mix.
+    pub fn look(&self, look: &Look) -> Result<Arc<Baked>, FxError> {
+        let cube = match &look.lut {
+            Some(l) => Some((self.cube(l, &Place::default())?, l.mix)),
+            None => None,
+        };
+        self.bake(look.key(), &look.grade, cube)
+    }
+
+    /// `lut(…)` on a layer.
+    fn lut(&self, lut: &Lut, place: &Place) -> Result<Arc<Baked>, FxError> {
+        let cube = self.cube(lut, place)?;
+        self.bake(
+            format!("lut {}@{}", lut.fingerprint, lut.mix),
+            &Grade::default(),
+            Some((cube, lut.mix)),
+        )
+    }
+
+    fn cube(&self, lut: &Lut, place: &Place) -> Result<&cinecut_perception::look::Cube, FxError> {
+        self.library
+            .cube(&lut.fingerprint)
+            .ok_or_else(|| lut_missing(lut, place))
+    }
+
+    fn bake(
+        &self,
+        key: String,
+        grade: &Grade,
+        lut: Option<(&cinecut_perception::look::Cube, f64)>,
+    ) -> Result<Arc<Baked>, FxError> {
+        if let Ok(b) = self.baked.lock()
+            && let Some(c) = b.get(&key)
+        {
+            return Ok(c.clone());
+        }
+        let c = Arc::new(Baked::new(grade, lut));
+        if let Ok(mut b) = self.baked.lock() {
+            if b.len() >= LOOKS {
+                b.clear();
+            }
+            b.insert(key, c.clone());
+        }
+        Ok(c)
+    }
+}
+
+/// Draws the frames of one effect at one output size, over nothing. Shared by threads.
+pub struct Painter {
+    bound: Bound,
+    stack: Stack,
+    looks: Looks,
+}
+
+impl std::fmt::Debug for Painter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Painter")
+            .field("effect", &self.bound.effect().name())
+            .field("size", &self.stack.size)
+            .finish()
+    }
+}
+
+impl Painter {
+    /// `size`: the output, the frame's size or smaller with the same shape for previews.
+    pub fn new(bound: Bound, library: Arc<Library>, size: (u32, u32)) -> Painter {
+        let s = bound.stage();
+        Painter {
+            stack: Stack::new(library.clone(), (s.width, s.height), size, Fit::Frame),
+            looks: Looks::new(library),
+            bound,
+        }
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        self.stack.size
+    }
+
+    /// The effect at time `at` (since its start), over nothing. `out` is overwritten. An effect
+    /// that shows the clip's picture needs a `Composer`.
+    pub fn paint(&self, at: Time, out: &mut Canvas) -> Result<(), FxError> {
+        sizes(self.stack.frame, self.stack.size).map_err(fault)?;
+        let layers = self.bound.frame(at, &*self.stack.library)?;
+        self.stack.compose(&layers, None, out, None, &self.looks)
     }
 }
 
@@ -360,7 +603,7 @@ impl Cache {
     }
 }
 
-fn premultiply([r, g, b, a]: [u8; 4]) -> [u8; 4] {
+pub(crate) fn premultiply([r, g, b, a]: [u8; 4]) -> [u8; 4] {
     let m = |c: u8| div255(u32::from(c) * u32::from(a)) as u8;
     [m(r), m(g), m(b), a]
 }
@@ -446,7 +689,14 @@ impl GradeTable {
         if a == 0 {
             return;
         }
-        let straight = |c: u8| ((u32::from(c) * 255 + a / 2) / a).min(255) as usize;
+        let opaque = a == 255;
+        let straight = |c: u8| {
+            if opaque {
+                usize::from(c)
+            } else {
+                ((u32::from(c) * 255 + a / 2) / a).min(255) as usize
+            }
+        };
         let c = [
             self.pre[0][straight(px[0])],
             self.pre[1][straight(px[1])],
@@ -456,7 +706,11 @@ impl GradeTable {
         for i in 0..3 {
             let v = (y + (c[i] - y) * self.saturation).clamp(0.0, 1.0);
             let straight = (v * 255.0).round() as u32;
-            px[i] = div255(straight * a) as u8;
+            px[i] = if opaque {
+                straight as u8
+            } else {
+                div255(straight * a) as u8
+            };
         }
     }
 }

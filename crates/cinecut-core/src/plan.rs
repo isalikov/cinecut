@@ -28,10 +28,12 @@
 //! are the frames of the whole. Plans of projects without drawings and effects have no paint.
 
 use crate::effect::{self, Drawing, EffectDef, EffectUse};
+use crate::fx::{FxValue, ImageFile, LutFile};
 use crate::look::Look;
 use crate::project::{
     Clip, Key, Keys, OverlayRect, PlacedKind, Project, TitlePos, Transform, TransitionKind, fnv1a64,
 };
+use crate::text::FontFile;
 use crate::time::{Rate, Speed, Time};
 use crate::validate::{self, Diagnostic};
 use serde::Serialize;
@@ -132,6 +134,9 @@ pub struct Segment {
 pub struct Paint {
     pub clip: String,
     pub fps: Rate,
+    /// The project's frame: the units of drawings and the `w`, `h` of effects (a preview draws
+    /// the same composition smaller).
+    pub frame: (u32, u32),
     /// What a drawn source shows. Its clock at clip frame k is `src_in + speed · k / fps`,
     /// exact (nothing is sampled), on a source of length `src_len` (its `dur`).
     pub drawing: Option<Drawing>,
@@ -190,12 +195,42 @@ impl Paint {
         .rect(source, canvas)
     }
 
+    /// The files drawing it reads: the pictures and fonts of its drawing (template and
+    /// arguments), of its definitions and of the arguments of its effects, the LUTs of its
+    /// definitions, and the LUT of a drawn source's look (footage gets its look from the
+    /// decoder). Each once, as the project recorded them.
+    pub fn files(&self) -> PaintFiles {
+        let mut out = PaintFiles::default();
+        if let Some(d) = &self.drawing {
+            if let effect::DrawingSource::Svg { images, fonts, .. } = &d.source {
+                images.values().for_each(|f| out.image(f));
+                fonts.values().for_each(|f| out.font(f));
+            }
+            d.args.values().for_each(|v| out.value(v));
+            if let Some(l) = self.look.as_ref().and_then(|l| l.lut.as_ref()) {
+                out.lut(&LutFile {
+                    path: l.path.clone(),
+                    fingerprint: l.fingerprint.clone(),
+                });
+            }
+        }
+        for u in &self.fx {
+            u.args.values().for_each(|v| out.value(v));
+        }
+        for def in self.effects.values() {
+            def.images.values().for_each(|f| out.image(f));
+            def.fonts.values().for_each(|f| out.font(f));
+            def.luts.values().for_each(|f| out.lut(f));
+        }
+        out
+    }
+
     /// A stable key of everything that decides the painted pixels apart from the frame size and
     /// the painter's version, which a cache adds: equal keys give equal pictures at every clip
     /// frame. Positions on the timeline, fades and transforms do not count, nor where files are
     /// (their fingerprints do).
     pub fn key(&self) -> String {
-        let mut v = json!({ "paint": 1, "fps": self.fps });
+        let mut v = json!({ "paint": 1, "fps": self.fps, "frame": self.frame });
         if let Some(d) = &self.drawing {
             v["drawing"] = json!(d);
             v["clock"] = json!([self.src_in, self.speed, self.src_len]);
@@ -224,6 +259,43 @@ impl Paint {
     }
 }
 
+/// The files a [`Paint`] reads, each once.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PaintFiles {
+    pub images: Vec<ImageFile>,
+    pub fonts: Vec<FontFile>,
+    pub luts: Vec<LutFile>,
+}
+
+impl PaintFiles {
+    fn image(&mut self, f: &ImageFile) {
+        if !self.images.contains(f) {
+            self.images.push(f.clone());
+        }
+    }
+
+    fn font(&mut self, f: &FontFile) {
+        if !self.fonts.contains(f) {
+            self.fonts.push(f.clone());
+        }
+    }
+
+    fn lut(&mut self, f: &LutFile) {
+        if !self.luts.contains(f) {
+            self.luts.push(f.clone());
+        }
+    }
+
+    fn value(&mut self, v: &FxValue) {
+        match v {
+            FxValue::Image(f) => self.image(f),
+            FxValue::Font(f) => self.font(f),
+            FxValue::List(items) => items.iter().for_each(|v| self.value(v)),
+            _ => {}
+        }
+    }
+}
+
 /// Drop what names a place rather than content: the path of every file that has a fingerprint,
 /// and the file an SVG template was read from.
 fn unplaced(v: &mut Value) {
@@ -242,8 +314,9 @@ fn unplaced(v: &mut Value) {
     }
 }
 
-/// The paint of a clip, when its source is drawn or it has effects.
-fn paint_of(project: &Project, c: &Clip) -> Option<Box<Paint>> {
+/// The paint of a clip, when its source is drawn or it has effects: what renders draw for it,
+/// and what `watch` draws directly for a drawn clip (a clip over the whole asset for an asset).
+pub fn paint_of(project: &Project, c: &Clip) -> Option<Box<Paint>> {
     let a = project.assets.get(&c.asset)?;
     if !project.is_painted(c) {
         return None;
@@ -271,6 +344,7 @@ fn paint_of(project: &Project, c: &Clip) -> Option<Box<Paint>> {
     Some(Box::new(Paint {
         clip: c.id.clone(),
         fps,
+        frame: (project.settings.width, project.settings.height),
         drawing,
         fx: c.fx.clone(),
         effects,
