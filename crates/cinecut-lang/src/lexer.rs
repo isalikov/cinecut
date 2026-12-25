@@ -1,10 +1,12 @@
 //! Tokenizer for Cine-Pipe.
 //!
 //! Newlines terminate statements except inside `(...)`/`[...]` and before a line that
-//! starts with `|` (pipe continuation). `#` starts a comment.
+//! starts with `|` (pipe continuation). `#` starts a comment. A text in `"""` keeps its
+//! newlines and has no escapes.
 
 use crate::ast::Span;
 use crate::error::LangError;
+use std::ops::Range;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tok {
@@ -21,13 +23,23 @@ pub enum Tok {
     RParen,
     LBracket,
     RBracket,
+    LBrace,
+    RBrace,
     Comma,
+    Colon,
     Eq,
     Pipe,
     Plus,
     Minus,
     Star,
     Slash,
+    /// `<`, `<=`, `>`, `>=`, `==`, `!=` (used only inside effects).
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    EqEq,
+    Ne,
     Newline,
     Eof,
 }
@@ -43,23 +55,66 @@ impl Tok {
             Tok::RParen => "')'".into(),
             Tok::LBracket => "'['".into(),
             Tok::RBracket => "']'".into(),
+            Tok::LBrace => "'{'".into(),
+            Tok::RBrace => "'}'".into(),
             Tok::Comma => "','".into(),
+            Tok::Colon => "':'".into(),
             Tok::Eq => "'='".into(),
             Tok::Pipe => "'|'".into(),
             Tok::Plus => "'+'".into(),
             Tok::Minus => "'-'".into(),
             Tok::Star => "'*'".into(),
             Tok::Slash => "'/'".into(),
+            Tok::Lt => "'<'".into(),
+            Tok::Le => "'<='".into(),
+            Tok::Gt => "'>'".into(),
+            Tok::Ge => "'>='".into(),
+            Tok::EqEq => "'=='".into(),
+            Tok::Ne => "'!='".into(),
             Tok::Newline => "end of line".into(),
             Tok::Eof => "end of script".into(),
         }
     }
 }
 
+/// A token, where it starts, and the bytes of the source it was read from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Token {
+    pub tok: Tok,
+    pub span: Span,
+    pub bytes: Range<usize>,
+}
+
 pub const MAX_SOURCE_BYTES: usize = 256 * 1024;
 const MAX_STRING: usize = 4096;
+/// The longest text in `"""`.
+pub const MAX_LONG_STRING: usize = 64 * 1024;
 
-pub fn tokenize(src: &str) -> Result<Vec<(Tok, Span)>, LangError> {
+pub fn tokenize(src: &str) -> Result<Vec<Token>, LangError> {
+    let mut out = Vec::new();
+    lex(src, &mut out)?;
+    Ok(out)
+}
+
+/// The tokens before the first lexical error, ended by `Eof` at the error, and the error: the
+/// parser looks at them to report whichever error comes first.
+pub(crate) fn tokenize_prefix(src: &str) -> (Vec<Token>, Option<LangError>) {
+    let mut out = Vec::new();
+    match lex(src, &mut out) {
+        Ok(()) => (out, None),
+        Err(e) => {
+            let at = out.last().map_or(0, |t| t.bytes.end);
+            out.push(Token {
+                tok: Tok::Eof,
+                span: e.span,
+                bytes: at..at,
+            });
+            (out, Some(e))
+        }
+    }
+}
+
+fn lex(src: &str, out: &mut Vec<Token>) -> Result<(), LangError> {
     if src.len() > MAX_SOURCE_BYTES {
         return Err(LangError::new(
             Span::new(1, 1),
@@ -70,8 +125,8 @@ pub fn tokenize(src: &str) -> Result<Vec<(Tok, Span)>, LangError> {
         ));
     }
     let chars: Vec<char> = src.chars().collect();
-    let mut out: Vec<(Tok, Span)> = Vec::new();
     let mut i = 0usize;
+    let mut byte = 0usize;
     let mut line = 1u32;
     let mut col = 1u32;
     let mut depth: i32 = 0;
@@ -84,13 +139,29 @@ pub fn tokenize(src: &str) -> Result<Vec<(Tok, Span)>, LangError> {
             } else {
                 col += 1;
             }
+            byte += chars[i].len_utf8();
             i += 1;
+        }};
+    }
+    // A token of `$n` characters from here.
+    macro_rules! single {
+        ($tok:expr, $n:expr) => {{
+            let (span, from) = (Span::new(line, col), byte);
+            for _ in 0..$n {
+                advance!();
+            }
+            out.push(Token {
+                tok: $tok,
+                span,
+                bytes: from..byte,
+            });
         }};
     }
 
     while i < chars.len() {
         let c = chars[i];
         let span = Span::new(line, col);
+        let from = byte;
         match c {
             ' ' | '\t' | '\r' => advance!(),
             '#' => {
@@ -120,60 +191,64 @@ pub fn tokenize(src: &str) -> Result<Vec<(Tok, Span)>, LangError> {
                 if j < chars.len() && chars[j] == '|' {
                     continue;
                 }
-                if !matches!(out.last(), Some((Tok::Newline, _)) | None) {
-                    out.push((Tok::Newline, span));
+                if !matches!(
+                    out.last(),
+                    Some(Token {
+                        tok: Tok::Newline,
+                        ..
+                    }) | None
+                ) {
+                    out.push(Token {
+                        tok: Tok::Newline,
+                        span,
+                        bytes: from..from + 1,
+                    });
                 }
             }
             '(' => {
                 depth += 1;
-                out.push((Tok::LParen, span));
-                advance!();
+                single!(Tok::LParen, 1);
             }
             ')' => {
                 depth -= 1;
-                out.push((Tok::RParen, span));
-                advance!();
+                single!(Tok::RParen, 1);
             }
             '[' => {
                 depth += 1;
-                out.push((Tok::LBracket, span));
-                advance!();
+                single!(Tok::LBracket, 1);
             }
             ']' => {
                 depth -= 1;
-                out.push((Tok::RBracket, span));
-                advance!();
+                single!(Tok::RBracket, 1);
             }
-            ',' => {
-                out.push((Tok::Comma, span));
-                advance!();
+            // Braces hold the lines of an effect: newlines inside them still end statements.
+            '{' => single!(Tok::LBrace, 1),
+            '}' => single!(Tok::RBrace, 1),
+            ',' => single!(Tok::Comma, 1),
+            ':' => single!(Tok::Colon, 1),
+            '=' if chars.get(i + 1) == Some(&'=') => single!(Tok::EqEq, 2),
+            '=' => single!(Tok::Eq, 1),
+            '<' if chars.get(i + 1) == Some(&'=') => single!(Tok::Le, 2),
+            '<' => single!(Tok::Lt, 1),
+            '>' if chars.get(i + 1) == Some(&'=') => single!(Tok::Ge, 2),
+            '>' => single!(Tok::Gt, 1),
+            '!' if chars.get(i + 1) == Some(&'=') => single!(Tok::Ne, 2),
+            '!' => {
+                return Err(LangError::new(
+                    span,
+                    "unexpected character '!' (inside effects, write not x)",
+                ));
             }
-            '=' => {
-                if chars.get(i + 1) == Some(&'=') {
-                    return Err(LangError::new(
-                        span,
-                        "'==' is not supported (Cine-Pipe has no comparisons)",
-                    ));
-                }
-                out.push((Tok::Eq, span));
-                advance!();
+            '%' => {
+                return Err(LangError::new(
+                    span,
+                    "'%' is not an operator: 10% is the number 0.1; for a remainder use mod(a, b)",
+                ));
             }
-            '|' => {
-                out.push((Tok::Pipe, span));
-                advance!();
-            }
-            '+' => {
-                out.push((Tok::Plus, span));
-                advance!();
-            }
-            '-' => {
-                out.push((Tok::Minus, span));
-                advance!();
-            }
-            '*' => {
-                out.push((Tok::Star, span));
-                advance!();
-            }
+            '|' => single!(Tok::Pipe, 1),
+            '+' => single!(Tok::Plus, 1),
+            '-' => single!(Tok::Minus, 1),
+            '*' => single!(Tok::Star, 1),
             '/' => {
                 if chars.get(i + 1) == Some(&'/') {
                     return Err(LangError::new(
@@ -181,8 +256,48 @@ pub fn tokenize(src: &str) -> Result<Vec<(Tok, Span)>, LangError> {
                         "'//' is not a comment in Cine-Pipe; use '#'",
                     ));
                 }
-                out.push((Tok::Slash, span));
-                advance!();
+                single!(Tok::Slash, 1);
+            }
+            '"' if chars.get(i + 1) == Some(&'"') && chars.get(i + 2) == Some(&'"') => {
+                for _ in 0..3 {
+                    advance!();
+                }
+                let start = i;
+                // The text ends at the first `"""`; quotes right before it belong to the text.
+                let mut end = None;
+                let mut k = i;
+                while k + 2 < chars.len() {
+                    if chars[k] == '"' && chars[k + 1] == '"' && chars[k + 2] == '"' {
+                        let mut e = k;
+                        while chars.get(e + 3) == Some(&'"') {
+                            e += 1;
+                        }
+                        end = Some(e);
+                        break;
+                    }
+                    k += 1;
+                }
+                let Some(end) = end else {
+                    return Err(LangError::new(
+                        span,
+                        "unterminated string: \"\"\" without a closing \"\"\"",
+                    ));
+                };
+                let text: String = chars[start..end].iter().collect();
+                if text.len() > MAX_LONG_STRING {
+                    return Err(LangError::new(
+                        span,
+                        format!("string longer than {MAX_LONG_STRING} bytes"),
+                    ));
+                }
+                while i < end + 3 {
+                    advance!();
+                }
+                out.push(Token {
+                    tok: Tok::Str(text),
+                    span,
+                    bytes: from..byte,
+                });
             }
             '"' | '\'' => {
                 let quote = c;
@@ -224,11 +339,17 @@ pub fn tokenize(src: &str) -> Result<Vec<(Tok, Span)>, LangError> {
                     if s.len() > MAX_STRING {
                         return Err(LangError::new(
                             span,
-                            format!("string longer than {MAX_STRING} bytes"),
+                            format!(
+                                "string longer than {MAX_STRING} bytes (\"\"\"...\"\"\" holds up to {MAX_LONG_STRING})"
+                            ),
                         ));
                     }
                 }
-                out.push((Tok::Str(s), span));
+                out.push(Token {
+                    tok: Tok::Str(s),
+                    span,
+                    bytes: from..byte,
+                });
             }
             c if c.is_ascii_digit()
                 || (c == '.' && chars.get(i + 1).is_some_and(|d| d.is_ascii_digit())) =>
@@ -249,7 +370,11 @@ pub fn tokenize(src: &str) -> Result<Vec<(Tok, Span)>, LangError> {
                         text.push(chars[i]);
                         advance!();
                     }
-                    out.push((Tok::Clock(text), span));
+                    out.push(Token {
+                        tok: Tok::Clock(text),
+                        span,
+                        bytes: from..byte,
+                    });
                     continue;
                 }
                 if text.matches('.').count() > 1 {
@@ -260,13 +385,14 @@ pub fn tokenize(src: &str) -> Result<Vec<(Tok, Span)>, LangError> {
                     unit.push(chars[i].to_ascii_lowercase());
                     advance!();
                 }
-                out.push((
-                    Tok::Num {
+                out.push(Token {
+                    tok: Tok::Num {
                         text,
                         unit: (!unit.is_empty()).then_some(unit),
                     },
                     span,
-                ));
+                    bytes: from..byte,
+                });
             }
             c if c.is_alphabetic() || c == '_' => {
                 let mut s = String::new();
@@ -274,7 +400,11 @@ pub fn tokenize(src: &str) -> Result<Vec<(Tok, Span)>, LangError> {
                     s.push(chars[i]);
                     advance!();
                 }
-                out.push((Tok::Ident(s), span));
+                out.push(Token {
+                    tok: Tok::Ident(s),
+                    span,
+                    bytes: from..byte,
+                });
             }
             other => {
                 return Err(LangError::new(
@@ -293,11 +423,26 @@ pub fn tokenize(src: &str) -> Result<Vec<(Tok, Span)>, LangError> {
             "unclosed '(' or '[' at end of script",
         ));
     }
-    if !matches!(out.last(), Some((Tok::Newline, _)) | None) {
-        out.push((Tok::Newline, Span::new(line, col)));
+    let end = Span::new(line, col);
+    if !matches!(
+        out.last(),
+        Some(Token {
+            tok: Tok::Newline,
+            ..
+        }) | None
+    ) {
+        out.push(Token {
+            tok: Tok::Newline,
+            span: end,
+            bytes: byte..byte,
+        });
     }
-    out.push((Tok::Eof, Span::new(line, col)));
-    Ok(out)
+    out.push(Token {
+        tok: Tok::Eof,
+        span: end,
+        bytes: byte..byte,
+    });
+    Ok(())
 }
 
 #[cfg(test)]
@@ -305,7 +450,7 @@ mod tests {
     use super::*;
 
     fn kinds(src: &str) -> Vec<Tok> {
-        tokenize(src).unwrap().into_iter().map(|t| t.0).collect()
+        tokenize(src).unwrap().into_iter().map(|t| t.tok).collect()
     }
 
     #[test]

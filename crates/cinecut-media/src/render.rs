@@ -1713,6 +1713,8 @@ mod tests {
                     volume_keys: Vec::new(),
                     key_offset: Time::ZERO,
                     look: None,
+                    clip_frame: 0,
+                    paint: None,
                 },
                 Segment {
                     timeline_start: 60,
@@ -1733,6 +1735,8 @@ mod tests {
                     volume_keys: Vec::new(),
                     key_offset: Time::ZERO,
                     look: None,
+                    clip_frame: 0,
+                    paint: None,
                 },
             ],
             audio_layers: Vec::new(),
@@ -2044,6 +2048,7 @@ mod tests {
             picture: Default::default(),
             keys: Default::default(),
             look: None,
+            paint: None,
         };
         // Shown from its start, with a fade-in; and from frame 20 of 30 (fade-out at 24).
         p.overlays = vec![o(0, 30, 15, 6, 0), o(20, 10, 0, 6, 6)];
@@ -2207,6 +2212,7 @@ mod tests {
             seekable: true,
             picture: Default::default(),
             look: None,
+            paint: None,
             keys: Keys {
                 volume: Vec::new(),
                 scale: vec![k(0, 0.2), k(1000, 0.6)],

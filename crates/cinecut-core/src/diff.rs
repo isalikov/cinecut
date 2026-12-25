@@ -3,7 +3,7 @@
 use crate::project::Project;
 
 /// `+id` added, `-id` removed, `~id` changed. Groups: assets, clips, annotations, values,
-/// plus `timeline` and `settings` markers.
+/// effect definitions (`effect:name`), plus `timeline` and `settings` markers.
 pub fn diff(old: &Project, new: &Project) -> Vec<String> {
     let mut out = Vec::new();
     keyed(&old.assets, &new.assets, "", &mut out);
@@ -12,6 +12,7 @@ pub fn diff(old: &Project, new: &Project) -> Vec<String> {
     keyed(&old.titles, &new.titles, "", &mut out);
     keyed(&old.sequences, &new.sequences, "", &mut out);
     keyed(&old.values, &new.values, "$", &mut out);
+    keyed(&old.effects, &new.effects, "effect:", &mut out);
     match (&old.subtitles, &new.subtitles) {
         (None, Some(_)) => out.push("+subtitles".into()),
         (Some(_), None) => out.push("-subtitles".into()),
@@ -86,5 +87,11 @@ mod tests {
             vec!["~keep", "+new", "-gone", "+$t", "~timeline"]
         );
         assert!(diff(&a, &a).is_empty());
+        let def = crate::effect::EffectDef::new("effect vf() { picture }");
+        b.effects.insert("vf".into(), def);
+        assert_eq!(
+            diff(&a, &b),
+            vec!["~keep", "+new", "-gone", "+$t", "+effect:vf", "~timeline"]
+        );
     }
 }

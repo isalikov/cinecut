@@ -7,8 +7,12 @@
 //! to the storyline element under its start. Markers go into the storyline element that
 //! contains them. Speed becomes a two-point linear `timeMap`. Times are exact rational
 //! seconds. Fades, gain, transforms, keyframes and titles are not exported.
+//!
+//! A drawn clip has no file: on V1 it becomes a gap of its length with a note naming it; on
+//! other tracks it is left out and named in a note on the storyline element under its start.
+//! Effects on a clip are named in a note on it.
 
-use crate::project::{Clip, PlacedKind, Project, TransitionKind};
+use crate::project::{Asset, Clip, PlacedKind, Project, TransitionKind};
 use crate::time::{FLICKS, Time, gcd};
 use std::fmt::Write;
 
@@ -50,8 +54,41 @@ struct Spine {
     duration: Time,
     /// Source time at `offset` (the element's own time base).
     start: Time,
-    xml: String,
+    /// The opening tag, and what follows the note inside the element.
+    open: String,
+    inner: String,
+    /// Joined into the element's one `note`.
+    notes: Vec<String>,
     attached: Vec<String>,
+}
+
+/// The storyline element under timeline time `t` (or the last one before it).
+fn under(spine: &[Spine], t: Time) -> Option<usize> {
+    (spine.iter())
+        .position(|s| s.offset <= t && t < s.offset.saturating_add(s.duration))
+        .or_else(|| spine.iter().rposition(|s| s.offset <= t))
+}
+
+fn note(notes: &[String]) -> String {
+    if notes.is_empty() {
+        return String::new();
+    }
+    format!("<note>{}</note>", esc(&notes.join("; ")))
+}
+
+/// What FCPXML cannot show of a clip: its effects.
+fn fx_note(c: &Clip) -> Vec<String> {
+    if c.fx.is_empty() {
+        return Vec::new();
+    }
+    let calls: Vec<String> = c.fx.iter().map(|u| u.call()).collect();
+    vec![format!("Cinecut effects: {}", calls.join(", "))]
+}
+
+/// The note that stands for a drawn clip.
+fn drawing_note(c: &Clip, a: &Asset, where_: &str) -> String {
+    let label = a.drawing.as_ref().map(|d| d.label()).unwrap_or_default();
+    format!("{}{where_}: Cinecut drawing {} ({label})", c.id, a.id)
 }
 
 fn time_map(c: &Clip, dur: Time) -> String {
@@ -111,19 +148,40 @@ pub fn to_fcpxml(p: &Project) -> String {
                 let c = &p.clips[clip];
                 let start = src_in.saturating_add(speed.src(f(lo[i] - x.start)));
                 let dur = f(hi[i] - lo[i]);
+                let mut notes = fx_note(c);
+                // A drawing has no file: a gap of its length stands for it.
+                if let Some(a) = p.assets.get(&c.asset).filter(|a| a.is_drawn()) {
+                    notes.insert(0, drawing_note(c, a, ""));
+                    spine.push(Spine {
+                        offset: f(lo[i]),
+                        duration: dur,
+                        start: Time::from_secs(3600),
+                        open: format!(
+                            "<gap name=\"{}\" offset=\"{}\" start=\"3600s\" duration=\"{}\">",
+                            esc(clip),
+                            secs(f(lo[i])),
+                            secs(dur)
+                        ),
+                        inner: String::new(),
+                        notes,
+                        attached: Vec::new(),
+                    });
+                    continue;
+                }
                 let r = asset_ref(&c.asset);
                 spine.push(Spine {
                     offset: f(lo[i]),
                     duration: dur,
                     start,
-                    xml: format!(
-                        "<asset-clip ref=\"{r}\" name=\"{}\" offset=\"{}\" start=\"{}\" duration=\"{}\">{}",
+                    open: format!(
+                        "<asset-clip ref=\"{r}\" name=\"{}\" offset=\"{}\" start=\"{}\" duration=\"{}\">",
                         esc(clip),
                         secs(f(lo[i])),
                         secs(start),
                         secs(dur),
-                        time_map(c, dur)
                     ),
+                    inner: time_map(c, dur),
+                    notes,
                     attached: Vec::new(),
                 });
             }
@@ -131,11 +189,13 @@ pub fn to_fcpxml(p: &Project) -> String {
                 offset: f(x.start),
                 duration: f(x.frames),
                 start: Time::from_secs(3600),
-                xml: format!(
+                open: format!(
                     "<gap name=\"Gap\" offset=\"{}\" start=\"3600s\" duration=\"{}\">",
                     secs(f(x.start)),
                     secs(f(x.frames))
                 ),
+                inner: String::new(),
+                notes: Vec::new(),
                 attached: Vec::new(),
             }),
             PlacedKind::Transition { kind, .. } => transitions.push((
@@ -158,33 +218,54 @@ pub fn to_fcpxml(p: &Project) -> String {
     // Attach a connected item to the storyline element under timeline time `t`, at the
     // matching time in that element's time base.
     let attach = |spine: &mut Vec<Spine>, t: Time, make: &dyn Fn(Time) -> String| {
-        let i = spine
-            .iter()
-            .position(|s| s.offset <= t && t < s.offset.saturating_add(s.duration))
-            .or_else(|| spine.iter().rposition(|s| s.offset <= t));
-        if let Some(s) = i.map(|i| &mut spine[i]) {
+        if let Some(s) = under(spine, t).map(|i| &mut spine[i]) {
             let local = s.start.saturating_add(t.saturating_sub(s.offset));
             s.attached.push(make(local));
         }
     };
+    // A drawing off the storyline has no file and no gap to stand for it: a note names it.
+    let leave_out = |spine: &mut Vec<Spine>, c: &Clip, track: &str, t: Time, dur: Time| {
+        let a = p.assets.get(&c.asset).filter(|a| a.is_drawn())?;
+        let at = format!(" on {track} at {} for {}", secs(t), secs(dur));
+        if let Some(s) = under(spine, t).map(|i| &mut spine[i]) {
+            s.notes
+                .push(format!("{}, left out", drawing_note(c, a, &at)));
+        }
+        Some(())
+    };
     for o in p.overlay_layout() {
         let c = &p.clips[&o.clip];
         let lane = crate::project::overlay_track_number(&o.track).unwrap_or(2) - 1;
-        let r = asset_ref(&c.asset);
         let dur = f(o.frames);
+        if leave_out(&mut spine, c, &o.track, f(o.start), dur).is_some() {
+            continue;
+        }
+        let r = asset_ref(&c.asset);
         attach(&mut spine, f(o.start), &|local| {
             format!(
-                "<asset-clip ref=\"{r}\" lane=\"{lane}\" name=\"{}\" offset=\"{}\" start=\"{}\" duration=\"{}\">{}</asset-clip>",
+                "<asset-clip ref=\"{r}\" lane=\"{lane}\" name=\"{}\" offset=\"{}\" start=\"{}\" duration=\"{}\">{}{}</asset-clip>",
                 esc(&c.id),
                 secs(local),
                 secs(o.src_in),
                 secs(dur),
+                note(&fx_note(c)),
                 time_map(c, dur)
             )
         });
     }
     for x in p.audio_layout() {
         let c = &p.clips[&x.clip];
+        if leave_out(
+            &mut spine,
+            c,
+            &x.track,
+            x.start,
+            x.end.saturating_sub(x.start),
+        )
+        .is_some()
+        {
+            continue;
+        }
         let r = asset_ref(&c.asset);
         let dur = x.end.saturating_sub(x.start);
         // A2 on lane -1, A3 on -2, ...
@@ -250,12 +331,19 @@ pub fn to_fcpxml(p: &Project) -> String {
         for (_, t) in transitions.iter().filter(|(k, _)| *k == i) {
             let _ = writeln!(x, "            {t}");
         }
-        let close = if s.xml.starts_with("<gap") {
+        let close = if s.open.starts_with("<gap") {
             "</gap>"
         } else {
             "</asset-clip>"
         };
-        let _ = writeln!(x, "            {}{}{close}", s.xml, s.attached.concat());
+        let _ = writeln!(
+            x,
+            "            {}{}{}{}{close}",
+            s.open,
+            note(&s.notes),
+            s.inner,
+            s.attached.concat()
+        );
     }
     let _ = writeln!(
         x,

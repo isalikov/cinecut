@@ -14,13 +14,22 @@
 //! Overlay video tracks `V2`..`V9` (present only while they have items) hold positioned
 //! clips drawn over V1 in track order: each starts at the frame nearest to `at`, lasts the
 //! clip's frame count, and is placed by the clip's `Transform` (picture in picture).
+//!
+//! Drawings and effects (`effect`): an asset may be a source Cinecut draws (`Asset::drawing`),
+//! and a clip may carry effects (`Clip::fx`) defined in `Project::effects`. A project that has
+//! either is written as format version 2, so an older Cinecut refuses it instead of rendering
+//! without them; every other project stays version 1, byte for byte.
 
+use crate::effect::{Drawing, EffectDef, EffectPart, EffectUse};
 use crate::time::{FLICKS, Rate, Speed, Time, div_round};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const PROJECT_FORMAT: &str = "cinecut-project";
-pub const PROJECT_VERSION: u32 = 1;
+/// The newest format version this build reads and writes. Version 1 is a project without
+/// drawings and effects (all that 0.5.0 knew); version 2 has at least one of them.
+pub const PROJECT_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Project {
@@ -49,6 +58,10 @@ pub struct Project {
     /// V1 uses like clips (omitted when there are none).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sequences: BTreeMap<String, Vec<Item>>,
+    /// Effect definitions by name, each with the texts it needs (omitted when there are none).
+    /// Re-defining one changes every use, like a sequence.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub effects: BTreeMap<String, EffectDef>,
     /// Named scalar values bound by Cine-Pipe statements (`t0 = 12.4s`).
     #[serde(default)]
     pub values: BTreeMap<String, Scalar>,
@@ -121,6 +134,9 @@ pub struct Counters {
     pub annotation: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub title: u64,
+    /// Drawn assets made so far (`d1`, `d2`, …); stored only once used.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub drawing: u64,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -136,6 +152,10 @@ pub struct Asset {
     /// Content fingerprint (see `cinecut-media`), used for cache identity and staleness.
     pub fingerprint: String,
     pub media: MediaInfo,
+    /// A source Cinecut draws instead of a file (omitted for footage). Its `path` is empty and
+    /// its `media` a silent picture of the project's size and rate (`drawn_media`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawing: Option<Box<Drawing>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -209,6 +229,57 @@ impl Asset {
     pub fn file_name(&self) -> &str {
         self.path.rsplit(['/', '\\']).next().unwrap_or(&self.path)
     }
+
+    /// True for a source Cinecut draws (no file).
+    pub fn is_drawn(&self) -> bool {
+        self.drawing.is_some()
+    }
+
+    /// A drawn source of length `dur`. Its fingerprint is a hash of the drawing and its length,
+    /// so caches tell drawings apart; its size and rate follow the settings (`settle_drawings`).
+    pub fn drawn(id: impl Into<String>, drawing: Drawing, dur: Time, settings: &Settings) -> Asset {
+        let text = serde_json::to_vec(&(&drawing, dur)).unwrap_or_default();
+        Asset {
+            id: id.into(),
+            path: String::new(),
+            fingerprint: format!("drawing-{:016x}", fnv1a64(&text)),
+            media: drawn_media(settings, dur),
+            drawing: Some(Box::new(drawing)),
+        }
+    }
+}
+
+/// What a drawn source of length `dur` is: a picture of the project's size and rate, tagged
+/// BT.709 limited range like the timeline (so it needs no conversion), and no sound.
+pub fn drawn_media(settings: &Settings, dur: Time) -> MediaInfo {
+    let (w, h, fps) = (settings.width, settings.height, settings.fps);
+    let bt709 = || Some("bt709".to_string());
+    MediaInfo {
+        container: "drawing".into(),
+        duration: dur,
+        start: Time::ZERO,
+        size_bytes: 0,
+        bit_rate: None,
+        video: Some(VideoInfo {
+            codec: "drawing".into(),
+            width: w,
+            height: h,
+            display_width: w,
+            display_height: h,
+            rotation: 0,
+            rate: fps,
+            vfr: false,
+            duration: Some(dur),
+            frames: Some(fps.time_to_frames_round(dur).max(0) as u64),
+            pix_fmt: None,
+            color_space: bt709(),
+            color_transfer: bt709(),
+            color_primaries: bt709(),
+            color_range: Some("tv".into()),
+        }),
+        audio: None,
+        audio_streams: 0,
+    }
 }
 
 /// A placement-independent description of a piece of source media.
@@ -245,6 +316,10 @@ pub struct Clip {
     /// the gain to reach it (peaks kept under −1 dBFS); omitted when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<f64>,
+    /// Effects on the picture, in the order applied (omitted when there are none). They come
+    /// after speed and look, before transform and fades; the sound is untouched.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fx: Vec<EffectUse>,
 }
 
 /// Where a positioned item goes relative to a V1 clip: its start (or end) plus `offset`.
@@ -703,15 +778,17 @@ impl Clip {
             look: None,
             duck: None,
             level: None,
+            fx: Vec::new(),
         }
     }
 
     /// Split after `frames` timeline frames into two clips covering the same source: the first
     /// keeps the fade-in, the second the fade-out; speed, gain, mute and transform are kept;
-    /// keyframes are split so both parts play the same curves. `None` unless
-    /// `0 < frames < self.frames(fps)`.
+    /// keyframes are split so both parts play the same curves, and effects keep the clock of the
+    /// whole clip (`EffectPart`). `None` unless `0 < frames < self.frames(fps)`.
     pub fn split(&self, frames: i64, fps: Rate, ids: (&str, &str)) -> Option<(Clip, Clip)> {
-        if frames <= 0 || frames >= self.frames(fps) {
+        let total = self.frames(fps);
+        if frames <= 0 || frames >= total {
             return None;
         }
         let cut = fps.frames_to_time(frames);
@@ -727,7 +804,29 @@ impl Clip {
         b.src_in = mid;
         b.fade_in = Time::ZERO;
         b.keys = Box::new(kb);
+        // A part of a part stays on the clock of the first whole clip.
+        let whole = EffectPart {
+            offset: Time::ZERO,
+            total: fps.frames_to_time(total),
+        };
+        for (ua, ub) in a.fx.iter_mut().zip(&mut b.fx) {
+            let part = ua.part.unwrap_or(whole);
+            ua.part = Some(part);
+            ub.part = Some(EffectPart {
+                offset: part.offset.saturating_add(cut),
+                total: part.total,
+            });
+        }
         Some((a, b))
+    }
+
+    /// Start the effects' clock again at the clip's first frame and run it over the clip's own
+    /// length. A trim, roll, slip or speed change does this: an effect belongs to the clip, not
+    /// to the material (a split keeps the clock instead).
+    pub fn restart_effects(&mut self) {
+        for u in &mut self.fx {
+            u.part = None;
+        }
     }
 
     /// The clip's transform at clip-local timeline time `t` (keyframes applied); `None` when
@@ -1103,7 +1202,8 @@ impl Project {
     pub fn new(name: impl Into<String>) -> Project {
         Project {
             format: PROJECT_FORMAT.into(),
-            version: PROJECT_VERSION,
+            // Nothing in it needs version 2 yet (`format_version`).
+            version: 1,
             name: name.into(),
             settings: Settings::default(),
             assets: BTreeMap::new(),
@@ -1114,6 +1214,7 @@ impl Project {
             subtitles: None,
             markers: Vec::new(),
             sequences: BTreeMap::new(),
+            effects: BTreeMap::new(),
             values: BTreeMap::new(),
             anchors: BTreeMap::new(),
             counters: Counters::default(),
@@ -1182,9 +1283,10 @@ impl Project {
     }
 
     /// The project with its edit cleared — clips, tracks, titles, subtitles, markers,
-    /// sequences, script values, lint policy, loudness target and frame look — keeping its
-    /// name, frame rate, size, sample rate, imported assets and annotations: what a script that
-    /// builds the whole edit starts from, so running it again gives the same project.
+    /// sequences, effects, drawings, script values, lint policy, loudness target and frame
+    /// look — keeping its name, frame rate, size, sample rate, imported assets and annotations:
+    /// what a script that builds the whole edit starts from, so running it again gives the same
+    /// project (drawings are numbered from `d1` again).
     pub fn without_edit(&self) -> Project {
         let mut p = self.clone();
         p.clips.clear();
@@ -1193,6 +1295,9 @@ impl Project {
         p.subtitles = None;
         p.markers.clear();
         p.sequences.clear();
+        p.effects.clear();
+        p.assets.retain(|_, a| !a.is_drawn());
+        p.counters.drawing = 0;
         p.values.clear();
         p.anchors.clear();
         p.settings = Settings {
@@ -1202,7 +1307,69 @@ impl Project {
             sample_rate: p.settings.sample_rate,
             ..Settings::default()
         };
+        p.version = p.format_version();
         p
+    }
+
+    /// Remove drawn assets that no clip uses, and give the others the size, rate and frame
+    /// count of the settings, which a script may change after drawing. Run after every edit
+    /// that may make or drop drawings, like `follow_anchors`. Also sets `version`.
+    pub fn settle_drawings(&mut self) {
+        let used: BTreeSet<&str> = self.clips.values().map(|c| c.asset.as_str()).collect();
+        let unused: Vec<String> = (self.assets.iter())
+            .filter(|(id, a)| a.is_drawn() && !used.contains(id.as_str()))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in unused {
+            self.assets.remove(&id);
+        }
+        let s = &self.settings;
+        for a in self.assets.values_mut().filter(|a| a.is_drawn()) {
+            a.media = drawn_media(s, a.media.duration);
+        }
+        self.version = self.format_version();
+    }
+
+    /// True when Cinecut computes the clip's picture before the render: its source is drawn or
+    /// it has effects (`plan::Paint`).
+    pub fn is_painted(&self, clip: &Clip) -> bool {
+        !clip.fx.is_empty() || self.assets.get(&clip.asset).is_some_and(Asset::is_drawn)
+    }
+
+    /// Display size of a clip's own picture: the frame for a drawing, otherwise the source's.
+    /// With its transform it says where the picture lands, with effects or without (`plan::Paint`
+    /// crops it and fits it into the canvas the same way).
+    pub fn source_size(&self, clip: &Clip) -> Option<(u32, u32)> {
+        let a = self.assets.get(&clip.asset)?;
+        if a.is_drawn() {
+            return Some((self.settings.width, self.settings.height));
+        }
+        let v = a.media.video.as_ref()?;
+        Some((v.display_width, v.display_height))
+    }
+
+    /// The format version the project is written with: 2 when it has a drawing or an effect,
+    /// otherwise 1, so files without them stay byte for byte what 0.5.0 wrote.
+    pub fn format_version(&self) -> u32 {
+        let v2 = !self.effects.is_empty()
+            || self.assets.values().any(Asset::is_drawn)
+            || self.clips.values().any(|c| !c.fx.is_empty());
+        if v2 { 2 } else { 1 }
+    }
+
+    /// The project as `to_json` writes it (`keep_rev`) or as `content_id` sees it: with its
+    /// format version, and without the session revision for the content id.
+    fn as_written(&self, keep_rev: bool) -> Cow<'_, Project> {
+        let version = self.format_version();
+        if self.version == version && (keep_rev || self.saved_rev == 0) {
+            return Cow::Borrowed(self);
+        }
+        let mut c = self.clone();
+        c.version = version;
+        if !keep_rev {
+            c.saved_rev = 0;
+        }
+        Cow::Owned(c)
     }
 
     pub fn main_track_mut(&mut self) -> &mut Track {
@@ -1658,13 +1825,7 @@ impl Project {
     /// Two states with identical content have identical ids, so artifacts rendered from
     /// one state remain valid after an undo/redo that returns to it.
     pub fn content_id(&self) -> String {
-        let bytes = if self.saved_rev == 0 {
-            serde_json::to_vec(self).unwrap_or_default()
-        } else {
-            let mut c = self.clone();
-            c.saved_rev = 0;
-            serde_json::to_vec(&c).unwrap_or_default()
-        };
+        let bytes = serde_json::to_vec(&*self.as_written(false)).unwrap_or_default();
         format!("{:016x}", fnv1a64(&bytes))
     }
 
@@ -1698,12 +1859,25 @@ impl Project {
         }
     }
 
-    pub fn to_json(&self) -> String {
-        serde_json::to_string_pretty(self).unwrap_or_default()
+    /// Id of a new drawn asset: `d1`, `d2`, …
+    pub fn next_drawing_id(&mut self) -> String {
+        loop {
+            self.counters.drawing += 1;
+            let id = format!("d{}", self.counters.drawing);
+            if !self.assets.contains_key(&id) {
+                return id;
+            }
+        }
     }
 
+    /// The project file, with the format version its content needs (`format_version`).
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(&*self.as_written(true)).unwrap_or_default()
+    }
+
+    /// Reads versions 1 and 2; `version` is then the one the content needs.
     pub fn from_json(text: &str) -> Result<Project, String> {
-        let p: Project =
+        let mut p: Project =
             serde_json::from_str(text).map_err(|e| format!("invalid project file: {e}"))?;
         if p.format != PROJECT_FORMAT {
             return Err(format!("not a cinecut project (format '{}')", p.format));
@@ -1717,6 +1891,7 @@ impl Project {
         if p.timeline.tracks.first().map(|t| t.kind) != Some(TrackKind::Video) {
             return Err("invalid project file: the first track must be the video track V1".into());
         }
+        p.version = p.format_version();
         Ok(p)
     }
 }
@@ -1763,6 +1938,7 @@ mod tests {
             id: id.into(),
             path: format!("/media/{id}.mp4"),
             fingerprint: "f".into(),
+            drawing: None,
             media: MediaInfo {
                 container: "mov,mp4".into(),
                 duration: Time::from_secs(secs),

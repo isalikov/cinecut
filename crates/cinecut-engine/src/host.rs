@@ -40,6 +40,7 @@ pub fn import_path(
             path: p.to_string_lossy().into_owned(),
             fingerprint,
             media,
+            drawing: None,
         });
     }
     let backend = backend.ok_or_else(|| format!("cannot import media: {backend_err}"))?;
@@ -52,6 +53,7 @@ pub fn import_path(
         path: p.to_string_lossy().into_owned(),
         fingerprint,
         media,
+        drawing: None,
     })
 }
 

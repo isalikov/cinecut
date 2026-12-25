@@ -1,0 +1,1239 @@
+== picture, Preview, whole
+-nostdin
+-hide_banner
+-loglevel
+error
+-y
+-protocol_whitelist
+file
+-ss
+4.500000000
+-t
+4.003000000
+-i
+file:/film/talk.mp4
+-protocol_whitelist
+file
+-ss
+9.520000000
+-t
+5.004000000
+-i
+file:/film/tape.avi
+-protocol_whitelist
+file
+-ss
+0.000000000
+-t
+1.701200000
+-i
+file:/film/logo.mov
+-protocol_whitelist
+file
+-ss
+2.500000000
+-t
+2.501500000
+-i
+file:/film/IMG 0042's.MOV
+-protocol_whitelist
+file
+-ss
+19.500000000
+-t
+5.004000000
+-i
+file:/film/talk.mp4
+-protocol_whitelist
+file
+-ss
+7.500000000
+-t
+3.002000000
+-i
+file:/film/IMG 0042's.MOV
+-protocol_whitelist
+file
+-ss
+30.000000000
+-t
+3.502500000
+-i
+file:/film/talk.mp4
+-protocol_whitelist
+file
+-ss
+1.500000000
+-t
+3.002000000
+-i
+file:/film/tape.avi
+-protocol_whitelist
+file
+-ss
+4.500000000
+-t
+4.003000000
+-i
+file:/film/talk.mp4
+-protocol_whitelist
+file
+-ss
+0.000000000
+-t
+4.003500000
+-i
+file:/film/logo.mov
+-protocol_whitelist
+file
+-ss
+39.500000000
+-t
+4.003000000
+-i
+file:/film/talk.mp4
+-protocol_whitelist
+file
+-ss
+19.500000000
+-t
+3.002000000
+-i
+file:/film/tape.avi
+-framerate
+30000/1001
+-loop
+1
+-t
+2.502000000
+-i
+file:/titles/hello.png
+-framerate
+30000/1001
+-loop
+1
+-t
+1.701200000
+-i
+file:/titles/day.png
+-framerate
+30000/1001
+-loop
+1
+-t
+2.001500000
+-i
+file:/titles/place_name.png
+-framerate
+30000/1001
+-loop
+1
+-t
+2.001500000
+-i
+file:/titles/cue1.png
+-framerate
+30000/1001
+-loop
+1
+-t
+2.602100000
+-i
+file:/titles/cue2.png
+-framerate
+30000/1001
+-loop
+1
+-t
+1.801300000
+-i
+file:/titles/cue3.png
+-filter_complex
+[0:v:0]setpts=PTS-0.500000000/TB,fps=30000/1001:start_time=0,scale=640:360:force_original_aspect_ratio=decrease:flags=bicubic,pad=640:360:(ow-iw)/2:(oh-ih)/2:color=black,scale=in_color_matrix=bt709:in_range=tv,format=gbrp16le,lut3d=file='/looks/e0.3c1s1.15t0n0|.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=90,setpts=PTS-STARTPTS,fade=t=in:start_frame=0:nb_frames=15[v0];
+    [1:v:0]setpts=(PTS-0.500000000/TB)*2/3,fps=30000/1001:start_time=0,scale=1024:576:flags=bicubic,setsar=1,scale=640:360:force_original_aspect_ratio=decrease:flags=bicubic:in_color_matrix=bt601:out_color_matrix=bt709,pad=640:360:(ow-iw)/2:(oh-ih)/2:color=black,scale=in_color_matrix=bt709:in_range=tv,format=gbrp16le,lut3d=file='/looks/e-0.25c1.1s0.9t-0.2n0.05|18ac3e7343f01689-8000@0.8.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=80,setpts=PTS-STARTPTS[v1];
+    [2:v:0]setpts=PTS,fps=30000/1001:start_time=0,scale=640:360:force_original_aspect_ratio=decrease:flags=bicubic:in_range=pc:out_range=tv,pad=640:360:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=36,setpts=PTS-STARTPTS[v2];
+    [3:v:0]setpts=PTS-0.500000000/TB,fps=30000/1001:start_time=0,scale=640:360:force_original_aspect_ratio=decrease:flags=bicubic,pad=640:360:(ow-iw)/2:(oh-ih)/2:color=black,zscale=tin=arib-std-b67:min=bt2020nc:pin=bt2020:rin=tv:t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=45,setpts=PTS-STARTPTS[v3];
+    color=c=black:s=640x360:r=30000/1001,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setsar=1,trim=end_frame=15,setpts=PTS-STARTPTS[v4];
+    [4:v:0]setpts=PTS-0.500000000/TB,fps=30000/1001:start_time=0,scale=640:360:force_original_aspect_ratio=decrease:flags=bicubic,pad=640:360:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=120,setpts=PTS-STARTPTS[v5];
+    [5:v:0]setpts=(PTS-0.500000000/TB)*2/1,fps=30000/1001:start_time=0,scale=640:360:force_original_aspect_ratio=decrease:flags=bicubic,pad=640:360:(ow-iw)/2:(oh-ih)/2:color=black,zscale=tin=arib-std-b67:min=bt2020nc:pin=bt2020:rin=tv:t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=120,setpts=PTS-STARTPTS[v6];
+    [6:v:0]setpts=PTS-0.500000000/TB,fps=30000/1001:start_time=0,scale=640:360:force_original_aspect_ratio=decrease:flags=bicubic,pad=640:360:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=75,setpts=PTS-STARTPTS,fade=t=out:start_frame=66:nb_frames=9[v7];
+    [7:v:0]setpts=PTS-0.500000000/TB,fps=30000/1001:start_time=0,scale=1024:576:flags=bicubic,setsar=1,scale=640:360:force_original_aspect_ratio=decrease:flags=bicubic:in_color_matrix=bt601:out_color_matrix=bt709,pad=640:360:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=60,setpts=PTS-STARTPTS[v8];
+    [8:v:0]setpts=PTS-0.500000000/TB,fps=30000/1001:start_time=0,scale=640:360:force_original_aspect_ratio=decrease:flags=bicubic,pad=640:360:(ow-iw)/2:(oh-ih)/2:color=black,scale=in_color_matrix=bt709:in_range=tv,format=gbrp16le,lut3d=file='/looks/e0.3c1s1.15t0n0|.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=90,setpts=PTS-STARTPTS,fade=t=in:start_frame=0:nb_frames=15[v9];
+    [v1][v2][v3][v4][v5]concat=n=5:v=1:a=0[rc1];
+    [rc1]settb=expr=1001/30000[rv1];
+    [v0][rv1]xfade=transition=fade:duration=0.500500000:offset=2.502500000[xv1];
+    [xv1]trim=end_frame=365,fade=t=out:start_frame=359:nb_frames=6:color=black[da2];
+    [v6]trim=start_frame=6,setpts=PTS-STARTPTS,fade=t=in:start_frame=0:nb_frames=6:color=black[db2];
+    [da2][db2]concat=n=2:v=1:a=0,settb=expr=1001/30000[xv2];
+    [xv2][v7]xfade=transition=wipeleft:duration=0.333666667:offset=15.648966667[xv3];
+    [v8][v9]concat=n=2:v=1:a=0[rc4];
+    [rc4]settb=expr=1001/30000[rv4];
+    [xv3][rv4]xfade=transition=slideup:duration=0.266933333:offset=17.884533333[xv4];
+    [xv4]null[vbase];
+    [9:v:0]setpts=PTS,fps=30000/1001:start_time=0,crop=1280:640:0:0,format=yuva420p,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*(if(lt(T,0.000000),0.000000,if(lt(T,0.400000),0.000000+(0.900000)*(T-0.000000)/0.400000,0.900000)))',scale=w='max(2,2*round(1280*0.500000*(if(lt(t,0.000000),0.200000,if(lt(t,0.600000),0.200000+(0.150000)*((t-0.000000)/0.600000)*(2-((t-0.000000)/0.600000)),if(lt(t,3.000000),0.350000,0.300000))))/2))':h='max(2,2*round(640*0.500000*(if(lt(t,0.000000),0.200000,if(lt(t,0.600000),0.200000+(0.150000)*((t-0.000000)/0.600000)*(2-((t-0.000000)/0.600000)),if(lt(t,3.000000),0.350000,0.300000))))/2))':eval=frame:flags=bicubic:in_range=pc:out_range=tv,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=105,setpts=PTS-STARTPTS+1.001000000/TB[o0];
+    [vbase][o0]overlay=x='2*round(((if(lt((t+-1.001000),0.000000),-0.100000,if(lt((t+-1.001000),0.800000),-0.100000+(0.250000)*(((t+-1.001000)-0.000000)/0.800000)*(((t+-1.001000)-0.000000)/0.800000)*(3-2*(((t+-1.001000)-0.000000)/0.800000)),0.150000)))*W-w/2)/2)':y='2*round(((if(lt((t+-1.001000),0.000000),0.150000,if(lt((t+-1.001000),0.800000),0.150000+(0.000000)*(((t+-1.001000)-0.000000)/0.800000)*(((t+-1.001000)-0.000000)/0.800000)*(3-2*(((t+-1.001000)-0.000000)/0.800000)),0.150000)))*H-h/2)/2)':eval=frame:eof_action=pass:format=auto[vo0];
+    [10:v:0]setpts=PTS-0.500000000/TB,fps=30000/1001:start_time=0,crop=1536:1026:192:0,scale=216:144:flags=bicubic,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=90,fade=t=in:s=0:n=9:alpha=1,fade=t=out:s=81:n=9:alpha=1,lut=a=val*0.8000,setpts=PTS-STARTPTS+8.608600000/TB[o1];
+    [vo0][o1]overlay=x=372:y=18:eof_action=pass:format=auto[vo1];
+    [11:v:0]setpts=(PTS-0.500000000/TB)*1/2,fps=30000/1001:start_time=0,scale=1024:576:flags=bicubic,setsar=1,crop=1024:576:0:0,scale=320:180:flags=bicubic:in_color_matrix=bt601:out_color_matrix=bt709,scale=in_color_matrix=bt709:in_range=tv,format=gbrap16le,lut3d=file='/looks/e0c1s0t0n0|.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=30,setpts=PTS-STARTPTS+9.242566667/TB[o2];
+    [vo1][o2]overlay=x=32:y=162:eof_action=pass:format=auto[vo2];
+    [vo2]scale=in_color_matrix=bt709:in_range=tv,format=gbrp16le,lut3d=file='/looks/e0c1.05s1t0.1n0|9f86d081884c7d65-c40@0.5.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[vlook];
+    [12:v:0]trim=end_frame=60,format=rgba,fade=t=in:s=0:n=6:alpha=1,fade=t=out:s=48:n=12:alpha=1,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setpts=PTS-STARTPTS+0.700700000/TB[t0];
+    [vlook][t0]overlay=x=100:y=200:eof_action=pass:format=auto[vt0];
+    [13:v:0]trim=end_frame=36,format=rgba,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setpts=PTS-STARTPTS+11.011000000/TB[t1];
+    [vt0][t1]overlay=x=101:y=199:eof_action=pass:format=auto[vt1];
+    [14:v:0]trim=end_frame=45,format=rgba,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setpts=PTS-STARTPTS+14.981633333/TB[t2];
+    [vt1][t2]overlay=x=102:y=198:eof_action=pass:format=auto[vt2];
+    [15:v:0]trim=end_frame=45,format=rgba,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setpts=PTS-STARTPTS+2.602600000/TB[t3];
+    [vt2][t3]overlay=x=103:y=197:eof_action=pass:format=auto[vt3];
+    [16:v:0]trim=end_frame=63,format=rgba,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setpts=PTS-STARTPTS+7.807800000/TB[t4];
+    [vt3][t4]overlay=x=104:y=196:eof_action=pass:format=auto[vt4];
+    [17:v:0]trim=end_frame=39,format=rgba,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setpts=PTS-STARTPTS+16.016000000/TB[t5];
+    [vt4][t5]overlay=x=105:y=195:eof_action=pass:format=auto[vout];
+    [vout]setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[vtag]
+-map
+[vtag]
+-c:v
+libx264
+-preset
+ultrafast
+-crf
+28
+-pix_fmt
+yuv420p
+-colorspace
+bt709
+-color_primaries
+bt709
+-color_trc
+bt709
+-color_range
+tv
+-r
+30000/1001
+-an
+-f
+mp4
+/out/part.mp4
+
+== picture, Final, whole
+-nostdin
+-hide_banner
+-loglevel
+error
+-y
+-protocol_whitelist
+file
+-ss
+4.500000000
+-t
+4.003000000
+-i
+file:/film/talk.mp4
+-protocol_whitelist
+file
+-ss
+9.520000000
+-t
+5.004000000
+-i
+file:/film/tape.avi
+-protocol_whitelist
+file
+-ss
+0.000000000
+-t
+1.701200000
+-i
+file:/film/logo.mov
+-protocol_whitelist
+file
+-ss
+2.500000000
+-t
+2.501500000
+-i
+file:/film/IMG 0042's.MOV
+-protocol_whitelist
+file
+-ss
+19.500000000
+-t
+5.004000000
+-i
+file:/film/talk.mp4
+-protocol_whitelist
+file
+-ss
+7.500000000
+-t
+3.002000000
+-i
+file:/film/IMG 0042's.MOV
+-protocol_whitelist
+file
+-ss
+30.000000000
+-t
+3.502500000
+-i
+file:/film/talk.mp4
+-protocol_whitelist
+file
+-ss
+1.500000000
+-t
+3.002000000
+-i
+file:/film/tape.avi
+-protocol_whitelist
+file
+-ss
+4.500000000
+-t
+4.003000000
+-i
+file:/film/talk.mp4
+-protocol_whitelist
+file
+-ss
+0.000000000
+-t
+4.003500000
+-i
+file:/film/logo.mov
+-protocol_whitelist
+file
+-ss
+39.500000000
+-t
+4.003000000
+-i
+file:/film/talk.mp4
+-protocol_whitelist
+file
+-ss
+19.500000000
+-t
+3.002000000
+-i
+file:/film/tape.avi
+-framerate
+30000/1001
+-loop
+1
+-t
+2.502000000
+-i
+file:/titles/hello.png
+-framerate
+30000/1001
+-loop
+1
+-t
+1.701200000
+-i
+file:/titles/day.png
+-framerate
+30000/1001
+-loop
+1
+-t
+2.001500000
+-i
+file:/titles/place_name.png
+-framerate
+30000/1001
+-loop
+1
+-t
+2.001500000
+-i
+file:/titles/cue1.png
+-framerate
+30000/1001
+-loop
+1
+-t
+2.602100000
+-i
+file:/titles/cue2.png
+-framerate
+30000/1001
+-loop
+1
+-t
+1.801300000
+-i
+file:/titles/cue3.png
+-filter_complex
+[0:v:0]setpts=PTS-0.500000000/TB,fps=30000/1001:start_time=0,scale=1920:1080:force_original_aspect_ratio=decrease:flags=bicubic,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,scale=in_color_matrix=bt709:in_range=tv,format=gbrp16le,lut3d=file='/looks/e0.3c1s1.15t0n0|.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=90,setpts=PTS-STARTPTS,fade=t=in:start_frame=0:nb_frames=15[v0];
+    [1:v:0]setpts=(PTS-0.500000000/TB)*2/3,fps=30000/1001:start_time=0,scale=1024:576:flags=bicubic,setsar=1,scale=1920:1080:force_original_aspect_ratio=decrease:flags=bicubic:in_color_matrix=bt601:out_color_matrix=bt709,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,scale=in_color_matrix=bt709:in_range=tv,format=gbrp16le,lut3d=file='/looks/e-0.25c1.1s0.9t-0.2n0.05|18ac3e7343f01689-8000@0.8.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=80,setpts=PTS-STARTPTS[v1];
+    [2:v:0]setpts=PTS,fps=30000/1001:start_time=0,scale=1920:1080:force_original_aspect_ratio=decrease:flags=bicubic:in_range=pc:out_range=tv,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=36,setpts=PTS-STARTPTS[v2];
+    [3:v:0]setpts=PTS-0.500000000/TB,fps=30000/1001:start_time=0,scale=1920:1080:force_original_aspect_ratio=decrease:flags=bicubic,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,zscale=tin=arib-std-b67:min=bt2020nc:pin=bt2020:rin=tv:t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=45,setpts=PTS-STARTPTS[v3];
+    color=c=black:s=1920x1080:r=30000/1001,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setsar=1,trim=end_frame=15,setpts=PTS-STARTPTS[v4];
+    [4:v:0]setpts=PTS-0.500000000/TB,fps=30000/1001:start_time=0,scale=1920:1080:force_original_aspect_ratio=decrease:flags=bicubic,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=120,setpts=PTS-STARTPTS[v5];
+    [5:v:0]setpts=(PTS-0.500000000/TB)*2/1,fps=30000/1001:start_time=0,scale=1920:1080:force_original_aspect_ratio=decrease:flags=bicubic,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,zscale=tin=arib-std-b67:min=bt2020nc:pin=bt2020:rin=tv:t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=120,setpts=PTS-STARTPTS[v6];
+    [6:v:0]setpts=PTS-0.500000000/TB,fps=30000/1001:start_time=0,scale=1920:1080:force_original_aspect_ratio=decrease:flags=bicubic,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=75,setpts=PTS-STARTPTS,fade=t=out:start_frame=66:nb_frames=9[v7];
+    [7:v:0]setpts=PTS-0.500000000/TB,fps=30000/1001:start_time=0,scale=1024:576:flags=bicubic,setsar=1,scale=1920:1080:force_original_aspect_ratio=decrease:flags=bicubic:in_color_matrix=bt601:out_color_matrix=bt709,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=60,setpts=PTS-STARTPTS[v8];
+    [8:v:0]setpts=PTS-0.500000000/TB,fps=30000/1001:start_time=0,scale=1920:1080:force_original_aspect_ratio=decrease:flags=bicubic,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,scale=in_color_matrix=bt709:in_range=tv,format=gbrp16le,lut3d=file='/looks/e0.3c1s1.15t0n0|.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=90,setpts=PTS-STARTPTS,fade=t=in:start_frame=0:nb_frames=15[v9];
+    [v1][v2][v3][v4][v5]concat=n=5:v=1:a=0[rc1];
+    [rc1]settb=expr=1001/30000[rv1];
+    [v0][rv1]xfade=transition=fade:duration=0.500500000:offset=2.502500000[xv1];
+    [xv1]trim=end_frame=365,fade=t=out:start_frame=359:nb_frames=6:color=black[da2];
+    [v6]trim=start_frame=6,setpts=PTS-STARTPTS,fade=t=in:start_frame=0:nb_frames=6:color=black[db2];
+    [da2][db2]concat=n=2:v=1:a=0,settb=expr=1001/30000[xv2];
+    [xv2][v7]xfade=transition=wipeleft:duration=0.333666667:offset=15.648966667[xv3];
+    [v8][v9]concat=n=2:v=1:a=0[rc4];
+    [rc4]settb=expr=1001/30000[rv4];
+    [xv3][rv4]xfade=transition=slideup:duration=0.266933333:offset=17.884533333[xv4];
+    [xv4]null[vbase];
+    [9:v:0]setpts=PTS,fps=30000/1001:start_time=0,crop=1280:640:0:0,format=yuva420p,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*(if(lt(T,0.000000),0.000000,if(lt(T,0.400000),0.000000+(0.900000)*(T-0.000000)/0.400000,0.900000)))',scale=w='max(2,2*round(1280*1.500000*(if(lt(t,0.000000),0.200000,if(lt(t,0.600000),0.200000+(0.150000)*((t-0.000000)/0.600000)*(2-((t-0.000000)/0.600000)),if(lt(t,3.000000),0.350000,0.300000))))/2))':h='max(2,2*round(640*1.500000*(if(lt(t,0.000000),0.200000,if(lt(t,0.600000),0.200000+(0.150000)*((t-0.000000)/0.600000)*(2-((t-0.000000)/0.600000)),if(lt(t,3.000000),0.350000,0.300000))))/2))':eval=frame:flags=bicubic:in_range=pc:out_range=tv,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=105,setpts=PTS-STARTPTS+1.001000000/TB[o0];
+    [vbase][o0]overlay=x='2*round(((if(lt((t+-1.001000),0.000000),-0.100000,if(lt((t+-1.001000),0.800000),-0.100000+(0.250000)*(((t+-1.001000)-0.000000)/0.800000)*(((t+-1.001000)-0.000000)/0.800000)*(3-2*(((t+-1.001000)-0.000000)/0.800000)),0.150000)))*W-w/2)/2)':y='2*round(((if(lt((t+-1.001000),0.000000),0.150000,if(lt((t+-1.001000),0.800000),0.150000+(0.000000)*(((t+-1.001000)-0.000000)/0.800000)*(((t+-1.001000)-0.000000)/0.800000)*(3-2*(((t+-1.001000)-0.000000)/0.800000)),0.150000)))*H-h/2)/2)':eval=frame:eof_action=pass:format=auto[vo0];
+    [10:v:0]setpts=PTS-0.500000000/TB,fps=30000/1001:start_time=0,crop=1536:1026:192:0,scale=646:432:flags=bicubic,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=90,fade=t=in:s=0:n=9:alpha=1,fade=t=out:s=81:n=9:alpha=1,lut=a=val*0.8000,setpts=PTS-STARTPTS+8.608600000/TB[o1];
+    [vo0][o1]overlay=x=1118:y=54:eof_action=pass:format=auto[vo1];
+    [11:v:0]setpts=(PTS-0.500000000/TB)*1/2,fps=30000/1001:start_time=0,scale=1024:576:flags=bicubic,setsar=1,crop=1024:576:0:0,scale=960:540:flags=bicubic:in_color_matrix=bt601:out_color_matrix=bt709,scale=in_color_matrix=bt709:in_range=tv,format=gbrap16le,lut3d=file='/looks/e0c1s0t0n0|.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=30,setpts=PTS-STARTPTS+9.242566667/TB[o2];
+    [vo1][o2]overlay=x=96:y=486:eof_action=pass:format=auto[vo2];
+    [vo2]scale=in_color_matrix=bt709:in_range=tv,format=gbrp16le,lut3d=file='/looks/e0c1.05s1t0.1n0|9f86d081884c7d65-c40@0.5.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[vlook];
+    [12:v:0]trim=end_frame=60,format=rgba,fade=t=in:s=0:n=6:alpha=1,fade=t=out:s=48:n=12:alpha=1,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setpts=PTS-STARTPTS+0.700700000/TB[t0];
+    [vlook][t0]overlay=x=100:y=200:eof_action=pass:format=auto[vt0];
+    [13:v:0]trim=end_frame=36,format=rgba,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setpts=PTS-STARTPTS+11.011000000/TB[t1];
+    [vt0][t1]overlay=x=101:y=199:eof_action=pass:format=auto[vt1];
+    [14:v:0]trim=end_frame=45,format=rgba,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setpts=PTS-STARTPTS+14.981633333/TB[t2];
+    [vt1][t2]overlay=x=102:y=198:eof_action=pass:format=auto[vt2];
+    [15:v:0]trim=end_frame=45,format=rgba,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setpts=PTS-STARTPTS+2.602600000/TB[t3];
+    [vt2][t3]overlay=x=103:y=197:eof_action=pass:format=auto[vt3];
+    [16:v:0]trim=end_frame=63,format=rgba,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setpts=PTS-STARTPTS+7.807800000/TB[t4];
+    [vt3][t4]overlay=x=104:y=196:eof_action=pass:format=auto[vt4];
+    [17:v:0]trim=end_frame=39,format=rgba,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setpts=PTS-STARTPTS+16.016000000/TB[t5];
+    [vt4][t5]overlay=x=105:y=195:eof_action=pass:format=auto[vout];
+    [vout]setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[vtag]
+-map
+[vtag]
+-c:v
+libx264
+-preset
+medium
+-crf
+18
+-pix_fmt
+yuv420p
+-colorspace
+bt709
+-color_primaries
+bt709
+-color_trc
+bt709
+-color_range
+tv
+-r
+30000/1001
+-an
+-f
+mp4
+/out/part.mp4
+
+== sound, whole
+-nostdin
+-hide_banner
+-loglevel
+error
+-y
+-protocol_whitelist
+file
+-ss
+4.500000000
+-t
+4.003000000
+-i
+file:/film/talk.mp4
+-protocol_whitelist
+file
+-ss
+9.520000000
+-t
+5.004000000
+-i
+file:/film/tape.avi
+-protocol_whitelist
+file
+-ss
+2.500000000
+-t
+2.501500000
+-i
+file:/film/IMG 0042's.MOV
+-protocol_whitelist
+file
+-ss
+19.500000000
+-t
+5.004000000
+-i
+file:/film/talk.mp4
+-protocol_whitelist
+file
+-ss
+7.500000000
+-t
+3.002000000
+-i
+file:/film/IMG 0042's.MOV
+-protocol_whitelist
+file
+-ss
+30.000000000
+-t
+3.502500000
+-i
+file:/film/talk.mp4
+-protocol_whitelist
+file
+-ss
+1.500000000
+-t
+3.002000000
+-i
+file:/film/tape.avi
+-protocol_whitelist
+file
+-ss
+4.500000000
+-t
+4.003000000
+-i
+file:/film/talk.mp4
+-protocol_whitelist
+file
+-ss
+0.000000000
+-t
+14.500000000
+-i
+file:/film/song.m4a
+-protocol_whitelist
+file
+-ss
+61.250000000
+-t
+5.250000000
+-i
+file:/film/song.m4a
+-protocol_whitelist
+file
+-ss
+1.000000000
+-t
+5.500000000
+-i
+file:/film/air.wav
+-protocol_whitelist
+file
+-ss
+40.000000000
+-t
+3.503000000
+-i
+file:/film/talk.mp4
+-filter_complex
+[0:a:0]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=start_sample=24000,asetpts=PTS-STARTPTS,apad=whole_len=144144,atrim=end_sample=144144,asetpts=PTS-STARTPTS,afade=t=in:start_sample=0:nb_samples=24024[a0];
+    [1:a:0]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=start_sample=24000,asetpts=PTS-STARTPTS,atempo=1.500000,apad=whole_len=128128,atrim=end_sample=128128,asetpts=PTS-STARTPTS,volume=-3.500dB[a1];
+    anullsrc=r=48000:cl=stereo,atrim=end_sample=57658,asetpts=PTS-STARTPTS[a2];
+    [2:a:0]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=start_sample=24000,asetpts=PTS-STARTPTS,apad=whole_len=72072,atrim=end_sample=72072,asetpts=PTS-STARTPTS,volume=0[a3];
+    anullsrc=r=48000:cl=stereo,atrim=end_sample=24024,asetpts=PTS-STARTPTS[a4];
+    [3:a:0]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=start_sample=24000,asetpts=PTS-STARTPTS,apad=whole_len=192192,atrim=end_sample=192192,asetpts=PTS-STARTPTS,asetnsamples=n=256:p=0,volume=volume='pow(10,(if(lt(t,0.000000),-9.000000,if(lt(t,1.000000),-9.000000+(9.000000)*((0.375000+0.625000*(t-0.000000)/1.000000)*(0.375000+0.625000*(t-0.000000)/1.000000)*(3-2*(0.375000+0.625000*(t-0.000000)/1.000000))-0.316406)/0.683594,if(lt(t,2.500000),0.000000,if(lt(t,3.500000),-6.000000+(7.500000)*((t-2.500000)/1.000000)*(2-((t-2.500000)/1.000000)),1.500000)))))/20)':eval=frame[a5];
+    [4:a:0]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=start_sample=24000,asetpts=PTS-STARTPTS,atempo=0.500000,apad=whole_len=192192,atrim=end_sample=192192,asetpts=PTS-STARTPTS,volume=2.000dB[a6];
+    [5:a:0]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=start_sample=24000,asetpts=PTS-STARTPTS,apad=whole_len=120120,atrim=end_sample=120120,asetpts=PTS-STARTPTS,afade=t=out:start_sample=105706:nb_samples=14414,volume=4.250dB[a7];
+    [6:a:0]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=start_sample=24000,asetpts=PTS-STARTPTS,apad=whole_len=96096,atrim=end_sample=96096,asetpts=PTS-STARTPTS[a8];
+    [7:a:0]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=start_sample=24000,asetpts=PTS-STARTPTS,apad=whole_len=144144,atrim=end_sample=144144,asetpts=PTS-STARTPTS,afade=t=in:start_sample=0:nb_samples=24024[a9];
+    [a1][a2][a3][a4][a5]concat=n=5:v=0:a=1[ra1];
+    [a0][ra1]acrossfade=ns=24024:c1=tri:c2=tri[xa1];
+    [xa1][a6]acrossfade=ns=19220:c1=tri:c2=tri[xa2];
+    [xa2][a7]acrossfade=ns=16016:c1=tri:c2=tri[xa3];
+    [a8][a9]concat=n=2:v=0:a=1[ra4];
+    [xa3][ra4]acrossfade=ns=12812:c1=tri:c2=tri[xa4];
+    [xa4]anull[abed];
+    [8:a:0]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_len=672000,atrim=end_sample=672000,afade=t=in:start_sample=0:nb_samples=48000,afade=t=out:start_sample=576000:nb_samples=96000,asetnsamples=n=256:p=0,volume=volume='pow(10,(if(lt(t,0.000000),-30.000000,if(lt(t,2.400000),-30.000000+(0.000000)*(t-0.000000)/2.400000,if(lt(t,2.650000),-30.000000+(12.000000)*(t-2.400000)/0.250000,if(lt(t,7.850000),-18.000000+(0.000000)*(t-2.650000)/5.200000,if(lt(t,8.100000),-18.000000+(-12.000000)*(t-7.850000)/0.250000,if(lt(t,11.550000),-30.000000+(0.000000)*(t-8.100000)/3.450000,if(lt(t,11.800000),-30.000000+(12.000000)*(t-11.550000)/0.250000,if(lt(t,14.000000),-18.000000+(0.000000)*(t-11.800000)/2.200000,-18.000000)))))))))/20)':eval=frame,adelay=delays=24000S:all=1,apad=whole_len=1098698[m0];
+    [9:a:0]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_len=228000,atrim=end_sample=228000,asetnsamples=n=256:p=0,volume=volume='pow(10,(if(lt(t,0.000000),-30.000000,if(lt(t,1.500000),-30.000000+(16.000000)*((t-0.000000)/1.500000)*((t-0.000000)/1.500000),if(lt(t,4.000000),-14.000000+(-26.000000)*(t-1.500000)/2.500000,-40.000000))))/20)':eval=frame,adelay=delays=751150S:all=1,apad=whole_len=1098698[m1];
+    [10:a:0]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atempo=1.250000,apad=whole_len=192000,atrim=end_sample=192000,volume=-6.500dB,adelay=delays=149904S:all=1,apad=whole_len=1098698[m2];
+    [11:a:0]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_len=144144,atrim=end_sample=144144,afade=t=in:start_sample=0:nb_samples=14414,afade=t=out:start_sample=129730:nb_samples=14414,volume=-12.000dB,adelay=delays=413213S:all=1,apad=whole_len=1098698[m3];
+    [abed][m0][m1][m2][m3]amix=inputs=5:normalize=0:duration=longest,atrim=end_sample=1098698[apre];
+    [apre]volume=3.375dB,alimiter=limit=0.891251:level=0:latency=1,apad=whole_len=1098698,atrim=end_sample=1098698[aout]
+-map
+[aout]
+-c:a
+pcm_f32le
+-ac
+2
+-ar
+48000
+-f
+wav
+/out/part.wav
+
+== picture, Preview, frames 80..474
+-nostdin
+-hide_banner
+-loglevel
+error
+-y
+-protocol_whitelist
+file
+-ss
+7.002500000
+-t
+1.500500000
+-i
+file:/film/talk.mp4
+-protocol_whitelist
+file
+-ss
+9.520000000
+-t
+5.004000000
+-i
+file:/film/tape.avi
+-protocol_whitelist
+file
+-ss
+0.000000000
+-t
+1.701200000
+-i
+file:/film/logo.mov
+-protocol_whitelist
+file
+-ss
+2.500000000
+-t
+2.501500000
+-i
+file:/film/IMG 0042's.MOV
+-protocol_whitelist
+file
+-ss
+19.500000000
+-t
+5.004000000
+-i
+file:/film/talk.mp4
+-protocol_whitelist
+file
+-ss
+7.500000000
+-t
+3.002000000
+-i
+file:/film/IMG 0042's.MOV
+-protocol_whitelist
+file
+-ss
+30.000000000
+-t
+1.333666667
+-i
+file:/film/talk.mp4
+-protocol_whitelist
+file
+-ss
+0.000000000
+-t
+4.003500000
+-i
+file:/film/logo.mov
+-protocol_whitelist
+file
+-ss
+39.500000000
+-t
+4.003000000
+-i
+file:/film/talk.mp4
+-protocol_whitelist
+file
+-ss
+19.500000000
+-t
+3.002000000
+-i
+file:/film/tape.avi
+-framerate
+30000/1001
+-loop
+1
+-t
+2.502000000
+-i
+file:/titles/hello.png
+-framerate
+30000/1001
+-loop
+1
+-t
+1.701200000
+-i
+file:/titles/day.png
+-framerate
+30000/1001
+-loop
+1
+-t
+2.001500000
+-i
+file:/titles/place_name.png
+-framerate
+30000/1001
+-loop
+1
+-t
+2.001500000
+-i
+file:/titles/cue1.png
+-framerate
+30000/1001
+-loop
+1
+-t
+2.602100000
+-i
+file:/titles/cue2.png
+-filter_complex
+[0:v:0]setpts=PTS-0.500000000/TB,fps=30000/1001:start_time=0,scale=640:360:force_original_aspect_ratio=decrease:flags=bicubic,pad=640:360:(ow-iw)/2:(oh-ih)/2:color=black,scale=in_color_matrix=bt709:in_range=tv,format=gbrp16le,lut3d=file='/looks/e0.3c1s1.15t0n0|.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=15,setpts=PTS-STARTPTS[v0];
+    [1:v:0]setpts=(PTS-0.500000000/TB)*2/3,fps=30000/1001:start_time=0,scale=1024:576:flags=bicubic,setsar=1,scale=640:360:force_original_aspect_ratio=decrease:flags=bicubic:in_color_matrix=bt601:out_color_matrix=bt709,pad=640:360:(ow-iw)/2:(oh-ih)/2:color=black,scale=in_color_matrix=bt709:in_range=tv,format=gbrp16le,lut3d=file='/looks/e-0.25c1.1s0.9t-0.2n0.05|18ac3e7343f01689-8000@0.8.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=80,setpts=PTS-STARTPTS[v1];
+    [2:v:0]setpts=PTS,fps=30000/1001:start_time=0,scale=640:360:force_original_aspect_ratio=decrease:flags=bicubic:in_range=pc:out_range=tv,pad=640:360:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=36,setpts=PTS-STARTPTS[v2];
+    [3:v:0]setpts=PTS-0.500000000/TB,fps=30000/1001:start_time=0,scale=640:360:force_original_aspect_ratio=decrease:flags=bicubic,pad=640:360:(ow-iw)/2:(oh-ih)/2:color=black,zscale=tin=arib-std-b67:min=bt2020nc:pin=bt2020:rin=tv:t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=45,setpts=PTS-STARTPTS[v3];
+    color=c=black:s=640x360:r=30000/1001,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setsar=1,trim=end_frame=15,setpts=PTS-STARTPTS[v4];
+    [4:v:0]setpts=PTS-0.500000000/TB,fps=30000/1001:start_time=0,scale=640:360:force_original_aspect_ratio=decrease:flags=bicubic,pad=640:360:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=120,setpts=PTS-STARTPTS[v5];
+    [5:v:0]setpts=(PTS-0.500000000/TB)*2/1,fps=30000/1001:start_time=0,scale=640:360:force_original_aspect_ratio=decrease:flags=bicubic,pad=640:360:(ow-iw)/2:(oh-ih)/2:color=black,zscale=tin=arib-std-b67:min=bt2020nc:pin=bt2020:rin=tv:t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=120,setpts=PTS-STARTPTS[v6];
+    [6:v:0]setpts=PTS-0.500000000/TB,fps=30000/1001:start_time=0,scale=640:360:force_original_aspect_ratio=decrease:flags=bicubic,pad=640:360:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=10,setpts=PTS-STARTPTS[v7];
+    [v1][v2][v3][v4][v5]concat=n=5:v=1:a=0[rc1];
+    [rc1]settb=expr=1001/30000[rv1];
+    [v0][rv1]xfade=transition=fade:duration=0.500500000:offset=0.000000000[xv1];
+    [xv1]trim=end_frame=290,fade=t=out:start_frame=284:nb_frames=6:color=black[da2];
+    [v6]trim=start_frame=6,setpts=PTS-STARTPTS,fade=t=in:start_frame=0:nb_frames=6:color=black[db2];
+    [da2][db2]concat=n=2:v=1:a=0,settb=expr=1001/30000[xv2];
+    [xv2][v7]xfade=transition=wipeleft:duration=0.333666667:offset=13.146466667[xv3];
+    [xv3]trim=start_frame=5:end_frame=399,setpts=PTS-STARTPTS[vbase];
+    [7:v:0]setpts=PTS,fps=30000/1001:start_time=0,crop=1280:640:0:0,format=yuva420p,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*(if(lt(T,0.000000),0.000000,if(lt(T,0.400000),0.000000+(0.900000)*(T-0.000000)/0.400000,0.900000)))',scale=w='max(2,2*round(1280*0.500000*(if(lt(t,0.000000),0.200000,if(lt(t,0.600000),0.200000+(0.150000)*((t-0.000000)/0.600000)*(2-((t-0.000000)/0.600000)),if(lt(t,3.000000),0.350000,0.300000))))/2))':h='max(2,2*round(640*0.500000*(if(lt(t,0.000000),0.200000,if(lt(t,0.600000),0.200000+(0.150000)*((t-0.000000)/0.600000)*(2-((t-0.000000)/0.600000)),if(lt(t,3.000000),0.350000,0.300000))))/2))':eval=frame:flags=bicubic:in_range=pc:out_range=tv,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=105,trim=start_frame=50,setpts=PTS-STARTPTS+0.000000000/TB[o0];
+    [vbase][o0]overlay=x='2*round(((if(lt((t+1.668333),0.000000),-0.100000,if(lt((t+1.668333),0.800000),-0.100000+(0.250000)*(((t+1.668333)-0.000000)/0.800000)*(((t+1.668333)-0.000000)/0.800000)*(3-2*(((t+1.668333)-0.000000)/0.800000)),0.150000)))*W-w/2)/2)':y='2*round(((if(lt((t+1.668333),0.000000),0.150000,if(lt((t+1.668333),0.800000),0.150000+(0.000000)*(((t+1.668333)-0.000000)/0.800000)*(((t+1.668333)-0.000000)/0.800000)*(3-2*(((t+1.668333)-0.000000)/0.800000)),0.150000)))*H-h/2)/2)':eval=frame:eof_action=pass:format=auto[vo0];
+    [8:v:0]setpts=PTS-0.500000000/TB,fps=30000/1001:start_time=0,crop=1536:1026:192:0,scale=216:144:flags=bicubic,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=90,fade=t=in:s=0:n=9:alpha=1,fade=t=out:s=81:n=9:alpha=1,lut=a=val*0.8000,setpts=PTS-STARTPTS+5.939266667/TB[o1];
+    [vo0][o1]overlay=x=372:y=18:eof_action=pass:format=auto[vo1];
+    [9:v:0]setpts=(PTS-0.500000000/TB)*1/2,fps=30000/1001:start_time=0,scale=1024:576:flags=bicubic,setsar=1,crop=1024:576:0:0,scale=320:180:flags=bicubic:in_color_matrix=bt601:out_color_matrix=bt709,scale=in_color_matrix=bt709:in_range=tv,format=gbrap16le,lut3d=file='/looks/e0c1s0t0n0|.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=30,setpts=PTS-STARTPTS+6.573233333/TB[o2];
+    [vo1][o2]overlay=x=32:y=162:eof_action=pass:format=auto[vo2];
+    [vo2]scale=in_color_matrix=bt709:in_range=tv,format=gbrp16le,lut3d=file='/looks/e0c1.05s1t0.1n0|9f86d081884c7d65-c40@0.5.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[vlook];
+    [10:v:0]trim=end_frame=60,format=rgba,fade=t=in:s=0:n=6:alpha=1,fade=t=out:s=48:n=12:alpha=1,trim=start_frame=59,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setpts=PTS-STARTPTS+0.000000000/TB[t0];
+    [vlook][t0]overlay=x=100:y=200:eof_action=pass:format=auto[vt0];
+    [11:v:0]trim=end_frame=36,format=rgba,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setpts=PTS-STARTPTS+8.341666667/TB[t1];
+    [vt0][t1]overlay=x=101:y=199:eof_action=pass:format=auto[vt1];
+    [12:v:0]trim=end_frame=45,format=rgba,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setpts=PTS-STARTPTS+12.312300000/TB[t2];
+    [vt1][t2]overlay=x=102:y=198:eof_action=pass:format=auto[vt2];
+    [13:v:0]trim=end_frame=45,format=rgba,trim=start_frame=2,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setpts=PTS-STARTPTS+0.000000000/TB[t3];
+    [vt2][t3]overlay=x=103:y=197:eof_action=pass:format=auto[vt3];
+    [14:v:0]trim=end_frame=63,format=rgba,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setpts=PTS-STARTPTS+5.138466667/TB[t4];
+    [vt3][t4]overlay=x=104:y=196:eof_action=pass:format=auto[vout];
+    [vout]setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[vtag]
+-map
+[vtag]
+-c:v
+libx264
+-preset
+ultrafast
+-crf
+28
+-pix_fmt
+yuv420p
+-colorspace
+bt709
+-color_primaries
+bt709
+-color_trc
+bt709
+-color_range
+tv
+-r
+30000/1001
+-an
+-f
+mp4
+/out/part.mp4
+
+== picture, Final, frames 80..474
+-nostdin
+-hide_banner
+-loglevel
+error
+-y
+-protocol_whitelist
+file
+-ss
+7.002500000
+-t
+1.500500000
+-i
+file:/film/talk.mp4
+-protocol_whitelist
+file
+-ss
+9.520000000
+-t
+5.004000000
+-i
+file:/film/tape.avi
+-protocol_whitelist
+file
+-ss
+0.000000000
+-t
+1.701200000
+-i
+file:/film/logo.mov
+-protocol_whitelist
+file
+-ss
+2.500000000
+-t
+2.501500000
+-i
+file:/film/IMG 0042's.MOV
+-protocol_whitelist
+file
+-ss
+19.500000000
+-t
+5.004000000
+-i
+file:/film/talk.mp4
+-protocol_whitelist
+file
+-ss
+7.500000000
+-t
+3.002000000
+-i
+file:/film/IMG 0042's.MOV
+-protocol_whitelist
+file
+-ss
+30.000000000
+-t
+1.333666667
+-i
+file:/film/talk.mp4
+-protocol_whitelist
+file
+-ss
+0.000000000
+-t
+4.003500000
+-i
+file:/film/logo.mov
+-protocol_whitelist
+file
+-ss
+39.500000000
+-t
+4.003000000
+-i
+file:/film/talk.mp4
+-protocol_whitelist
+file
+-ss
+19.500000000
+-t
+3.002000000
+-i
+file:/film/tape.avi
+-framerate
+30000/1001
+-loop
+1
+-t
+2.502000000
+-i
+file:/titles/hello.png
+-framerate
+30000/1001
+-loop
+1
+-t
+1.701200000
+-i
+file:/titles/day.png
+-framerate
+30000/1001
+-loop
+1
+-t
+2.001500000
+-i
+file:/titles/place_name.png
+-framerate
+30000/1001
+-loop
+1
+-t
+2.001500000
+-i
+file:/titles/cue1.png
+-framerate
+30000/1001
+-loop
+1
+-t
+2.602100000
+-i
+file:/titles/cue2.png
+-filter_complex
+[0:v:0]setpts=PTS-0.500000000/TB,fps=30000/1001:start_time=0,scale=1920:1080:force_original_aspect_ratio=decrease:flags=bicubic,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,scale=in_color_matrix=bt709:in_range=tv,format=gbrp16le,lut3d=file='/looks/e0.3c1s1.15t0n0|.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=15,setpts=PTS-STARTPTS[v0];
+    [1:v:0]setpts=(PTS-0.500000000/TB)*2/3,fps=30000/1001:start_time=0,scale=1024:576:flags=bicubic,setsar=1,scale=1920:1080:force_original_aspect_ratio=decrease:flags=bicubic:in_color_matrix=bt601:out_color_matrix=bt709,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,scale=in_color_matrix=bt709:in_range=tv,format=gbrp16le,lut3d=file='/looks/e-0.25c1.1s0.9t-0.2n0.05|18ac3e7343f01689-8000@0.8.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=80,setpts=PTS-STARTPTS[v1];
+    [2:v:0]setpts=PTS,fps=30000/1001:start_time=0,scale=1920:1080:force_original_aspect_ratio=decrease:flags=bicubic:in_range=pc:out_range=tv,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=36,setpts=PTS-STARTPTS[v2];
+    [3:v:0]setpts=PTS-0.500000000/TB,fps=30000/1001:start_time=0,scale=1920:1080:force_original_aspect_ratio=decrease:flags=bicubic,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,zscale=tin=arib-std-b67:min=bt2020nc:pin=bt2020:rin=tv:t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=45,setpts=PTS-STARTPTS[v3];
+    color=c=black:s=1920x1080:r=30000/1001,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setsar=1,trim=end_frame=15,setpts=PTS-STARTPTS[v4];
+    [4:v:0]setpts=PTS-0.500000000/TB,fps=30000/1001:start_time=0,scale=1920:1080:force_original_aspect_ratio=decrease:flags=bicubic,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=120,setpts=PTS-STARTPTS[v5];
+    [5:v:0]setpts=(PTS-0.500000000/TB)*2/1,fps=30000/1001:start_time=0,scale=1920:1080:force_original_aspect_ratio=decrease:flags=bicubic,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,zscale=tin=arib-std-b67:min=bt2020nc:pin=bt2020:rin=tv:t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=120,setpts=PTS-STARTPTS[v6];
+    [6:v:0]setpts=PTS-0.500000000/TB,fps=30000/1001:start_time=0,scale=1920:1080:force_original_aspect_ratio=decrease:flags=bicubic,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=10,setpts=PTS-STARTPTS[v7];
+    [v1][v2][v3][v4][v5]concat=n=5:v=1:a=0[rc1];
+    [rc1]settb=expr=1001/30000[rv1];
+    [v0][rv1]xfade=transition=fade:duration=0.500500000:offset=0.000000000[xv1];
+    [xv1]trim=end_frame=290,fade=t=out:start_frame=284:nb_frames=6:color=black[da2];
+    [v6]trim=start_frame=6,setpts=PTS-STARTPTS,fade=t=in:start_frame=0:nb_frames=6:color=black[db2];
+    [da2][db2]concat=n=2:v=1:a=0,settb=expr=1001/30000[xv2];
+    [xv2][v7]xfade=transition=wipeleft:duration=0.333666667:offset=13.146466667[xv3];
+    [xv3]trim=start_frame=5:end_frame=399,setpts=PTS-STARTPTS[vbase];
+    [7:v:0]setpts=PTS,fps=30000/1001:start_time=0,crop=1280:640:0:0,format=yuva420p,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*(if(lt(T,0.000000),0.000000,if(lt(T,0.400000),0.000000+(0.900000)*(T-0.000000)/0.400000,0.900000)))',scale=w='max(2,2*round(1280*1.500000*(if(lt(t,0.000000),0.200000,if(lt(t,0.600000),0.200000+(0.150000)*((t-0.000000)/0.600000)*(2-((t-0.000000)/0.600000)),if(lt(t,3.000000),0.350000,0.300000))))/2))':h='max(2,2*round(640*1.500000*(if(lt(t,0.000000),0.200000,if(lt(t,0.600000),0.200000+(0.150000)*((t-0.000000)/0.600000)*(2-((t-0.000000)/0.600000)),if(lt(t,3.000000),0.350000,0.300000))))/2))':eval=frame:flags=bicubic:in_range=pc:out_range=tv,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=105,trim=start_frame=50,setpts=PTS-STARTPTS+0.000000000/TB[o0];
+    [vbase][o0]overlay=x='2*round(((if(lt((t+1.668333),0.000000),-0.100000,if(lt((t+1.668333),0.800000),-0.100000+(0.250000)*(((t+1.668333)-0.000000)/0.800000)*(((t+1.668333)-0.000000)/0.800000)*(3-2*(((t+1.668333)-0.000000)/0.800000)),0.150000)))*W-w/2)/2)':y='2*round(((if(lt((t+1.668333),0.000000),0.150000,if(lt((t+1.668333),0.800000),0.150000+(0.000000)*(((t+1.668333)-0.000000)/0.800000)*(((t+1.668333)-0.000000)/0.800000)*(3-2*(((t+1.668333)-0.000000)/0.800000)),0.150000)))*H-h/2)/2)':eval=frame:eof_action=pass:format=auto[vo0];
+    [8:v:0]setpts=PTS-0.500000000/TB,fps=30000/1001:start_time=0,crop=1536:1026:192:0,scale=646:432:flags=bicubic,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=90,fade=t=in:s=0:n=9:alpha=1,fade=t=out:s=81:n=9:alpha=1,lut=a=val*0.8000,setpts=PTS-STARTPTS+5.939266667/TB[o1];
+    [vo0][o1]overlay=x=1118:y=54:eof_action=pass:format=auto[vo1];
+    [9:v:0]setpts=(PTS-0.500000000/TB)*1/2,fps=30000/1001:start_time=0,scale=1024:576:flags=bicubic,setsar=1,crop=1024:576:0:0,scale=960:540:flags=bicubic:in_color_matrix=bt601:out_color_matrix=bt709,scale=in_color_matrix=bt709:in_range=tv,format=gbrap16le,lut3d=file='/looks/e0c1s0t0n0|.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=30,setpts=PTS-STARTPTS+6.573233333/TB[o2];
+    [vo1][o2]overlay=x=96:y=486:eof_action=pass:format=auto[vo2];
+    [vo2]scale=in_color_matrix=bt709:in_range=tv,format=gbrp16le,lut3d=file='/looks/e0c1.05s1t0.1n0|9f86d081884c7d65-c40@0.5.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[vlook];
+    [10:v:0]trim=end_frame=60,format=rgba,fade=t=in:s=0:n=6:alpha=1,fade=t=out:s=48:n=12:alpha=1,trim=start_frame=59,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setpts=PTS-STARTPTS+0.000000000/TB[t0];
+    [vlook][t0]overlay=x=100:y=200:eof_action=pass:format=auto[vt0];
+    [11:v:0]trim=end_frame=36,format=rgba,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setpts=PTS-STARTPTS+8.341666667/TB[t1];
+    [vt0][t1]overlay=x=101:y=199:eof_action=pass:format=auto[vt1];
+    [12:v:0]trim=end_frame=45,format=rgba,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setpts=PTS-STARTPTS+12.312300000/TB[t2];
+    [vt1][t2]overlay=x=102:y=198:eof_action=pass:format=auto[vt2];
+    [13:v:0]trim=end_frame=45,format=rgba,trim=start_frame=2,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setpts=PTS-STARTPTS+0.000000000/TB[t3];
+    [vt2][t3]overlay=x=103:y=197:eof_action=pass:format=auto[vt3];
+    [14:v:0]trim=end_frame=63,format=rgba,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setpts=PTS-STARTPTS+5.138466667/TB[t4];
+    [vt3][t4]overlay=x=104:y=196:eof_action=pass:format=auto[vout];
+    [vout]setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[vtag]
+-map
+[vtag]
+-c:v
+libx264
+-preset
+medium
+-crf
+18
+-pix_fmt
+yuv420p
+-colorspace
+bt709
+-color_primaries
+bt709
+-color_trc
+bt709
+-color_range
+tv
+-r
+30000/1001
+-an
+-f
+mp4
+/out/part.mp4
+
+== sound, frames 80..474
+-nostdin
+-hide_banner
+-loglevel
+error
+-y
+-protocol_whitelist
+file
+-ss
+7.002500000
+-t
+1.500500000
+-i
+file:/film/talk.mp4
+-protocol_whitelist
+file
+-ss
+9.520000000
+-t
+5.004000000
+-i
+file:/film/tape.avi
+-protocol_whitelist
+file
+-ss
+2.500000000
+-t
+2.501500000
+-i
+file:/film/IMG 0042's.MOV
+-protocol_whitelist
+file
+-ss
+19.500000000
+-t
+5.004000000
+-i
+file:/film/talk.mp4
+-protocol_whitelist
+file
+-ss
+7.500000000
+-t
+3.002000000
+-i
+file:/film/IMG 0042's.MOV
+-protocol_whitelist
+file
+-ss
+30.000000000
+-t
+1.333666667
+-i
+file:/film/talk.mp4
+-protocol_whitelist
+file
+-ss
+0.000000000
+-t
+14.500000000
+-i
+file:/film/song.m4a
+-protocol_whitelist
+file
+-ss
+61.250000000
+-t
+0.666833333
+-i
+file:/film/song.m4a
+-protocol_whitelist
+file
+-ss
+1.000000000
+-t
+5.500000000
+-i
+file:/film/air.wav
+-protocol_whitelist
+file
+-ss
+40.000000000
+-t
+3.503000000
+-i
+file:/film/talk.mp4
+-filter_complex
+[0:a:0]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=start_sample=24000,asetpts=PTS-STARTPTS,apad=whole_len=24024,atrim=end_sample=24024,asetpts=PTS-STARTPTS[a0];
+    [1:a:0]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=start_sample=24000,asetpts=PTS-STARTPTS,atempo=1.500000,apad=whole_len=128128,atrim=end_sample=128128,asetpts=PTS-STARTPTS,volume=-3.500dB[a1];
+    anullsrc=r=48000:cl=stereo,atrim=end_sample=57658,asetpts=PTS-STARTPTS[a2];
+    [2:a:0]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=start_sample=24000,asetpts=PTS-STARTPTS,apad=whole_len=72072,atrim=end_sample=72072,asetpts=PTS-STARTPTS,volume=0[a3];
+    anullsrc=r=48000:cl=stereo,atrim=end_sample=24024,asetpts=PTS-STARTPTS[a4];
+    [3:a:0]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=start_sample=24000,asetpts=PTS-STARTPTS,apad=whole_len=192192,atrim=end_sample=192192,asetpts=PTS-STARTPTS,asetnsamples=n=256:p=0,volume=volume='pow(10,(if(lt(t,0.000000),-9.000000,if(lt(t,1.000000),-9.000000+(9.000000)*((0.375000+0.625000*(t-0.000000)/1.000000)*(0.375000+0.625000*(t-0.000000)/1.000000)*(3-2*(0.375000+0.625000*(t-0.000000)/1.000000))-0.316406)/0.683594,if(lt(t,2.500000),0.000000,if(lt(t,3.500000),-6.000000+(7.500000)*((t-2.500000)/1.000000)*(2-((t-2.500000)/1.000000)),1.500000)))))/20)':eval=frame[a5];
+    [4:a:0]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=start_sample=24000,asetpts=PTS-STARTPTS,atempo=0.500000,apad=whole_len=192192,atrim=end_sample=192192,asetpts=PTS-STARTPTS,volume=2.000dB[a6];
+    [5:a:0]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=start_sample=24000,asetpts=PTS-STARTPTS,apad=whole_len=16016,atrim=end_sample=16016,asetpts=PTS-STARTPTS,volume=4.250dB[a7];
+    [a1][a2][a3][a4][a5]concat=n=5:v=0:a=1[ra1];
+    [a0][ra1]acrossfade=ns=24024:c1=tri:c2=tri[xa1];
+    [xa1][a6]acrossfade=ns=19220:c1=tri:c2=tri[xa2];
+    [xa2][a7]acrossfade=ns=16016:c1=tri:c2=tri[xa3];
+    [xa3]apad=whole_len=639038,atrim=start_sample=8008:end_sample=639038,asetpts=PTS-STARTPTS[abed];
+    [6:a:0]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_len=672000,atrim=end_sample=672000,afade=t=in:start_sample=0:nb_samples=48000,afade=t=out:start_sample=576000:nb_samples=96000,asetnsamples=n=256:p=0,volume=volume='pow(10,(if(lt(t,0.000000),-30.000000,if(lt(t,2.400000),-30.000000+(0.000000)*(t-0.000000)/2.400000,if(lt(t,2.650000),-30.000000+(12.000000)*(t-2.400000)/0.250000,if(lt(t,7.850000),-18.000000+(0.000000)*(t-2.650000)/5.200000,if(lt(t,8.100000),-18.000000+(-12.000000)*(t-7.850000)/0.250000,if(lt(t,11.550000),-30.000000+(0.000000)*(t-8.100000)/3.450000,if(lt(t,11.800000),-30.000000+(12.000000)*(t-11.550000)/0.250000,if(lt(t,14.000000),-18.000000+(0.000000)*(t-11.800000)/2.200000,-18.000000)))))))))/20)':eval=frame,atrim=start_sample=104128,asetpts=PTS-STARTPTS,apad=whole_len=631030[m0];
+    [7:a:0]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_len=8008,atrim=end_sample=8008,asetnsamples=n=256:p=0,volume=volume='pow(10,(if(lt(t,0.000000),-30.000000,if(lt(t,1.500000),-30.000000+(16.000000)*((t-0.000000)/1.500000)*((t-0.000000)/1.500000),if(lt(t,4.000000),-14.000000+(-26.000000)*(t-1.500000)/2.500000,-40.000000))))/20)':eval=frame,adelay=delays=623022S:all=1,apad=whole_len=631030[m1];
+    [8:a:0]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atempo=1.250000,apad=whole_len=192000,atrim=end_sample=192000,volume=-6.500dB,adelay=delays=21776S:all=1,apad=whole_len=631030[m2];
+    [9:a:0]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_len=144144,atrim=end_sample=144144,afade=t=in:start_sample=0:nb_samples=14414,afade=t=out:start_sample=129730:nb_samples=14414,volume=-12.000dB,adelay=delays=285085S:all=1,apad=whole_len=631030[m3];
+    [abed][m0][m1][m2][m3]amix=inputs=5:normalize=0:duration=longest,atrim=end_sample=631030[apre];
+    [apre]volume=3.375dB,alimiter=limit=0.891251:level=0:latency=1,apad=whole_len=631030,atrim=end_sample=631030[aout]
+-map
+[aout]
+-c:a
+pcm_f32le
+-ac
+2
+-ar
+48000
+-f
+wav
+/out/part.wav
+
+== picture, Preview, frames 100..110
+-nostdin
+-hide_banner
+-loglevel
+error
+-y
+-protocol_whitelist
+file
+-ss
+9.520000000
+-t
+2.751750000
+-i
+file:/film/tape.avi
+-protocol_whitelist
+file
+-ss
+0.000000000
+-t
+3.169333333
+-i
+file:/film/logo.mov
+-framerate
+30000/1001
+-loop
+1
+-t
+2.001500000
+-i
+file:/titles/cue1.png
+-filter_complex
+[0:v:0]setpts=(PTS-0.500000000/TB)*2/3,fps=30000/1001:start_time=0,scale=1024:576:flags=bicubic,setsar=1,scale=640:360:force_original_aspect_ratio=decrease:flags=bicubic:in_color_matrix=bt601:out_color_matrix=bt709,pad=640:360:(ow-iw)/2:(oh-ih)/2:color=black,scale=in_color_matrix=bt709:in_range=tv,format=gbrp16le,lut3d=file='/looks/e-0.25c1.1s0.9t-0.2n0.05|18ac3e7343f01689-8000@0.8.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=start_frame=25:end_frame=35,setpts=PTS-STARTPTS[v0];
+    [v0]concat=n=1:v=1:a=0[vbase];
+    [1:v:0]setpts=PTS,fps=30000/1001:start_time=0,crop=1280:640:0:0,format=yuva420p,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*(if(lt(T,0.000000),0.000000,if(lt(T,0.400000),0.000000+(0.900000)*(T-0.000000)/0.400000,0.900000)))',scale=w='max(2,2*round(1280*0.500000*(if(lt(t,0.000000),0.200000,if(lt(t,0.600000),0.200000+(0.150000)*((t-0.000000)/0.600000)*(2-((t-0.000000)/0.600000)),if(lt(t,3.000000),0.350000,0.300000))))/2))':h='max(2,2*round(640*0.500000*(if(lt(t,0.000000),0.200000,if(lt(t,0.600000),0.200000+(0.150000)*((t-0.000000)/0.600000)*(2-((t-0.000000)/0.600000)),if(lt(t,3.000000),0.350000,0.300000))))/2))':eval=frame:flags=bicubic:in_range=pc:out_range=tv,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=80,trim=start_frame=70,setpts=PTS-STARTPTS+0.000000000/TB[o0];
+    [vbase][o0]overlay=x='2*round(((if(lt((t+2.335667),0.000000),-0.100000,if(lt((t+2.335667),0.800000),-0.100000+(0.250000)*(((t+2.335667)-0.000000)/0.800000)*(((t+2.335667)-0.000000)/0.800000)*(3-2*(((t+2.335667)-0.000000)/0.800000)),0.150000)))*W-w/2)/2)':y='2*round(((if(lt((t+2.335667),0.000000),0.150000,if(lt((t+2.335667),0.800000),0.150000+(0.000000)*(((t+2.335667)-0.000000)/0.800000)*(((t+2.335667)-0.000000)/0.800000)*(3-2*(((t+2.335667)-0.000000)/0.800000)),0.150000)))*H-h/2)/2)':eval=frame:eof_action=pass:format=auto[vo0];
+    [vo0]scale=in_color_matrix=bt709:in_range=tv,format=gbrp16le,lut3d=file='/looks/e0c1.05s1t0.1n0|9f86d081884c7d65-c40@0.5.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[vlook];
+    [2:v:0]trim=end_frame=45,format=rgba,trim=start_frame=22,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setpts=PTS-STARTPTS+0.000000000/TB[t0];
+    [vlook][t0]overlay=x=100:y=200:eof_action=pass:format=auto[vout];
+    [vout]setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[vtag]
+-map
+[vtag]
+-c:v
+libx264
+-preset
+ultrafast
+-crf
+28
+-pix_fmt
+yuv420p
+-colorspace
+bt709
+-color_primaries
+bt709
+-color_trc
+bt709
+-color_range
+tv
+-r
+30000/1001
+-an
+-f
+mp4
+/out/part.mp4
+
+== picture, Final, frames 100..110
+-nostdin
+-hide_banner
+-loglevel
+error
+-y
+-protocol_whitelist
+file
+-ss
+9.520000000
+-t
+2.751750000
+-i
+file:/film/tape.avi
+-protocol_whitelist
+file
+-ss
+0.000000000
+-t
+3.169333333
+-i
+file:/film/logo.mov
+-framerate
+30000/1001
+-loop
+1
+-t
+2.001500000
+-i
+file:/titles/cue1.png
+-filter_complex
+[0:v:0]setpts=(PTS-0.500000000/TB)*2/3,fps=30000/1001:start_time=0,scale=1024:576:flags=bicubic,setsar=1,scale=1920:1080:force_original_aspect_ratio=decrease:flags=bicubic:in_color_matrix=bt601:out_color_matrix=bt709,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=black,scale=in_color_matrix=bt709:in_range=tv,format=gbrp16le,lut3d=file='/looks/e-0.25c1.1s0.9t-0.2n0.05|18ac3e7343f01689-8000@0.8.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,setsar=1,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=start_frame=25:end_frame=35,setpts=PTS-STARTPTS[v0];
+    [v0]concat=n=1:v=1:a=0[vbase];
+    [1:v:0]setpts=PTS,fps=30000/1001:start_time=0,crop=1280:640:0:0,format=yuva420p,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*(if(lt(T,0.000000),0.000000,if(lt(T,0.400000),0.000000+(0.900000)*(T-0.000000)/0.400000,0.900000)))',scale=w='max(2,2*round(1280*1.500000*(if(lt(t,0.000000),0.200000,if(lt(t,0.600000),0.200000+(0.150000)*((t-0.000000)/0.600000)*(2-((t-0.000000)/0.600000)),if(lt(t,3.000000),0.350000,0.300000))))/2))':h='max(2,2*round(640*1.500000*(if(lt(t,0.000000),0.200000,if(lt(t,0.600000),0.200000+(0.150000)*((t-0.000000)/0.600000)*(2-((t-0.000000)/0.600000)),if(lt(t,3.000000),0.350000,0.300000))))/2))':eval=frame:flags=bicubic:in_range=pc:out_range=tv,setsar=1,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,tpad=stop_mode=clone:stop=-1,trim=end_frame=80,trim=start_frame=70,setpts=PTS-STARTPTS+0.000000000/TB[o0];
+    [vbase][o0]overlay=x='2*round(((if(lt((t+2.335667),0.000000),-0.100000,if(lt((t+2.335667),0.800000),-0.100000+(0.250000)*(((t+2.335667)-0.000000)/0.800000)*(((t+2.335667)-0.000000)/0.800000)*(3-2*(((t+2.335667)-0.000000)/0.800000)),0.150000)))*W-w/2)/2)':y='2*round(((if(lt((t+2.335667),0.000000),0.150000,if(lt((t+2.335667),0.800000),0.150000+(0.000000)*(((t+2.335667)-0.000000)/0.800000)*(((t+2.335667)-0.000000)/0.800000)*(3-2*(((t+2.335667)-0.000000)/0.800000)),0.150000)))*H-h/2)/2)':eval=frame:eof_action=pass:format=auto[vo0];
+    [vo0]scale=in_color_matrix=bt709:in_range=tv,format=gbrp16le,lut3d=file='/looks/e0c1.05s1t0.1n0|9f86d081884c7d65-c40@0.5.cube':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[vlook];
+    [2:v:0]trim=end_frame=45,format=rgba,trim=start_frame=22,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setpts=PTS-STARTPTS+0.000000000/TB[t0];
+    [vlook][t0]overlay=x=100:y=200:eof_action=pass:format=auto[vout];
+    [vout]setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[vtag]
+-map
+[vtag]
+-c:v
+libx264
+-preset
+medium
+-crf
+18
+-pix_fmt
+yuv420p
+-colorspace
+bt709
+-color_primaries
+bt709
+-color_trc
+bt709
+-color_range
+tv
+-r
+30000/1001
+-an
+-f
+mp4
+/out/part.mp4
+
+== sound, frames 100..110
+-nostdin
+-hide_banner
+-loglevel
+error
+-y
+-protocol_whitelist
+file
+-ss
+9.520000000
+-t
+2.751750000
+-i
+file:/film/tape.avi
+-protocol_whitelist
+file
+-ss
+0.000000000
+-t
+3.670333333
+-i
+file:/film/song.m4a
+-protocol_whitelist
+file
+-ss
+1.000000000
+-t
+1.184166667
+-i
+file:/film/air.wav
+-filter_complex
+[0:a:0]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=start_sample=24000,asetpts=PTS-STARTPTS,atempo=1.500000,apad=whole_len=56056,atrim=start_sample=40040:end_sample=56056,asetpts=PTS-STARTPTS,volume=-3.500dB[a0];
+    [a0]concat=n=1:v=0:a=1[abed];
+    [1:a:0]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_len=152176,atrim=end_sample=152176,afade=t=in:start_sample=0:nb_samples=48000,asetnsamples=n=256:p=0,volume=volume='pow(10,(if(lt(t,0.000000),-30.000000,if(lt(t,2.400000),-30.000000+(0.000000)*(t-0.000000)/2.400000,if(lt(t,2.650000),-30.000000+(12.000000)*(t-2.400000)/0.250000,if(lt(t,7.850000),-18.000000+(0.000000)*(t-2.650000)/5.200000,if(lt(t,8.100000),-18.000000+(-12.000000)*(t-7.850000)/0.250000,if(lt(t,11.550000),-30.000000+(0.000000)*(t-8.100000)/3.450000,if(lt(t,11.800000),-30.000000+(12.000000)*(t-11.550000)/0.250000,if(lt(t,14.000000),-18.000000+(0.000000)*(t-11.800000)/2.200000,-18.000000)))))))))/20)':eval=frame,atrim=start_sample=136160,asetpts=PTS-STARTPTS,apad=whole_len=16016[m0];
+    [2:a:0]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atempo=1.250000,apad=whole_len=26272,atrim=end_sample=26272,volume=-6.500dB,atrim=start_sample=10256,asetpts=PTS-STARTPTS,apad=whole_len=16016[m1];
+    [abed][m0][m1]amix=inputs=3:normalize=0:duration=longest,atrim=end_sample=16016[apre];
+    [apre]volume=3.375dB,alimiter=limit=0.891251:level=0:latency=1,apad=whole_len=16016,atrim=end_sample=16016[aout]
+-map
+[aout]
+-c:a
+pcm_f32le
+-ac
+2
+-ar
+48000
+-f
+wav
+/out/part.wav
+

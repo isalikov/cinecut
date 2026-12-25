@@ -4,10 +4,12 @@
 //! Warnings are likely technical problems. Infos are notable facts that may be intentional.
 //! Every diagnostic names the affected object and, when it has one, its timeline range.
 
+use crate::effect;
+use crate::fx::FxValue;
 use crate::project::{Item, MAX_VIDEO_TRACK, PlacedKind, Project, TrackKind, overlay_track_number};
 use crate::time::Time;
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -73,6 +75,7 @@ impl fmt::Display for Diagnostic {
 
 /// Hard limits that keep evaluation and rendering bounded.
 pub const MAX_TIMELINE_ITEMS: usize = 2_000;
+/// Footage assets; drawn ones have their own limit (`effect::MAX_DRAWINGS`).
 pub const MAX_ASSETS: usize = 500;
 /// Accepted loudness targets in LUFS (EBU R128 broadcast is -23, streaming platforms -14..-16).
 pub const LOUDNESS_RANGE: (f64, f64) = (-50.0, -5.0);
@@ -178,14 +181,28 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
             ));
         }
     }
-    if p.assets.len() > MAX_ASSETS {
+    let drawn = p.assets.values().filter(|a| a.is_drawn()).count();
+    let footage = p.assets.len() - drawn;
+    if footage > MAX_ASSETS {
         out.push(Diagnostic::new(
             Severity::Error,
             "TOO_MANY_ASSETS",
             "project",
-            format!("{} assets exceed the limit of {MAX_ASSETS}", p.assets.len()),
+            format!("{footage} assets exceed the limit of {MAX_ASSETS}"),
         ));
     }
+    if drawn > effect::MAX_DRAWINGS {
+        out.push(Diagnostic::new(
+            Severity::Error,
+            "TOO_MANY_DRAWINGS",
+            "project",
+            format!(
+                "{drawn} drawings exceed the limit of {}",
+                effect::MAX_DRAWINGS
+            ),
+        ));
+    }
+    effects(p, &mut out);
 
     for (ti, track) in p.timeline.tracks.iter().enumerate() {
         if track.kind == TrackKind::Audio && crate::project::audio_track_number(&track.id).is_none()
@@ -736,19 +753,23 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
     // Positioned audio items: audio source, no overlap within a track, end of timeline.
     let total = p.duration();
     for x in &audio {
-        if p.assets
-            .get(&x.asset)
-            .is_some_and(|a| a.media.audio.is_none())
-        {
+        if let Some(a) = p.assets.get(&x.asset).filter(|a| a.media.audio.is_none()) {
             out.push(
                 Diagnostic::new(
                     Severity::Error,
                     "NO_AUDIO_STREAM",
                     x.clip.clone(),
-                    format!(
-                        "asset '{}' has no audio stream; {} needs audio",
-                        x.asset, x.track
-                    ),
+                    if a.is_drawn() {
+                        format!(
+                            "'{}' is a drawing and has no sound; {} needs audio",
+                            x.asset, x.track
+                        )
+                    } else {
+                        format!(
+                            "asset '{}' has no audio stream; {} needs audio",
+                            x.asset, x.track
+                        )
+                    },
                 )
                 .at(x.start, x.end),
             );
@@ -940,14 +961,11 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
                 .at(start.max(total), end),
             );
         }
-        let src = p
-            .assets
-            .get(&x.asset)
-            .and_then(|a| a.media.video.as_ref())
-            .map(|v| (v.display_width, v.display_height));
         // Linear keys move every edge linearly, so the picture is checked at its start and
         // at every key time inside the item.
         let c = &p.clips[&x.clip];
+        // Effects keep the picture where it would be without them (the crop goes first).
+        let src = p.source_size(c);
         let len = end.saturating_sub(start);
         let mut times = vec![Time::ZERO];
         times.extend(
@@ -1021,7 +1039,9 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
                         .at(start, end),
                     );
                 }
-                if let Some(a) = p.assets.get(asset) {
+                // A drawing is made at the timeline's size and rate, without sound: nothing
+                // here would be news.
+                if let Some(a) = p.assets.get(asset).filter(|a| !a.is_drawn()) {
                     if a.media.audio.is_none() {
                         out.push(
                             Diagnostic::new(
@@ -1097,6 +1117,103 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
     out
 }
 
+/// Effect definitions, the effects on clips and the drawings: known, within their limits.
+fn effects(p: &Project, out: &mut Vec<Diagnostic>) {
+    let err = |code: &str, object: &str, msg: String| {
+        Diagnostic::new(Severity::Error, code, object.to_string(), msg)
+    };
+    if p.effects.len() > effect::MAX_EFFECTS {
+        out.push(err(
+            "TOO_MANY_EFFECTS",
+            "project",
+            format!(
+                "{} effect definitions exceed the limit of {}",
+                p.effects.len(),
+                effect::MAX_EFFECTS
+            ),
+        ));
+    }
+    let too_long = |what: &str, text: &str| {
+        (text.len() > effect::MAX_SOURCE_BYTES).then(|| {
+            format!(
+                "{what} of {} bytes is longer than {}",
+                text.len(),
+                effect::MAX_SOURCE_BYTES
+            )
+        })
+    };
+    for (name, def) in &p.effects {
+        let msg = if def.source.trim().is_empty() {
+            Some("the definition is empty".to_string())
+        } else {
+            too_long("the definition", &def.source).or_else(|| {
+                (def.drawings.iter()).find_map(|(f, t)| too_long(&format!("the drawing {f}"), t))
+            })
+        };
+        if let Some(msg) = msg {
+            out.push(err("BAD_EFFECT", name, msg));
+        }
+    }
+    let unknown = |object: &str, name: &str| {
+        err(
+            "EFFECT_UNKNOWN",
+            object,
+            format!("effect '{name}' is not defined in this project"),
+        )
+    };
+    let bad_args = |args: &BTreeMap<String, FxValue>| {
+        (args.iter()).find_map(|(k, v)| effect::bad_value(v).map(|m| format!("{k}: {m}")))
+    };
+    for c in p.clips.values() {
+        if c.fx.len() > effect::MAX_CLIP_EFFECTS {
+            out.push(err(
+                "TOO_MANY_EFFECTS",
+                &c.id,
+                format!(
+                    "{} effects exceed the limit of {} per clip",
+                    c.fx.len(),
+                    effect::MAX_CLIP_EFFECTS
+                ),
+            ));
+        }
+        for u in &c.fx {
+            if !p.effects.contains_key(&u.effect) {
+                out.push(unknown(&c.id, &u.effect));
+            }
+            if let Some(m) = bad_args(&u.args) {
+                out.push(err("BAD_EFFECT", &c.id, format!("{}({m})", u.effect)));
+            }
+            if let Some(part) = u.part
+                && (part.offset.is_negative() || part.offset >= part.total)
+            {
+                out.push(err(
+                    "BAD_EFFECT",
+                    &c.id,
+                    format!(
+                        "{} runs from {} of a clip of {}, outside it",
+                        u.effect, part.offset, part.total
+                    ),
+                ));
+            }
+        }
+    }
+    for a in p.assets.values() {
+        let Some(d) = &a.drawing else {
+            continue;
+        };
+        if let Some(name) = d.effect().filter(|n| !p.effects.contains_key(*n)) {
+            out.push(unknown(&a.id, name));
+        }
+        let msg = match &d.source {
+            effect::DrawingSource::Svg { text, .. } => too_long("the template", text),
+            effect::DrawingSource::Effect { .. } => None,
+        };
+        if let Some(m) = msg.or_else(|| bad_args(&d.args)) {
+            out.push(err("BAD_EFFECT", &a.id, m));
+        }
+    }
+}
+
 /// Drop suppressed warnings/infos (errors are never suppressed) and dedupe identical lines.
 pub fn apply_policy(p: &Project, diags: &mut Vec<Diagnostic>) {
     let ignore: BTreeSet<&str> = p.settings.lint.ignore.iter().map(|s| s.as_str()).collect();
@@ -1158,6 +1275,7 @@ mod tests {
             id: id.into(),
             path: format!("/m/{id}.mp4"),
             fingerprint: "x".into(),
+            drawing: None,
             media: MediaInfo {
                 container: "mp4".into(),
                 duration: Time::from_secs(secs),

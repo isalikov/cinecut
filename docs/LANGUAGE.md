@@ -23,6 +23,7 @@ timeline(intro, gap(1s), outro)          # V1 in order
 | `12.4` | bare numbers are seconds where a time is expected |
 | `-6db`, `50%` | numbers (gain in dB; percent → 0.5) |
 | `"text"` | string (`\n \t \\ \" \'` escapes) |
+| `"""text"""` | string over several lines, exactly as written (no escapes, up to 64 KiB) |
 | `(1920,1080)`, `[a, b]` | lists |
 | `true`, `false` | booleans |
 

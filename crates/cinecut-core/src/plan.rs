@@ -21,10 +21,22 @@
 //! cuts a dissolve: when the range starts or ends inside one, the segments cover the whole
 //! dissolve (`pre_roll`/`post_roll` extra frames) and the backend trims the joined result, so
 //! the blend keeps its exact progress.
+//!
+//! A clip whose source is drawn or that has effects gets a `Paint`: a picture Cinecut computes
+//! before the render and the renderer reads instead of the source. Every segment says which clip
+//! frame it starts at (`clip_frame`; overlays: `head`), so the painted frames of a range or part
+//! are the frames of the whole. Plans of projects without drawings and effects have no paint.
 
-use crate::project::{Key, Keys, PlacedKind, Project, TitlePos, Transform, TransitionKind};
+use crate::effect::{self, Drawing, EffectDef, EffectUse};
+use crate::look::Look;
+use crate::project::{
+    Clip, Key, Keys, OverlayRect, PlacedKind, Project, TitlePos, Transform, TransitionKind, fnv1a64,
+};
 use crate::time::{Rate, Speed, Time};
 use crate::validate::{self, Diagnostic};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RenderPlan {
@@ -88,12 +100,196 @@ pub struct Segment {
     /// the segment's first frame.
     pub volume_keys: Vec<Key>,
     pub key_offset: Time,
-    /// The clip's grade and LUT.
+    /// The clip's grade and LUT (`None` when it has effects: then it comes before them, see
+    /// `Paint::look`).
     pub look: Option<crate::look::Look>,
+    /// The clip frame (from its first frame on V1, gaps likewise) of the segment's first frame.
+    pub clip_frame: i64,
+    /// The picture to show instead of the source's (a drawing or effects); the sound still
+    /// comes from `source`.
+    pub paint: Option<Box<Paint>>,
+}
+
+/// A picture Cinecut computes before the render: a drawn source, effects on a clip, or both. The
+/// renderer reads the result instead of the source; the sound still comes from the source.
+///
+/// The painted picture has one frame per clip frame, at the timeline rate and the frame's size
+/// (previews draw the same composition smaller), transparent where nothing is drawn, BT.709
+/// limited range, with speed and conversions applied (and look and crop, when there are effects).
+/// A segment shows its frames `clip_frame..clip_frame + frames`, an overlay `head..head + frames`.
+/// The fields of a segment or overlay that describe the source (`src_in`, `speed`, `skip`,
+/// `seekable`, `picture`) keep describing it, for the sound; the painted picture needs none of
+/// them. An overlay's transform applies to the painted frame (`src_size` is its size).
+///
+/// With effects, the clip's look and crop come before the first effect, so an effect that changes
+/// nothing leaves the picture as it was, in colour and in place. `Paint` carries both in every
+/// case (`look`, `crop`, part of `key()`), but who applies them depends on the source: for
+/// footage, media does, while decoding it for the painter, with the filters it uses without
+/// effects (so such a clip stays bit-exact); for a drawn source, the painter does, on the drawing
+/// that is the first effect's `picture`. The segment or overlay then has neither. Without effects
+/// both stay on the segment or overlay, as for any clip.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Paint {
+    pub clip: String,
+    pub fps: Rate,
+    /// What a drawn source shows. Its clock at clip frame k is `src_in + speed · k / fps`,
+    /// exact (nothing is sampled), on a source of length `src_len` (its `dur`).
+    pub drawing: Option<Drawing>,
+    /// Effects in the order applied, and the definitions they name.
+    pub fx: Vec<EffectUse>,
+    pub effects: BTreeMap<String, EffectDef>,
+    pub src_in: Time,
+    pub speed: Speed,
+    pub src_len: Time,
+    /// Clip length in frames: `dur` of effects without a `part`, whose `t` is k / fps.
+    pub clip_frames: i64,
+    /// The clip's own picture for its effects: its footage; empty for a drawn source, whose
+    /// picture is `drawing`. A list, so that clips can become parameters later.
+    pub inputs: Vec<PaintInput>,
+    /// With effects, the clip's grade and LUT, before the first effect: applied by media while
+    /// decoding footage, by the painter for a drawn source (the segment or overlay then has
+    /// none). Without effects it is `None` and the look stays on the segment or overlay.
+    pub look: Option<Look>,
+    /// With effects, the crop of the overlay's transform: fractions of the clip's own picture cut
+    /// from its left, top, right and bottom before the first effect, applied like `look` (by
+    /// media for footage, by the painter for a drawing; the overlay's transform then has none).
+    /// Zeros without effects (the crop stays in the transform) and on V1.
+    pub crop: [f64; 4],
+}
+
+/// Footage an effect reads as `picture`: decoded from `src_in` at `speed`, resampled to the
+/// timeline rate, converted to BT.709 limited range (`picture`), graded (`Paint::look`) and
+/// fitted into the frame: like a V1 clip on V1, cropped and placed as `Paint::picture_rect` says
+/// on an overlay.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PaintInput {
+    pub asset: String,
+    pub path: String,
+    pub fingerprint: String,
+    pub src_in: Time,
+    pub speed: Speed,
+    /// Display size of the source.
+    pub size: (u32, u32),
+    pub picture: SourcePicture,
+    /// Seeking to a clip frame is frame-exact (normal speed, source at the timeline rate);
+    /// otherwise frames are decoded from `src_in` and the first ones dropped.
+    pub seekable: bool,
+}
+
+impl Paint {
+    /// Where the clip's own picture lands on a canvas of `canvas` pixels, before the effects:
+    /// cropped (`crop`, in pixels of the source) and fitted, all even, exactly as an overlay
+    /// without effects is placed in a frame of that size (`Transform::rect`). A drawing is drawn
+    /// at the canvas size. A V1 clip (no crop) may be fitted as the V1 graph fits footage instead.
+    pub fn picture_rect(&self, canvas: (u32, u32)) -> Option<OverlayRect> {
+        let source = self.inputs.first().map_or(canvas, |i| i.size);
+        Transform {
+            crop: self.crop,
+            ..Transform::default()
+        }
+        .rect(source, canvas)
+    }
+
+    /// A stable key of everything that decides the painted pixels apart from the frame size and
+    /// the painter's version, which a cache adds: equal keys give equal pictures at every clip
+    /// frame. Positions on the timeline, fades and transforms do not count, nor where files are
+    /// (their fingerprints do).
+    pub fn key(&self) -> String {
+        let mut v = json!({ "paint": 1, "fps": self.fps });
+        if let Some(d) = &self.drawing {
+            v["drawing"] = json!(d);
+            v["clock"] = json!([self.src_in, self.speed, self.src_len]);
+        }
+        if !self.fx.is_empty() {
+            v["fx"] = json!(self.fx);
+            v["look"] = json!(self.look);
+            v["crop"] = json!(self.crop);
+            v["inputs"] = self
+                .inputs
+                .iter()
+                .map(|i| json!([i.fingerprint, i.src_in, i.speed, i.size, i.picture]))
+                .collect();
+            if self.fx.iter().any(|u| u.part.is_none()) {
+                v["frames"] = json!(self.clip_frames);
+            }
+        }
+        if !self.effects.is_empty() {
+            v["effects"] = json!(self.effects);
+        }
+        unplaced(&mut v);
+        format!(
+            "{:016x}",
+            fnv1a64(&serde_json::to_vec(&v).unwrap_or_default())
+        )
+    }
+}
+
+/// Drop what names a place rather than content: the path of every file that has a fingerprint,
+/// and the file an SVG template was read from.
+fn unplaced(v: &mut Value) {
+    match v {
+        Value::Object(m) => {
+            if m.contains_key("fingerprint") {
+                m.remove("path");
+            }
+            if m.get("type").and_then(Value::as_str) == Some("svg") {
+                m.remove("file");
+            }
+            m.values_mut().for_each(unplaced);
+        }
+        Value::Array(a) => a.iter_mut().for_each(unplaced),
+        _ => {}
+    }
+}
+
+/// The paint of a clip, when its source is drawn or it has effects.
+fn paint_of(project: &Project, c: &Clip) -> Option<Box<Paint>> {
+    let a = project.assets.get(&c.asset)?;
+    if !project.is_painted(c) {
+        return None;
+    }
+    let fps = project.settings.fps;
+    let drawing = a.drawing.as_deref().cloned();
+    let names = c.fx.iter().map(|u| u.effect.as_str());
+    let effects = effect::needed(
+        &project.effects,
+        names.chain(drawing.as_ref().and_then(Drawing::effect)),
+    );
+    let inputs = match (&drawing, a.media.video.as_ref()) {
+        (None, Some(v)) => vec![PaintInput {
+            asset: a.id.clone(),
+            path: a.path.clone(),
+            fingerprint: a.fingerprint.clone(),
+            src_in: c.src_in,
+            speed: c.speed,
+            size: (v.display_width, v.display_height),
+            picture: source_picture(a),
+            seekable: seekable(project, &a.id, c.speed),
+        }],
+        _ => Vec::new(),
+    };
+    Some(Box::new(Paint {
+        clip: c.id.clone(),
+        fps,
+        drawing,
+        fx: c.fx.clone(),
+        effects,
+        src_in: c.src_in,
+        speed: c.speed,
+        src_len: a.media.duration,
+        clip_frames: c.frames(fps).max(0),
+        inputs,
+        look: (!c.fx.is_empty())
+            .then(|| c.look.as_deref().cloned())
+            .flatten(),
+        crop: (c.transform.as_ref())
+            .filter(|_| !c.fx.is_empty())
+            .map_or([0.0; 4], |t| t.crop),
+    }))
 }
 
 /// How a source's pictures must be converted to the timeline's SDR BT.709 frames.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct SourcePicture {
     /// Display size when it differs from the decoded frame size (non-square pixels): frames
     /// are stretched to it before fitting.
@@ -196,8 +392,12 @@ pub struct PlannedOverlay {
     pub picture: SourcePicture,
     /// Scale, position and opacity keyframes at item-local times.
     pub keys: Keys,
-    /// The clip's grade and LUT.
+    /// The clip's grade and LUT (`None` when it has effects: then it comes before them, see
+    /// `Paint::look`).
     pub look: Option<crate::look::Look>,
+    /// The picture to show instead of the source's (a drawing or effects); its sound comes
+    /// from the source.
+    pub paint: Option<Box<Paint>>,
 }
 
 /// Seeking a source to a timeline frame lands on the frame a full render shows there only at
@@ -488,8 +688,12 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             .as_ref()
             .map(|id| project.clips[id].keys.volume.clone())
             .unwrap_or_default();
+        let paint = clip
+            .as_ref()
+            .and_then(|id| paint_of(project, &project.clips[id]));
         let look = clip
             .as_ref()
+            .filter(|_| paint.as_ref().is_none_or(|p| p.fx.is_empty()))
             .and_then(|id| project.clips[id].look.as_deref().cloned());
         segments.push(Segment {
             timeline_start: a,
@@ -511,6 +715,8 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
             volume_keys,
             key_offset: fps.frames_to_time(head),
             look,
+            clip_frame: head,
+            paint,
         });
     }
     let plan_start = fps.frames_to_samples(from, sr);
@@ -559,18 +765,25 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
         let a = &project.assets[&x.asset];
         let fi = fps.time_to_frames_round(c.fade_in).clamp(0, x.frames);
         let fo = fps.time_to_frames_round(c.fade_out).clamp(0, x.frames);
+        let paint = paint_of(project, c);
         overlays.push(PlannedOverlay {
             track: x.track.clone(),
             clip: x.clip.clone(),
             path: a.path.clone(),
             src_in: x.src_in,
-            src_size: a
-                .media
-                .video
-                .as_ref()
-                .map(|v| (v.display_width, v.display_height))
-                .unwrap_or((s.width, s.height)),
-            transform: c.transform.unwrap_or_default(),
+            src_size: if paint.is_some() {
+                (s.width, s.height)
+            } else {
+                project.source_size(c).unwrap_or((s.width, s.height))
+            },
+            transform: Transform {
+                crop: if c.fx.is_empty() {
+                    c.transform.unwrap_or_default().crop
+                } else {
+                    [0.0; 4]
+                },
+                ..c.transform.unwrap_or_default()
+            },
             total_frames: x.frames,
             head: lo - x.start,
             frames: hi - lo,
@@ -584,7 +797,8 @@ pub fn plan(project: &Project, range: Option<(i64, i64)>) -> Result<RenderPlan, 
                 volume: Vec::new(),
                 ..(*c.keys).clone()
             },
-            look: c.look.as_deref().cloned(),
+            look: (c.look.as_deref().cloned()).filter(|_| c.fx.is_empty()),
+            paint,
         });
         // Its sound: the same frames in cumulative sample positions, faded on the full item.
         if c.mute || a.media.audio.is_none() {
@@ -691,6 +905,7 @@ mod tests {
                 id: "a".into(),
                 path: "/m/a.mp4".into(),
                 fingerprint: "f".into(),
+                drawing: None,
                 media: MediaInfo {
                     container: "mp4".into(),
                     duration: Time::from_secs(60),

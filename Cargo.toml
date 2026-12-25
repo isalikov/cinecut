@@ -30,6 +30,8 @@ jpeg-encoder = "0.7"
 miniz_oxide = "0.9"
 ab_glyph = { version = "0.2.33", default-features = false, features = ["std"] }
 ttf-parser = { version = "0.25", default-features = false, features = ["std", "opentype-layout"] }
+# Same results for sin, cos, exp, pow, atan2 on every platform (effects).
+libm = "0.2"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

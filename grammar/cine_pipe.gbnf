@@ -1,9 +1,11 @@
 # Cine-Pipe v0.1 — GBNF grammar (llama.cpp / XGrammar / vLLM constrained decoding)
 # Mirrors crates/cinecut-lang/src/parser.rs. Pipe continuation lines start with optional
-# whitespace followed by "|".
+# whitespace followed by "|". Comparisons, and, or, not exist only inside effect definitions
+# (fx-* rules); the words and, or, not need spaces around them here (the parser also takes
+# "(a)or(b)" and "not(x)"). Scripts parse effect definitions but cannot use them yet.
 
 root      ::= (ws-nl stmt ws comment? nl)* ws-nl
-stmt      ::= ident ws "=" ws expr | expr
+stmt      ::= effect | ident ws "=" ws expr | expr
 expr      ::= sum (cont "|" ws ident ws args?)*
 cont      ::= ws | ws nl ws
 sum       ::= term (ws ("+" | "-") ws term)*
@@ -19,10 +21,34 @@ number    ::= digits ("." digits)? unit? | "." digits unit?
 unit      ::= "s" | "ms" | "f" | "min" | "db" | "dB" | "%"
 clock     ::= digits ":" digits ("." digits)? (":" digits ("." digits)?)?
 digits    ::= [0-9]+
-string    ::= "\"" ([^"\\\n] | "\\" ["\\nt'])* "\"" | "'" ([^'\\\n] | "\\" ["\\nt'])* "'"
+string    ::= long | "\"" ([^"\\\n] | "\\" ["\\nt'])* "\"" | "'" ([^'\\\n] | "\\" ["\\nt'])* "'"
+# Up to 64 KiB, newlines kept, no escapes; ends at the first """ (quotes just before it are text).
+long      ::= "\"\"\"" ([^"] | "\"" [^"] | "\"\"" [^"])* "\"\"\"" "\""*
 ident     ::= [A-Za-z_] [A-Za-z0-9_]*
+
+# effect name(a, b=1) { … }: one statement per line, the brace may stand on the next line.
+effect    ::= "effect" ws ident ws "(" ws-in (param (ws-in "," ws-in param)* (ws-in ",")?)? ws-in ")" ws-nl "{" body "}"
+param     ::= ident (ws-in "=" ws-in fx-expr)?
+body      ::= ws-nl (fx-stmt ws comment? (nl ws-nl fx-stmt ws comment?)* ws-nl)?
+fx-stmt   ::= ident ws "=" ws fx-expr | fx-expr
+fx-expr   ::= fx-or (cont "|" ws ident ws fx-args?)*
+fx-or     ::= fx-and (ws1 "or" ws1 fx-and)*
+fx-and    ::= fx-not (ws1 "and" ws1 fx-not)*
+fx-not    ::= "not" ws1 fx-not | fx-cmp
+fx-cmp    ::= fx-sum (ws ("<" | "<=" | ">" | ">=" | "==" | "!=") ws fx-sum)?
+fx-sum    ::= fx-term (ws ("+" | "-") ws fx-term)*
+fx-term   ::= fx-unary (ws ("*" | "/") ws fx-unary)*
+fx-unary  ::= ("-" | "+") ws fx-unary | fx-atom
+fx-atom   ::= clock | number | string | "true" | "false" | fx-call | ident | fx-list | fx-tuple
+fx-call   ::= ident ws fx-args
+fx-args   ::= "(" ws-in (fx-arg (ws-in "," ws-in fx-arg)* (ws-in ",")?)? ws-in ")"
+fx-arg    ::= (ident ws "=" ws)? fx-expr
+fx-list   ::= "[" ws-in (fx-expr (ws-in "," ws-in fx-expr)* (ws-in ",")?)? ws-in "]"
+fx-tuple  ::= "(" ws-in fx-expr (ws-in "," ws-in fx-expr)* (ws-in ",")? ws-in ")"
+
 comment   ::= "#" [^\n]*
 ws        ::= [ \t]*
+ws1       ::= [ \t]+
 ws-in     ::= ([ \t\n] | comment)*
 ws-nl     ::= ([ \t\n] | comment)*
 nl        ::= "\n"

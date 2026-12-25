@@ -80,6 +80,7 @@ impl Host for FakeHost {
             path: format!("/media/{path}"),
             fingerprint: format!("fp-{path}"),
             media,
+            drawing: None,
         })
     }
 
@@ -1746,4 +1747,55 @@ fn styles_fill_in_what_is_not_given() {
             .unwrap_err()
             .contains("style must be")
     );
+}
+
+/// Runs `src` (parse, evaluate, drop of the tree) on a thread with a 2 MiB stack, the size the
+/// MCP server's threads may have, and gives the value of `x` or the error.
+fn run_small_stack(src: String) -> Result<Option<Scalar>, String> {
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            let out = run(&src)?;
+            Ok(out.project.values.get("x").cloned())
+        })
+        .expect("thread")
+        .join()
+        .expect("no stack overflow")
+}
+
+#[test]
+fn long_chains_need_no_deep_stack() {
+    // 2n + 1 steps for n operators: 99,999 is the longest sum the step limit allows.
+    for n in [1_000, 99_999] {
+        let src = format!("x = 1{}\n", "+1".repeat(n));
+        assert_eq!(
+            run_small_stack(src),
+            Ok(Some(Scalar::Number(n as f64 + 1.0))),
+            "{n}"
+        );
+    }
+    // Far above: an orderly error, no overflow, also for the drop of the tree.
+    let src = format!("x = 1{}\n", "+1".repeat(120_000));
+    let e = run_small_stack(src).unwrap_err();
+    assert!(e.contains("evaluation exceeded 200000 steps"), "{e}");
+    let tree = std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(|| parser::parse(&format!("x = 1{}\n", "*2-1".repeat(60_000))).is_ok())
+        .expect("thread")
+        .join()
+        .expect("no stack overflow");
+    assert!(tree);
+    // Operations: as many as a script can hold.
+    let src = format!(
+        "c = load(\"a.mp4\") | trim(0s, 10s){}\nx = dur(c)\n",
+        "|speed(1)".repeat(28_000)
+    );
+    assert_eq!(
+        run_small_stack(src),
+        Ok(Some(Scalar::Time(Time::from_secs(10))))
+    );
+    // An error deep in a chain keeps its place.
+    let src = format!("x = 1{}+\"a\"\n", "+1".repeat(1_000));
+    let e = run_small_stack(src).unwrap_err();
+    assert!(e.starts_with("line 1:2006:"), "{e}");
 }

@@ -7,11 +7,25 @@
 //! A2 items follow as `A2` events. Sped clips get an `M2` motion line (source frames per
 //! second). Timecodes are non-drop-frame at the project's rounded integer rate, the record
 //! side starting at 01:00:00:00. Reels are `AX` with the file name in a `FROM CLIP NAME`
-//! comment. Overlay tracks, titles, fades, gain and keyframes are not representable and are
-//! left out.
+//! comment. A drawn clip has no file: its event uses the black reel `BL`, with a `CINECUT
+//! DRAWING` comment naming it. Effects on a clip are listed in `CINECUT EFFECT` comments.
+//! Overlay tracks, titles, fades, gain and keyframes are not representable and are left out.
 
-use crate::project::{PlacedKind, Project, TransitionKind};
+use crate::project::{Asset, PlacedKind, Project, TransitionKind};
 use crate::time::{Rate, Time};
+
+/// The reel of an event: black for a drawing, otherwise any source.
+fn reel(a: &Asset) -> &'static str {
+    if a.is_drawn() { "BL" } else { "AX" }
+}
+
+/// The comment that names the source: its file, or the drawing.
+fn source_name(a: &Asset) -> String {
+    match &a.drawing {
+        Some(d) => format!("* CINECUT DRAWING: {} ({})", a.id, d.label()),
+        None => format!("* FROM CLIP NAME: {}", a.file_name()),
+    }
+}
 
 /// `HH:MM:SS:FF` of a frame count at an integer timecode rate.
 fn tc(frames: i64, base: i64) -> String {
@@ -65,6 +79,7 @@ pub fn to_edl(p: &Project) -> String {
             continue;
         };
         let a = &p.assets[asset];
+        let r = reel(a);
         let track = if a.media.audio.is_some() { "B" } else { "V" };
         let s_in = frames(*src_in, fps);
         let s_out = s_in + frames(speed.src(fps.frames_to_time(x.frames)), fps);
@@ -79,12 +94,12 @@ pub fn to_edl(p: &Project) -> String {
             _ => 0,
         };
         let rec_in = rec0 + x.start;
-        let mut comment = vec![format!("* FROM CLIP NAME: {}", a.file_name())];
+        let mut comment = vec![source_name(a)];
         if !speed.is_one() {
             comment.insert(
                 0,
                 format!(
-                    "M2   AX       {:05.1}                {}",
+                    "M2   {r}       {:05.1}                {}",
                     a.media
                         .video
                         .as_ref()
@@ -96,6 +111,11 @@ pub fn to_edl(p: &Project) -> String {
             );
         }
         comment.push(format!("* CINECUT CLIP: {clip}"));
+        let c = &p.clips[clip];
+        comment.extend(
+            c.fx.iter()
+                .map(|u| format!("* CINECUT EFFECT: {}", u.call())),
+        );
         if let Some((_, _, kind)) = dissolve.filter(|d| d.2 != TransitionKind::Dissolve) {
             // CMX 3600 has no dips or slides; the event keeps its timing as a dissolve.
             comment.push(format!(
@@ -106,6 +126,7 @@ pub fn to_edl(p: &Project) -> String {
         match dissolve {
             Some((d, from, _)) => {
                 let prev = &p.clips[from];
+                let prev_reel = p.assets.get(&prev.asset).map_or("AX", reel);
                 let prev_placed = layout
                     .iter()
                     .find(|y| matches!(&y.kind, PlacedKind::Clip { clip, .. } if clip == from));
@@ -115,14 +136,14 @@ pub fn to_edl(p: &Project) -> String {
                 });
                 let lines = [
                     format!(
-                        "AX       {track:<5} C        {} {} {} {}",
+                        "{prev_reel}       {track:<5} C        {} {} {} {}",
                         tc(held, base),
                         tc(held, base),
                         tc(rec_in, base),
                         tc(rec_in, base)
                     ),
                     format!(
-                        "AX       {track:<5} D    {d:03} {} {} {} {}",
+                        "{r}       {track:<5} D    {d:03} {} {} {} {}",
                         tc(s_in, base),
                         tc(s_out - tail, base),
                         tc(rec_in, base),
@@ -133,7 +154,7 @@ pub fn to_edl(p: &Project) -> String {
             }
             None => {
                 let line = format!(
-                    "AX       {track:<5} C        {} {} {} {}",
+                    "{r}       {track:<5} C        {} {} {} {}",
                     tc(s_in, base),
                     tc(s_out - tail, base),
                     tc(rec_in, base),
@@ -154,7 +175,8 @@ pub fn to_edl(p: &Project) -> String {
         let (rin, rout) = (frames(x.start, fps), frames(x.end, fps));
         let s_in = frames(x.src_in, fps);
         let line = format!(
-            "AX       A2    C        {} {} {} {}",
+            "{}       A2    C        {} {} {} {}",
+            reel(a),
             tc(s_in, base),
             tc(s_in + (rout - rin), base),
             tc(rec0 + rin, base),
@@ -163,10 +185,7 @@ pub fn to_edl(p: &Project) -> String {
         event(
             &mut out,
             &[line],
-            &[
-                format!("* FROM CLIP NAME: {}", a.file_name()),
-                format!("* CINECUT CLIP: {}", x.clip),
-            ],
+            &[source_name(a), format!("* CINECUT CLIP: {}", x.clip)],
         );
     }
     out
@@ -186,6 +205,7 @@ mod tests {
                 id: "a".into(),
                 path: "/m/a.mp4".into(),
                 fingerprint: "f".into(),
+                drawing: None,
                 media: MediaInfo {
                     container: "mp4".into(),
                     duration: Time::from_secs(60),

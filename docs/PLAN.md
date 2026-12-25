@@ -627,7 +627,9 @@ shaders (differ between machines).
   fps on one thread, pipe → drawing → pipe 149 to 414 fps at 1080p (gate 30; with real 2.7K HEVC the
   decoder is the limit, 21 to 26 fps, as it is without effects), binary +3.0 MB (gate 4). resvg with `text` and `raster-images`; 4:2:0 frames in the pipes with our own conversion,
   untouched samples copied; FFV1 intermediates; minimum Rust stays 1.89.
-- [ ] **P12.2 Expressions over time.** Comparisons, `and`/`or`/`not`, `%`, `if(c, a, b)`; `min max
+- [x] **P12.2 Expressions over time.** Done in `cinecut_lang::fx`: `mod(a, b)` instead of `%` (`10%` is a
+  number), definitions do not use other effects (they are combined on the clip). Comparisons,
+  `and`/`or`/`not`, `if(c, a, b)`; `min max
   abs floor ceil round sqrt pow sin cos clamp lerp`; `ease ease_in ease_out` with the curves of
   keyframes, `keys([(t, v, ease)...])`, `blink`, `random(seed)`, `noise(x, seed)`; `mix` of colours;
   `timecode fixed upper len words chars text_width`. Triple-quoted strings. Templates: `{expr}`,

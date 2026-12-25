@@ -2,14 +2,17 @@
 //!
 //! Exact time (`time`), the versioned project model (`project`), transactional history
 //! (`history`), structural validation and analysis-free lint (`validate`), state diffs
-//! (`diff`), backend-independent render planning (`plan`), speech transcripts (`transcript`)
-//! and agreement between repeated recognitions (`hearing`). No I/O, no processes, no media
-//! backend: everything here is deterministic and unit-testable.
+//! (`diff`), backend-independent render planning (`plan`), speech transcripts (`transcript`),
+//! agreement between repeated recognitions (`hearing`) and the stored form of drawings and
+//! effects (`effect`, `fx`). No I/O, no processes, no media backend: everything here is
+//! deterministic and unit-testable.
 
 pub mod diff;
 pub mod duck;
 pub mod edl;
+pub mod effect;
 pub mod fcpxml;
+pub mod fx;
 pub mod hearing;
 pub mod history;
 pub mod look;

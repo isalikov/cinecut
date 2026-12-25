@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 cinecut-core.workspace = true
+libm.workspace = true
 
 [lints]
 workspace = true

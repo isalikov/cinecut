@@ -1,0 +1,899 @@
+{
+  "format": "cinecut-project",
+  "version": 1,
+  "name": "Film \"всё сразу\"",
+  "settings": {
+    "fps": {
+      "num": 30000,
+      "den": 1001
+    },
+    "width": 1920,
+    "height": 1080,
+    "sample_rate": 48000,
+    "lint": {
+      "min_clip": 282240000,
+      "ignore": [
+        "LETTERBOX",
+        "RATE_CONVERSION"
+      ]
+    },
+    "loudness": -14.0,
+    "look": {
+      "grade": {
+        "exposure": 0.0,
+        "contrast": 1.05,
+        "saturation": 1.0,
+        "temp": 0.1,
+        "tint": 0.0
+      },
+      "lut": {
+        "path": "/film/looks/print.cube",
+        "fingerprint": "9f86d081884c7d65-c40",
+        "mix": 0.5
+      }
+    }
+  },
+  "assets": {
+    "air": {
+      "id": "air",
+      "path": "/film/air.wav",
+      "fingerprint": "ef2d127de37b942b-1f",
+      "media": {
+        "container": "wav",
+        "duration": 8467200000,
+        "start": 0,
+        "size_bytes": 48211334,
+        "bit_rate": 6428177,
+        "video": null,
+        "audio": {
+          "codec": "pcm_s24le",
+          "sample_rate": 96000,
+          "channels": 2,
+          "layout": "stereo",
+          "duration": 8467200000
+        },
+        "audio_streams": 1
+      }
+    },
+    "logo": {
+      "id": "logo",
+      "path": "/film/logo.mov",
+      "fingerprint": "baa5a0964d3320fb-7",
+      "media": {
+        "container": "mov,mp4,m4a,3gp,3g2,mj2",
+        "duration": 2822400000,
+        "start": 0,
+        "size_bytes": 48211334,
+        "bit_rate": null,
+        "video": {
+          "codec": "mjpeg",
+          "width": 1280,
+          "height": 640,
+          "display_width": 1280,
+          "display_height": 640,
+          "rotation": 0,
+          "rate": {
+            "num": 30,
+            "den": 1
+          },
+          "vfr": false,
+          "duration": 2822400000,
+          "frames": null,
+          "pix_fmt": "yuvj420p",
+          "color_space": null,
+          "color_transfer": null,
+          "color_primaries": null,
+          "color_range": "pc"
+        },
+        "audio": null,
+        "audio_streams": 0
+      }
+    },
+    "phone": {
+      "id": "phone",
+      "path": "/film/IMG 0042's.MOV",
+      "fingerprint": "2c26b46b68ffc68f-1a2b3c",
+      "media": {
+        "container": "mov,mp4,m4a,3gp,3g2,mj2",
+        "duration": 10584000000,
+        "start": 16228800,
+        "size_bytes": 48211334,
+        "bit_rate": 6428177,
+        "video": {
+          "codec": "hevc",
+          "width": 1920,
+          "height": 1080,
+          "display_width": 1080,
+          "display_height": 1920,
+          "rotation": -90,
+          "rate": {
+            "num": 359640,
+            "den": 12001
+          },
+          "vfr": true,
+          "duration": 10569888000,
+          "frames": null,
+          "pix_fmt": "yuv420p10le",
+          "color_space": "bt2020nc",
+          "color_transfer": "arib-std-b67",
+          "color_primaries": "bt2020",
+          "color_range": "tv"
+        },
+        "audio": {
+          "codec": "aac",
+          "sample_rate": 44100,
+          "channels": 1,
+          "layout": null,
+          "duration": 10584000000
+        },
+        "audio_streams": 2
+      }
+    },
+    "song": {
+      "id": "song",
+      "path": "/film/song.m4a",
+      "fingerprint": "4355a46b19d348dc-5e",
+      "media": {
+        "container": "mov,mp4,m4a,3gp,3g2,mj2",
+        "duration": 67384800000,
+        "start": 0,
+        "size_bytes": 48211334,
+        "bit_rate": 6428177,
+        "video": null,
+        "audio": {
+          "codec": "aac",
+          "sample_rate": 44100,
+          "channels": 2,
+          "layout": "stereo",
+          "duration": 67384800000
+        },
+        "audio_streams": 1
+      }
+    },
+    "talk": {
+      "id": "talk",
+      "path": "/film/talk.mp4",
+      "fingerprint": "e3b0c44298fc1c14-2dfa186",
+      "media": {
+        "container": "mov,mp4,m4a,3gp,3g2,mj2",
+        "duration": 42336000000,
+        "start": 0,
+        "size_bytes": 48211334,
+        "bit_rate": 6428177,
+        "video": {
+          "codec": "h264",
+          "width": 1920,
+          "height": 1080,
+          "display_width": 1920,
+          "display_height": 1080,
+          "rotation": 0,
+          "rate": {
+            "num": 30000,
+            "den": 1001
+          },
+          "vfr": false,
+          "duration": 42331060800,
+          "frames": 1798,
+          "pix_fmt": "yuv420p",
+          "color_space": "bt709",
+          "color_transfer": "bt709",
+          "color_primaries": "bt709",
+          "color_range": "tv"
+        },
+        "audio": {
+          "codec": "aac",
+          "sample_rate": 48000,
+          "channels": 2,
+          "layout": "stereo",
+          "duration": 42336000000
+        },
+        "audio_streams": 1
+      }
+    },
+    "tape": {
+      "id": "tape",
+      "path": "/film/tape.avi",
+      "fingerprint": "fcde2b2edba56bf4-99",
+      "media": {
+        "container": "avi",
+        "duration": 21168000000,
+        "start": 0,
+        "size_bytes": 48211334,
+        "bit_rate": 6428177,
+        "video": {
+          "codec": "mpeg4",
+          "width": 720,
+          "height": 576,
+          "display_width": 1024,
+          "display_height": 576,
+          "rotation": 0,
+          "rate": {
+            "num": 25,
+            "den": 1
+          },
+          "vfr": false,
+          "duration": 21168000000,
+          "frames": null,
+          "pix_fmt": "yuv420p",
+          "color_space": null,
+          "color_transfer": null,
+          "color_primaries": null,
+          "color_range": null
+        },
+        "audio": {
+          "codec": "pcm_s16le",
+          "sample_rate": 48000,
+          "channels": 2,
+          "layout": "stereo",
+          "duration": 21168000000
+        },
+        "audio_streams": 1
+      }
+    }
+  },
+  "clips": {
+    "answer": {
+      "id": "answer",
+      "asset": "talk",
+      "src_in": 14112000000,
+      "src_out": 16934400000,
+      "gain_db": 0.0,
+      "mute": false,
+      "fade_in": 0,
+      "fade_out": 0,
+      "keys": {
+        "volume": [
+          {
+            "at": 0,
+            "v": -9.0,
+            "ease": "ease",
+            "span": [
+              0.375,
+              1.0
+            ]
+          },
+          {
+            "at": 705600000,
+            "v": 0.0,
+            "ease": "hold"
+          },
+          {
+            "at": 1764000000,
+            "v": -6.0,
+            "ease": "ease_out"
+          },
+          {
+            "at": 2469600000,
+            "v": 1.5
+          }
+        ]
+      }
+    },
+    "aside": {
+      "id": "aside",
+      "asset": "tape",
+      "src_in": 14112000000,
+      "src_out": 15523200000,
+      "gain_db": 0.0,
+      "mute": true,
+      "fade_in": 0,
+      "fade_out": 0,
+      "transform": {
+        "scale": 0.5,
+        "x": 0.3,
+        "y": 0.7,
+        "opacity": 1.0,
+        "crop": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "speed": {
+        "num": 2,
+        "den": 1
+      },
+      "look": {
+        "grade": {
+          "exposure": 0.0,
+          "contrast": 1.0,
+          "saturation": 0.0,
+          "temp": 0.0,
+          "tint": 0.0
+        }
+      }
+    },
+    "bed": {
+      "id": "bed",
+      "asset": "song",
+      "src_in": 0,
+      "src_out": 9878400000,
+      "gain_db": -18.0,
+      "mute": false,
+      "fade_in": 705600000,
+      "fade_out": 1411200000,
+      "duck": {
+        "db": -12.0,
+        "fade": 176400000
+      }
+    },
+    "coda": {
+      "id": "coda",
+      "asset": "song",
+      "src_in": 43218000000,
+      "src_out": 46569600000,
+      "gain_db": 0.0,
+      "mute": false,
+      "fade_in": 0,
+      "fade_out": 0,
+      "keys": {
+        "volume": [
+          {
+            "at": 0,
+            "v": -30.0,
+            "ease": "ease_in"
+          },
+          {
+            "at": 1058400000,
+            "v": -14.0
+          },
+          {
+            "at": 2822400000,
+            "v": -40.0
+          }
+        ]
+      }
+    },
+    "mark": {
+      "id": "mark",
+      "asset": "logo",
+      "src_in": 0,
+      "src_out": 2469600000,
+      "gain_db": 0.0,
+      "mute": false,
+      "fade_in": 0,
+      "fade_out": 0,
+      "keys": {
+        "scale": [
+          {
+            "at": 0,
+            "v": 0.2,
+            "ease": "ease_out"
+          },
+          {
+            "at": 423360000,
+            "v": 0.35,
+            "ease": "hold"
+          },
+          {
+            "at": 2116800000,
+            "v": 0.3
+          }
+        ],
+        "pos": [
+          {
+            "at": 0,
+            "x": -0.1,
+            "y": 0.15,
+            "ease": "ease"
+          },
+          {
+            "at": 564480000,
+            "x": 0.15,
+            "y": 0.15
+          }
+        ],
+        "opacity": [
+          {
+            "at": 0,
+            "v": 0.0
+          },
+          {
+            "at": 282240000,
+            "v": 0.9
+          }
+        ]
+      }
+    },
+    "open": {
+      "id": "open",
+      "asset": "talk",
+      "src_in": 3528000000,
+      "src_out": 5644800000,
+      "gain_db": 0.0,
+      "mute": false,
+      "fade_in": 352800000,
+      "fade_out": 0,
+      "look": {
+        "grade": {
+          "exposure": 0.3,
+          "contrast": 1.0,
+          "saturation": 1.15,
+          "temp": 0.0,
+          "tint": 0.0
+        }
+      }
+    },
+    "pip": {
+      "id": "pip",
+      "asset": "talk",
+      "src_in": 28224000000,
+      "src_out": 30340800000,
+      "gain_db": -12.0,
+      "mute": false,
+      "fade_in": 211680000,
+      "fade_out": 211680000,
+      "transform": {
+        "scale": 0.4,
+        "x": 0.75,
+        "y": 0.25,
+        "opacity": 0.8,
+        "crop": [
+          0.1,
+          0.0,
+          0.1,
+          0.05
+        ]
+      }
+    },
+    "reply": {
+      "id": "reply",
+      "asset": "talk",
+      "src_in": 21520800000,
+      "src_out": 23284800000,
+      "gain_db": 0.0,
+      "mute": false,
+      "fade_in": 0,
+      "fade_out": 211680000,
+      "level": -20.0
+    },
+    "s1": {
+      "id": "s1",
+      "asset": "logo",
+      "src_in": 0,
+      "src_out": 846720000,
+      "gain_db": 0.0,
+      "mute": false,
+      "fade_in": 0,
+      "fade_out": 0
+    },
+    "s2": {
+      "id": "s2",
+      "asset": "phone",
+      "src_in": 2116800000,
+      "src_out": 3175200000,
+      "gain_db": 0.0,
+      "mute": true,
+      "fade_in": 0,
+      "fade_out": 0
+    },
+    "slow": {
+      "id": "slow",
+      "asset": "phone",
+      "src_in": 5644800000,
+      "src_out": 7056000000,
+      "gain_db": 2.0,
+      "mute": false,
+      "fade_in": 0,
+      "fade_out": 0,
+      "speed": {
+        "num": 1,
+        "den": 2
+      }
+    },
+    "street": {
+      "id": "street",
+      "asset": "tape",
+      "src_in": 7070112000,
+      "src_out": 9892512000,
+      "gain_db": -3.5,
+      "mute": false,
+      "fade_in": 0,
+      "fade_out": 0,
+      "speed": {
+        "num": 3,
+        "den": 2
+      },
+      "look": {
+        "grade": {
+          "exposure": -0.25,
+          "contrast": 1.1,
+          "saturation": 0.9,
+          "temp": -0.2,
+          "tint": 0.05
+        },
+        "lut": {
+          "path": "/film/looks/street's.cube",
+          "fingerprint": "18ac3e7343f01689-8000",
+          "mix": 0.8
+        }
+      }
+    },
+    "wind": {
+      "id": "wind",
+      "asset": "air",
+      "src_in": 705600000,
+      "src_out": 4233600000,
+      "gain_db": -9.0,
+      "mute": false,
+      "fade_in": 0,
+      "fade_out": 0,
+      "speed": {
+        "num": 5,
+        "den": 4
+      },
+      "level": -30.5
+    },
+    "yard": {
+      "id": "yard",
+      "asset": "tape",
+      "src_in": 1411200000,
+      "src_out": 2822400000,
+      "gain_db": 0.0,
+      "mute": false,
+      "fade_in": 0,
+      "fade_out": 0
+    }
+  },
+  "timeline": {
+    "tracks": [
+      {
+        "id": "V1",
+        "kind": "video",
+        "items": [
+          {
+            "type": "sequence",
+            "sequence": "intro"
+          },
+          {
+            "type": "gap",
+            "duration": 352800000
+          },
+          {
+            "type": "clip",
+            "clip": "answer"
+          },
+          {
+            "type": "transition",
+            "kind": "dip_black",
+            "duration": 282522240
+          },
+          {
+            "type": "clip",
+            "clip": "slow"
+          },
+          {
+            "type": "transition",
+            "kind": "wipe_left",
+            "duration": 235435200
+          },
+          {
+            "type": "clip",
+            "clip": "reply"
+          },
+          {
+            "type": "transition",
+            "kind": "slide_up",
+            "duration": 188348160
+          },
+          {
+            "type": "clip",
+            "clip": "yard"
+          },
+          {
+            "type": "clip",
+            "clip": "open"
+          }
+        ]
+      },
+      {
+        "id": "V2",
+        "kind": "video",
+        "items": [
+          {
+            "type": "placed",
+            "clip": "mark",
+            "at": 705600000
+          },
+          {
+            "type": "placed",
+            "clip": "pip",
+            "at": 6085823520
+          }
+        ]
+      },
+      {
+        "id": "V3",
+        "kind": "video",
+        "items": [
+          {
+            "type": "placed",
+            "clip": "aside",
+            "at": 6526800000
+          }
+        ]
+      },
+      {
+        "id": "A2",
+        "kind": "audio",
+        "items": [
+          {
+            "type": "placed",
+            "clip": "bed",
+            "at": 352800000
+          },
+          {
+            "type": "placed",
+            "clip": "coda",
+            "at": 11041910880
+          }
+        ]
+      },
+      {
+        "id": "A3",
+        "kind": "audio",
+        "items": [
+          {
+            "type": "placed",
+            "clip": "wind",
+            "at": 2203588800
+          }
+        ]
+      },
+      {
+        "id": "T1",
+        "kind": "text",
+        "items": [
+          {
+            "type": "title",
+            "title": "hello",
+            "at": 493920000
+          },
+          {
+            "type": "title",
+            "title": "day",
+            "at": 7761600000
+          },
+          {
+            "type": "title",
+            "title": "place_name",
+            "at": 10571746080
+          }
+        ]
+      }
+    ]
+  },
+  "annotations": {
+    "n1": {
+      "id": "n1",
+      "asset": "talk",
+      "start": 14112000000,
+      "end": 17287200000,
+      "text": "answers, looks at the camera",
+      "tags": [
+        "hero",
+        "a-roll"
+      ],
+      "confidence": null,
+      "method": "agent",
+      "model": null,
+      "evidence": [
+        14817600000,
+        16581600000
+      ]
+    },
+    "n2": {
+      "id": "n2",
+      "asset": "phone",
+      "start": 0,
+      "end": 3175200000,
+      "text": "street",
+      "tags": [],
+      "confidence": 0.82,
+      "method": "shot-detect",
+      "model": "detector 1",
+      "evidence": []
+    }
+  },
+  "titles": {
+    "day": {
+      "id": "day",
+      "text": "Day 2",
+      "dur": 846720000,
+      "pos": {
+        "at": {
+          "x": 0.5,
+          "y": 0.3
+        }
+      },
+      "size": 0.09,
+      "color": [
+        255,
+        214,
+        10,
+        255
+      ],
+      "bg": [
+        0,
+        0,
+        0,
+        140
+      ],
+      "style": "boxed",
+      "weight": "semibold",
+      "outline": 0.03,
+      "outline_color": [
+        10,
+        20,
+        30,
+        255
+      ],
+      "radius": 0.5,
+      "padding": 0.4,
+      "fade_in": 0,
+      "fade_out": 0
+    },
+    "hello": {
+      "id": "hello",
+      "text": "А бегать начинаешь —\nвроде неплохо",
+      "dur": 1411200000,
+      "pos": "bottom",
+      "size": 0.07,
+      "color": [
+        255,
+        255,
+        255,
+        255
+      ],
+      "bg": null,
+      "fade_in": 141120000,
+      "fade_out": 282240000
+    },
+    "place_name": {
+      "id": "place_name",
+      "text": "Almaty",
+      "dur": 1058400000,
+      "pos": "top",
+      "size": 0.066,
+      "color": [
+        255,
+        255,
+        255,
+        230
+      ],
+      "bg": null,
+      "style": "clean",
+      "font": {
+        "path": "/film/fonts/Avenir Next.ttc",
+        "fingerprint": "3fdba35f04dc8c46-aa",
+        "face": 2,
+        "name": "Avenir Next Medium"
+      },
+      "shadow": {
+        "blur": 0.2,
+        "dy": 0.05,
+        "opacity": 0.7
+      },
+      "line_height": 1.1,
+      "margin": 0.1,
+      "fade_in": 0,
+      "fade_out": 0
+    }
+  },
+  "subtitles": {
+    "source": {
+      "file": {
+        "path": "/film/film.srt",
+        "offset": -84672000
+      }
+    },
+    "cues": [
+      {
+        "start": 1834560000,
+        "end": 2892960000,
+        "text": "First line\nsecond line"
+      },
+      {
+        "start": 5503680000,
+        "end": 6985440000,
+        "text": "Вторая реплика <3 & \"кавычки\""
+      },
+      {
+        "start": 11303712000,
+        "end": 12230164800,
+        "text": "Last"
+      }
+    ],
+    "burn": true,
+    "size": 0.044,
+    "pos": "bottom",
+    "color": [
+      255,
+      255,
+      255,
+      255
+    ],
+    "bg": null,
+    "style": "clean",
+    "weight": "bold",
+    "margin": 0.12
+  },
+  "markers": [
+    {
+      "at": 1764000000,
+      "label": "drop"
+    },
+    {
+      "at": 8710632000,
+      "label": "смена"
+    }
+  ],
+  "sequences": {
+    "intro": [
+      {
+        "type": "clip",
+        "clip": "open"
+      },
+      {
+        "type": "transition",
+        "kind": "dissolve",
+        "duration": 352800000
+      },
+      {
+        "type": "clip",
+        "clip": "street"
+      },
+      {
+        "type": "sequence",
+        "sequence": "sting"
+      }
+    ],
+    "sting": [
+      {
+        "type": "clip",
+        "clip": "s1"
+      },
+      {
+        "type": "clip",
+        "clip": "s2"
+      }
+    ]
+  },
+  "values": {
+    "k": {
+      "type": "number",
+      "value": 1.5
+    },
+    "t0": {
+      "type": "time",
+      "value": 8749440000
+    },
+    "town": {
+      "type": "text",
+      "value": "Алматы"
+    }
+  },
+  "anchors": {
+    "coda": {
+      "clip": "reply",
+      "offset": 0
+    },
+    "pip": {
+      "clip": "answer",
+      "offset": 176400000
+    },
+    "place_name": {
+      "clip": "slow",
+      "end": true,
+      "offset": -705600000
+    }
+  },
+  "counters": {
+    "clip": 4,
+    "asset": 1,
+    "annotation": 2,
+    "title": 1
+  },
+  "saved_rev": 37
+}

@@ -143,6 +143,9 @@ struct ClipVal {
     clip: Clip,
 }
 
+// A clip is large (about 260 bytes since it holds its effects); values are short-lived, and
+// boxing it would change every pattern of the evaluator.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 enum Val {
     Time(Time),
@@ -210,6 +213,12 @@ pub fn eval_program(
                 if let Some(note) = ev.describe_result(&v, expr) {
                     ev.notes.push(note);
                 }
+            }
+            StmtKind::Effect(_) => {
+                return Err(LangError::new(
+                    stmt.span,
+                    "effect definitions cannot be used in scripts yet",
+                ));
             }
         }
     }
@@ -545,17 +554,43 @@ impl Ev<'_> {
                     format!("cannot negate a {}", other.kind()),
                 )),
             },
+            ExprKind::Binary { op, .. } if !op.is_arith() => Err(only_in_effects(e.span)),
+            ExprKind::Not(_) => Err(only_in_effects(e.span)),
             ExprKind::Binary { op, lhs, rhs } => {
-                let a = self.expr(lhs, None)?;
-                let b = self.expr(rhs, None)?;
-                arith(*op, a, b).map_err(|m| LangError::new(e.span, m))
+                // A left chain (`a + b - c …`) is walked in a loop, not by recursion, so that
+                // its length cannot exhaust the stack; order of steps and values is unchanged.
+                let mut chain = vec![(e.span, *op, &**rhs)];
+                let mut first = &**lhs;
+                while let ExprKind::Binary { op, lhs, rhs } = &first.kind {
+                    self.step(first.span)?;
+                    if !op.is_arith() {
+                        return Err(only_in_effects(first.span));
+                    }
+                    chain.push((first.span, *op, &**rhs));
+                    first = lhs;
+                }
+                let mut acc = self.expr(first, None)?;
+                for (span, op, rhs) in chain.into_iter().rev() {
+                    let b = self.expr(rhs, None)?;
+                    acc = arith(op, acc, b).map_err(|m| LangError::new(span, m))?;
+                }
+                Ok(acc)
             }
             ExprKind::Call(call) => {
                 let args = self.args(call, None)?;
                 self.call(call, args, bind)
             }
             ExprKind::Pipe { base, op } => {
-                if let ExprKind::Call(c) = &base.kind {
+                // A chain of operations is walked in a loop too (see Binary).
+                let mut chain = vec![(&**base, op)];
+                let mut first = &**base;
+                while let ExprKind::Pipe { base, op } = &first.kind {
+                    self.step(first.span)?;
+                    chain.push((&**base, op));
+                    first = base;
+                }
+                if let ExprKind::Call(c) = &first.kind {
+                    let op = chain.last().map_or(op, |(_, op)| *op);
                     if c.name == "music" {
                         return Err(LangError::new(
                             op.span,
@@ -569,9 +604,12 @@ impl Ev<'_> {
                         ));
                     }
                 }
-                let b = self.expr(base, None)?;
-                let args = self.args(op, Some((b, base.span)))?;
-                self.pipe(op, args)
+                let mut v = self.expr(first, None)?;
+                for (base, op) in chain.into_iter().rev() {
+                    let args = self.args(op, Some((v, base.span)))?;
+                    v = self.pipe(op, args)?;
+                }
+                Ok(v)
             }
         }
     }
@@ -3173,6 +3211,14 @@ pub fn parse_color(s: &str) -> Result<[u8; 4], String> {
     }
 }
 
+/// The parser keeps comparisons and conditions out of scripts; this is the second net.
+fn only_in_effects(span: Span) -> LangError {
+    LangError::new(
+        span,
+        "comparisons, and/or/not work only inside effect definitions and drawings",
+    )
+}
+
 fn not_analyzed(id: &str) -> String {
     format!(
         "'{id}' has no shot index yet; run watch(target=\"{id}\", mode=\"shots\") or `cinecut scan` first"
@@ -3252,6 +3298,7 @@ fn arith(op: BinOp, a: Val, b: Val) -> Result<Val, String> {
                     }
                     x / y
                 }
+                _ => return Err(format!("'{}' works only inside effects", op.symbol())),
             };
             if !r.is_finite() {
                 return Err("non-finite result".into());

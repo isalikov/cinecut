@@ -14,8 +14,13 @@
 //!   range duration. Fades, gain, mute, transform, keyframes and the grade/LUT go to the
 //!   clip's `metadata.cinecut`; titles, subtitles and the whole frame's grade/LUT to the
 //!   timeline's `metadata.cinecut` (OTIO has no representation for them).
+//! - A drawn clip has no file: its media reference is a `GeneratorReference.1` of kind
+//!   `cinecut.drawing`, with the drawing's arguments as `parameters` and what it draws (template
+//!   file or effect) in its `metadata.cinecut`. Effects on a clip go to the clip's
+//!   `metadata.cinecut.fx` as Cinecut stores them.
 
-use crate::project::{Clip, Item, PlacedKind, Project, TransitionKind};
+use crate::fx::FxValue;
+use crate::project::{Asset, Clip, Item, PlacedKind, Project, TransitionKind};
 use crate::time::{FLICKS, Rate, Time};
 use serde_json::{Value, json};
 
@@ -77,7 +82,55 @@ fn clip_meta(c: &Clip) -> Value {
     if let Some(d) = &c.duck {
         m["duck"] = json!(d);
     }
+    if !c.fx.is_empty() {
+        m["fx"] = json!(c.fx);
+    }
     m
+}
+
+/// A value as a plain OTIO parameter: times in seconds, files by path.
+fn plain(v: &FxValue) -> Value {
+    match v {
+        FxValue::Time(t) => json!(t.as_secs_f64()),
+        FxValue::Number(x) => json!(x),
+        FxValue::Text(s) => json!(s),
+        FxValue::Bool(b) => json!(b),
+        FxValue::List(items) => items.iter().map(plain).collect(),
+        FxValue::Image(f) => json!(f.path),
+        FxValue::Font(f) => json!(f.path),
+    }
+}
+
+/// The media reference of an asset: its file, or the generator of a drawing.
+fn media_reference(a: &Asset, fps: Rate) -> Value {
+    let available = range(rt(Time::ZERO, fps), rt(a.media.duration, fps));
+    let Some(d) = &a.drawing else {
+        return json!({
+            "OTIO_SCHEMA": "ExternalReference.1",
+            "name": a.file_name(),
+            "target_url": file_url(&a.path),
+            "available_range": available,
+            "metadata": {}
+        });
+    };
+    let params: serde_json::Map<String, Value> = (d.args.iter())
+        .map(|(k, v)| (k.clone(), plain(v)))
+        .collect();
+    let mut what = json!({ "asset": a.id });
+    match &d.source {
+        crate::effect::DrawingSource::Svg { file, .. } => {
+            what["svg"] = json!(file.as_deref().unwrap_or("inline"));
+        }
+        crate::effect::DrawingSource::Effect { name } => what["effect"] = json!(name),
+    }
+    json!({
+        "OTIO_SCHEMA": "GeneratorReference.1",
+        "name": a.id,
+        "generator_kind": "cinecut.drawing",
+        "parameters": params,
+        "available_range": available,
+        "metadata": { "cinecut": what }
+    })
 }
 
 fn clip_item(p: &Project, c: &Clip, src_start: Time, frames: Value, fps: Rate) -> Value {
@@ -97,15 +150,7 @@ fn clip_item(p: &Project, c: &Clip, src_start: Time, frames: Value, fps: Rate) -
         "OTIO_SCHEMA": "Clip.2",
         "name": c.id,
         "source_range": range(rt(src_start, fps), frames),
-        "media_references": {
-            "DEFAULT_MEDIA": {
-                "OTIO_SCHEMA": "ExternalReference.1",
-                "name": a.file_name(),
-                "target_url": file_url(&a.path),
-                "available_range": range(rt(Time::ZERO, fps), rt(a.media.duration, fps)),
-                "metadata": {}
-            }
-        },
+        "media_references": { "DEFAULT_MEDIA": media_reference(a, fps) },
         "active_media_reference_key": "DEFAULT_MEDIA",
         "effects": effects,
         "markers": [],
@@ -320,6 +365,7 @@ mod tests {
                 id: "a".into(),
                 path: "/m/my clip.mp4".into(),
                 fingerprint: "f".into(),
+                drawing: None,
                 media: MediaInfo {
                     container: "mp4".into(),
                     duration: Time::from_secs(60),
