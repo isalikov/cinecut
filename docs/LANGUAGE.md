@@ -57,7 +57,7 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 | `music(source, at=0s, volume=-18db, fade_in=, fade_out=, track="A2", duck=, duck_fade=0.25s)` | place a clip on an audio track (`A2`..`A9`) at timeline time `at` (`source`: an asset = its whole audio, or a clip); see [Audio tracks](#audio-tracks-a2a9) |
 | `remove_music(clip)` / `remove_music()` | take a clip off its audio track (the clip stays in the project) / clear every audio track |
 | `place(source, at=0s, track="V2")` | put a clip (an asset = the whole file) on an overlay video track `V2`..`V9` at timeline time `at`; see [Overlay tracks](#overlay-tracks-v2v9) |
-| `title("text", at=0s, dur=3s, pos=, size=0.07, color=, bg=, fade=)` | a text title on track T1; see [Titles](#titles) |
+| `title("text", at=0s, dur=3s, pos=, style=, size=0.07, color=, bg=, fade=)` | a text title on track T1; more look parameters in [Titles](#titles) |
 | `remove_title(t)` / `remove_title()` | take a title off T1 (it stays in the project) / clear T1 |
 | `subtitles("file.srt", offset=)` / `subtitles(from=asset \| "timeline")` | subtitle cues from a SubRip/WebVTT file or from transcripts; see [Subtitles](#subtitles) |
 | `remove_subtitles()` | drop the subtitles |
@@ -266,18 +266,32 @@ remove(pip)                                                                     
 
 ```python
 hello = title("Hello, world", at=2s, dur=3s, pos="bottom", size=0.07, bg="#000000aa", fade=0.3s)
+name = title("Утро в манеже", at=0s, dur=3.5s, pos="bottom", style="clean", fade=0.2s)
 corner = title("LIVE", at=0s, dur=10s, pos=(0.88, 0.1), size=0.05, color="#ffd60a")
 hello = title("Hello again", at=2.5s)        # re-run: updates hello in place
 remove_title(corner)
 ```
 
-- Rendered by Cinecut (bundled Inter 4.1 Bold, not FFmpeg `drawtext`) into transparent images at the render's resolution and overlaid after V1 is joined, so they sit over cuts, dissolves and fades. Later titles draw on top.
+- Rendered by Cinecut (bundled Inter 4.1 or a font file, not FFmpeg `drawtext`) into transparent images at the render's resolution and overlaid after V1 is joined, so they sit over cuts, dissolves and fades. Later titles draw on top.
 - `at`/`dur` are timeline times rounded to frames; titles are positioned, not magnetic.
-- `pos`: `"center"` (default), `"top"` (top edge at 8 % of the height), `"bottom"` (bottom edge at 92 %), or `(x, y)` — the box centre as fractions of the frame.
-- `size`: font height as a fraction of the frame height (default 0.07), so previews and exports match. Text wraps to 90 % of the width; `"\n"` breaks lines.
-- `color`/`bg`: `"#rrggbb"`, `"#rrggbbaa"` or `white`/`black`/`yellow`/`red`/`green`/`blue`/`gray`. Without `bg` the text gets a dark outline.
+- `pos`: `"center"` (default), `"top"`, `"bottom"` (the edge of the text box lies `margin` from the edge of the frame, a fraction of its height, default 0.08), or `(x, y)` — the box centre as fractions of the frame.
+- `size`: font height as a fraction of the frame height (default 0.07; `clean` and `boxed` 0.066), so previews and exports match. Text wraps to 90 % of the width; `"\n"` breaks lines.
+- `color`/`bg`: `"#rrggbb"`, `"#rrggbbaa"` or `white`/`black`/`yellow`/`red`/`green`/`blue`/`gray`. `bg=false`: no box.
+- `style`: a ready-made look; any parameter given beside it wins.
+
+  | Style | Look |
+  |---|---|
+  | `"classic"` (default) | Inter Bold; a dark outline (6 %), or a square box when `bg` is set |
+  | `"clean"` | Inter Medium, soft shadow, no box, no outline; default `size` 0.066 for titles, 0.044 for subtitles |
+  | `"boxed"` | Inter Medium on a compact translucent box (`#0000008c`) with round corners; the same sizes |
+
+- `weight`: `"regular"`, `"medium"`, `"semibold"` or `"bold"` of the bundled Inter. Or `font="fonts/My.ttf"`: a `.ttf`, `.otf` or `.ttc` file inside the roots (at most 64 MB); for a collection `face="Medium"` (style name or full name) or its number from 0. Both together are an error, fonts are not looked up by name in the system, and nothing is replaced silently: an unknown file or face is an error that lists the faces. A variable font draws its default instance.
+- `outline=false` or a width (`0.03`, at most 0.2), `outline_color=`. `shadow=false`, `true` or `(blur, dy, opacity)`: a black blurred shadow, `true` = `(0.12, 0.04, 0.6)`; `blur` is the standard deviation, `dy` the distance below the letters. `radius=` (corners) and `padding=` of the box. All lengths are fractions of the font height. Drawn from the bottom up: box, shadow, outline, letters. A shadow neither moves the text nor counts for the safe area.
+- `line_height=` multiplies the font's own distance between lines (0.5–3).
+- A parameter that would change nothing (`radius=` without a box, `margin=` with `pos="center"`) is an error.
+- Vertical 9:16 video: `size` stays a fraction of the (now long) height, so use about 0.037 for titles and 0.025 for subtitles, and `margin=0.32` to stay above the interface of Shorts and Reels.
 - `fade` (both), `fade_in`, `fade_out`: alpha fades, frame-exact; a range render that starts inside a fade continues it.
-- Lint: `TEXT_OUTSIDE_SAFE_AREA` (the box leaves the central 90 %), `TEXT_TOO_SMALL` (font height < 3.5 % of the frame), `TEXT_MISSING_GLYPHS` (the font lacks a character, such as an emoji), `TITLE_PAST_END` (info); `BAD_TITLE` errors for empty text, a duration under one frame, a size outside 0.01–0.5, a position outside the frame, or fades longer than the title.
+- Lint: `TEXT_OUTSIDE_SAFE_AREA` (the box leaves the central 90 %), `TEXT_TOO_SMALL` (font height < 3.5 % of the shorter side of the frame), `TEXT_MISSING_GLYPHS` (the font, named in the message, lacks a character, such as an emoji), `FONT_CHANGED` (the font file changed since `title()` read it; it is drawn as it is now), `MISSING_FONT` (error: the file is gone or no longer usable), `TITLE_PAST_END` (info); `BAD_TITLE` errors for empty text, a duration under one frame, a size outside 0.01–0.5, another look value out of range, a position outside the frame, or fades longer than the title.
 
 ## Subtitles
 
@@ -285,13 +299,13 @@ remove_title(corner)
 subtitles("subs.srt")                         # cues from a .srt/.vtt file, times = timeline times
 subtitles("subs.vtt", offset=1.5s, burn=false) # shifted; exported only, not drawn
 subtitles(from=interview)                     # from interview's transcript, where V1 plays it
-subtitles(from="timeline", size=0.06, bg="#000000aa")   # from every V1 clip's transcript
+subtitles(from="timeline", style="clean")     # from every V1 clip's transcript
 ```
 
-- Burned in by default (`burn=true`): each cue is drawn like a title (bundled font, `pos="bottom"`, `size=0.055`, white with a dark outline unless `bg=`), frame-exact, over everything else. `export kind=subtitles out="x.srt"|"x.vtt"` writes them (with `from`/`to`, shifted to the range start).
+- Burned in by default (`burn=true`): each cue is drawn like a title (`pos="bottom"`, `size=0.055`, white with a dark outline unless `bg=`; `style=` and every look parameter of [titles](#titles) work the same), frame-exact, over everything else. `export kind=subtitles out="x.srt"|"x.vtt"` writes them (with `from`/`to`, shifted to the range start).
 - Transcript cues are rebuilt at the end of every `eval`, so they follow the cut. A cue ends at a pause of 0.5 s, after a sentence, or before exceeding two lines of 42 characters or 6 s. Assets without a transcript contribute nothing (`from=asset` without one is an error).
 - File cues are fixed — they belong to the edit they were written for. Markup (`<i>`, `{\an8}`) is dropped; only one set of subtitles exists at a time.
-- Lint `SUBTITLE_OVERFLOW` (WARN): more than 2 lines, a line over 42 characters, or more than 20 characters per second. `BAD_SUBTITLES` errors for empty cues or a size outside 0.01–0.5.
+- Lint `SUBTITLE_OVERFLOW` (WARN): more than 2 lines, a line over 42 characters, or more than 20 characters per second. `TEXT_MISSING_GLYPHS`, `FONT_CHANGED` and `MISSING_FONT` as for titles, for burned-in cues. `BAD_SUBTITLES` errors for empty cues or a look value out of range.
 
 ## Speech
 

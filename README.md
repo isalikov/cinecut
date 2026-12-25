@@ -62,4 +62,4 @@ cinecut export edit.cinecut --out final.mp4
 
 ## License
 
-[MIT](LICENSE). The bundled font `assets/fonts/Inter-Bold.ttf` (Inter 4.1 by The Inter Project Authors) is under the SIL Open Font License 1.1 ([assets/fonts/Inter-LICENSE.txt](assets/fonts/Inter-LICENSE.txt)). Cinecut contains no code from Sculta (GPL-3.0-or-later); it is an independent implementation that only takes architectural ideas from it. FFmpeg is invoked as an external program and is not bundled; distributions that bundle FFmpeg must follow FFmpeg's own license (LGPL or GPL depending on the build).
+[MIT](LICENSE). The bundled fonts `assets/fonts/Inter-*.ttf` (Inter 4.1 by The Inter Project Authors) are under the SIL Open Font License 1.1 ([assets/fonts/Inter-LICENSE.txt](assets/fonts/Inter-LICENSE.txt)). Cinecut contains no code from Sculta (GPL-3.0-or-later); it is an independent implementation that only takes architectural ideas from it. FFmpeg is invoked as an external program and is not bundled; distributions that bundle FFmpeg must follow FFmpeg's own license (LGPL or GPL depending on the build).

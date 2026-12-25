@@ -526,6 +526,22 @@ footage.
   on 72 s of 1080p in 48 clips: 3.96–4.48 s before, 4.7 s with an empty cache, 0.82 s unchanged,
   1.49 s after a local edit (12 of 14 parts reused). Decision D36.
 
+### P11 — Text that fits the film (2026-12-25)
+
+- [x] **P11.1 Look of titles and subtitles.** Done: `core::text` (`TextStyle`, `Preset`, `Weight`,
+  `FontFile`, `Shadow`; shared by `Title`, `Subtitles`, `PlannedTitle`), `style=`, `weight=`,
+  `font=`/`face=`, `outline=`, `outline_color=`, `shadow=`, `radius=`, `padding=`,
+  `line_height=`, `margin=` in `title()` and `subtitles()`; `perception::text::Font` (bundled
+  weights, faces of files), Gaussian shadow, rounded box; `media::fonts`; lint `MISSING_FONT`,
+  `FONT_CHANGED`, glyph checks for burned-in subtitles, `TEXT_TOO_SMALL` by the shorter side.
+  Tests: golden hashes of 0.4.1 titles, JSON byte for byte, weights, collections, shadow, box
+  geometry, engine `tests/text_style.rs` (pixels of rendered files, reopened projects, preview
+  caches after a style or font change). Decision D44.
+- [ ] **P11.2 Checked speech.** `inspect(q="transcript", id=, from=, to=, verify=true)`: transcribe
+  a range several times (original sound, denoised, speech band; narrow and wide context), align
+  the words and say for each how many passes agree; words without agreement are marked as
+  unconfirmed, never chosen. One whisper.cpp run at a time, results cached.
+
 ---
 
 ## 3. Definition of done (every item)

@@ -9,6 +9,7 @@
 - Trim edits: an integration test reads the frame codes on both sides of the cut after `roll`, `slip`, `trim_in` and `trim_out`.
 - Split: an integration test renders a sped clip with fades and a volume ramp and an overlay with keyed scale before and after `split()` and finds the same frame codes, pixels and levels.
 - Keyframes: an integration test measures a −20→0 dB volume ramp along its way (−33.1/−28.1/−23.1/−18.1 dB on a −18.1 dB tone) and the box position, size and blend of a picture in picture with keyed scale, position and opacity on its key frames and half way, also in a range that starts inside the keys.
+- Look of text: classic titles hash to the pixels 0.4.1 drew; letters with and without a shadow are the same pixels in the same place, the shadow falls to nothing before the image edge; collections draw the chosen face; rendered files are read back for the clean style (title and subtitles alike) and font files (the bundled Regular from a file equals `weight="regular"`, a changed file is drawn and flagged, a missing one is an error).
 - Subtitles: burned-in cues are checked pixel by pixel on their first and last frames, the SRT/VTT export is compared byte for byte (also for a range), and transcript cues are checked to follow a re-trim.
 - Loudness targets: an export with `project(loudness=-14)` measures −14.0 LUFS with FFmpeg's own `ebur128` (independent of Cinecut's analyzer); peaks are held at −1 dBFS, range renders get the whole timeline's gain, and a target the limiter cannot reach is reported by lint.
 - Dissolves: integration tests read the frame code before, inside and after a dissolve (the midpoint is a red/blue blend, the frame count is the sum minus the overlap), measure the audio crossfade (both tones −6 dB at its midpoint), and render ranges that start or end inside a dissolve.
@@ -41,7 +42,7 @@ Apple M3 Pro, macOS 27.0, FFmpeg 9.0.2, release build, synthetic demo media (`sc
 
 | measurement | result |
 |---|---:|
-| binary size (`target/release/cinecut`, stripped, thin LTO, incl. the 420 KB font; re-measured after P4.1: 2.73 MB after P3.3) | 2.82 MB |
+| binary size (`target/release/cinecut`, stripped, thin LTO, incl. 1.67 MB of fonts; re-measured after P11.1: 3.60 MB in 0.4.1) | 4.97 MB |
 | probe 4 files (cold cache) | 353 ms |
 | scan: decode + analyze 1,563 frames + audio (cold) | 1.21 s (1,287 frames/s) |
 | 48-frame sheet of a 60 s 1080p H.264 file (GOP 250), cold; one seek per frame before P6.1 | 0.85–0.9 s (3.1–3.75 s) |

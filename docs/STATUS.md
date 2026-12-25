@@ -1,6 +1,6 @@
 # Development status
 
-_Last updated: 2026-12-15._ The forward plan with every remaining item, its design and its
+_Last updated: 2026-12-25._ The forward plan with every remaining item, its design and its
 acceptance criteria is **[docs/PLAN.md](PLAN.md)** — start there.
 
 ## Done
@@ -67,8 +67,10 @@ acceptance criteria is **[docs/PLAN.md](PLAN.md)** — start there.
 - Positioned items follow V1 clips (`at=start(c)+0.3s`, `end(c)`; `ANCHOR_LOST` when the clip leaves V1), and `eval` runs script files and can `replace` the whole edit, so a script is the edit without stale leftovers (D40).
 - Clip loudness targets (`| loudness(-21)`, measured on the whole source range, peak-safe; D41); transcript lines marked when speech rises less than 10 dB over the background, and lint `TEXT_HEAVY` over 30 % text on screen (D42); `inspect q=timeline` returns its items as data and shows what follows which clip; CLI `--limit/--offset`; the skill now covers long edits and what not to add unasked.
 - One-prompt setup: `CINECUT_SPEECH=ru` makes the installer set up transcripts (whisper.cpp, large-v3-turbo, Silero VAD); settings live in `~/.config/cinecut/env`, read by the CLI and the MCP server (D43).
+- P11.1: the look of titles and subtitles — styles `classic`/`clean`/`boxed`, four weights of Inter, font files with a face, outline, soft shadow, rounded box, line height and margin, the same in `title()` and `subtitles()`; text without them is unchanged pixel for pixel and byte for byte in the project file. `TEXT_TOO_SMALL` measures against the shorter side. Release binary 3.60 → 4.97 MB; MCP schema unchanged. Decision D44. 246 tests.
 
 ## Next
+- P11.2: verified transcripts (several passes, agreement per word), on its own branch; design in docs/PLAN.md.
 - P8.1 (agent benchmark against raw FFmpeg) needs properly licensed real footage with reference annotations from the user; everything before it in docs/PLAN.md is done.
 - Releases: bump `version` in Cargo.toml, then tag `vX.Y.Z` with a descriptive annotation (it becomes the release text); the tag must match `cinecut --version`.
 - CI notes: macOS jobs are sometimes left without a runner and cancelled after exactly 15 min with zero steps (83efdc5, 1009193, dbb87ad, fdbeeb1, d9958cf) — infrastructure, not code, and worst with several macOS jobs at once; the release workflow therefore builds both macOS targets in one job, and CI skips pushes that only change the release workflow. The v0.2.0 and v0.3.0 release runs lost their macOS job the same way, with the annotation "The job was not acquired by Runner of type hosted even after multiple attempts" and a notice about capacity limits on macOS arm64 runners; the release build therefore runs on an Intel runner (`macos-26-intel`), cross-compiles arm64 and checks both binaries' architectures with `lipo`, while CI keeps testing on Apple silicon. Unauthenticated GitHub API: 60 requests per hour — poll sparingly. `SPEC` has 2 bytes left: consolidate before adding lines (move examples into topics).

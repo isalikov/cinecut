@@ -84,6 +84,8 @@ Speech recognition is an optional backend behind `Transcriber` in `cinecut-media
 
 ## D16. Text: `ab_glyph` + one bundled OFL font, kerning from GPOS, no shaping engine
 
+(Refined by D44: four weights and font files; the rest stands.)
+
 Titles and subtitles are rendered by Cinecut (not FFmpeg's `drawtext`, which many builds lack — D6) with `ab_glyph`, a pure-Rust rasterizer, and one embedded font: Inter 4.1 Bold (SIL OFL 1.1, 420 KB; Latin, Greek, Cyrillic; license in `assets/fonts/`). Bold reads best over arbitrary pictures, and one weight keeps the binary small; the font is embedded so a single binary renders identically everywhere. `ab_glyph` only reads the legacy `kern` table and Inter keeps its kerning in GPOS, so pairs like "AV" and "To" came out loose; Cinecut reads the GPOS `kern` pair adjustments itself through `ttf-parser` (already a dependency of `ab_glyph`). A full shaper (`rustybuzz`) was measured at +590 KB of binary and was not taken: its extra value (ligatures, mark positioning, Arabic/Indic shaping) needs fonts Cinecut does not ship. Trade-offs: no complex scripts or right-to-left text, no font fallback — characters the font lacks are reported by `missing_glyphs` (for lint) instead of drawn as boxes silently. Output is straight-alpha RGBA PNG for FFmpeg `overlay`.
 
 ## D17. Titles: positioned on T1, sized relative to the frame, rasterized per render
@@ -195,3 +197,13 @@ The field agent cannot hear; asked to subtitle "important or hard-to-hear lines"
 ## D43. Settings live in a config file the installer writes
 
 A fresh agent asked to install Cinecut and edit in one go cannot use the MCP server it just registered (clients load servers at start), so it works through the CLI — and the CLI did not know where the speech model or the footage were: those lived in the MCP registration's environment. Cinecut now reads `CINECUT_*` settings from `~/.config/cinecut/env` when the environment does not set them, so the CLI and the MCP server see the same setup, and the installer writes it: the footage folders always, and with `CINECUT_SPEECH=<language>` whisper.cpp, the large-v3-turbo model and the Silero VAD model (downloaded from the whisper.cpp model repositories; their sizes checked against the copies used in the field). The file is read without changing the process environment (the code forbids `unsafe`), and only `CINECUT_*` keys are taken.
+
+## D44. The look of text: one style type, ready-made styles, font files, a real shadow
+
+The owner of the field edits rejected the titles as "big and mournful" — Inter Bold with a dark outline or a box was the only look — and the agent worked around it with a libass script whose captions neither lint nor `watch` could see as text. Titles and subtitles now share `core::text::TextStyle` (one parser, one renderer), and `style="clean"` or `"boxed"` is one word for the usual looks; parameters given beside it win. Only what was given is stored, so the JSON of older projects, their content ids and undo histories stay as they were, and `classic` text keeps every pixel (golden hashes recorded with 0.4.1 before the change; its image is still cut at the text box, as then).
+
+This refines D16: the binary carries four static weights of Inter 4.1 (+1.25 MB of fonts; the binary grew from 3.60 to 4.97 MB), and `font=` takes a file. Fonts are not looked up by name in the system, because the same project would then look different on another machine; the file's fingerprint is recorded, a changed file is a warning (it is drawn as it is now, and cached previews are not reused), a missing file or face is an error. Kerning, measuring and missing-glyph checks read the chosen face.
+
+The shadow is the letters (with their outline) blurred by a Gaussian and shifted down. Blurring alone leaves almost nothing of thin strokes, so the result is strengthened up to three times and capped at solid before the opacity applies. `shadow=true` (blur 0.12, dy 0.04, opacity 0.6 of the font height) was fitted by least squares to the shadow layers of the libass captions around the letters, in Avenir Next Medium and Demi Bold: about 0.04 RMS in alpha. The image grows by the reach of the shadow and is placed so that the letters do not move; layout and the safe area know only the text box.
+
+`TEXT_TOO_SMALL` now measures against the shorter side of the frame: 3.5 % of the height of a 1080x1920 video is 67 px, which called every reasonable caption there too small. Trade-offs: no named instances of variable fonts, no letter animation, gradients or emoji.

@@ -37,8 +37,9 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ✅ Audio tracks A2–A9 (overlapping beds across tracks, crossfades by fades)
 - ✅ Ducking under dialogue (`duck=`: transcript words or measured sound, keyframed)
 - ✅ Dissolves between V1 clips (picture `xfade` + sound `acrossfade`, frame- and sample-exact, range renders never cut one)
-- ✅ Text rasterizer for titles/subtitles: bundled Inter Bold (OFL), kerning, outline, box, wrapping, RGBA PNG (rendered by Cinecut, not `drawtext`)
+- ✅ Text rasterizer for titles/subtitles: bundled Inter (OFL), kerning, outline, box, wrapping, RGBA PNG (rendered by Cinecut, not `drawtext`)
 - ✅ Titles on track T1 (`title()`: position, size relative to the frame, box or outline, frame-exact fades, safe-area/size/glyph lint)
+- ✅ Look of titles and subtitles: styles (`classic`, `clean`, `boxed`), four Inter weights, font files, outline, soft shadow, rounded box, line height, margin
 - ✅ Subtitles: from SRT/VTT or transcripts (following the cut), burned in or exported as SRT/VTT, `SUBTITLE_OVERFLOW` lint
 - ✅ Clip speed (`speed()`: exact ratio, frame mapping like rate conversion, pitch-preserving `atempo`, frame-exact ranges)
 - ✅ Other transitions (dip to black/white, wipes, slides)

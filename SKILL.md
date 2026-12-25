@@ -42,7 +42,7 @@ Cinecut is a headless video editor driven through MCP (`eval`, `inspect`, `watch
 - `ERROR` lint blocks strict evals and renders; `WARN`/`INFO` do not. Suppress intentional ones: `lint_policy(ignore=["LETTERBOX"])`.
 - V1 is magnetic (clips butt together); sources at other fps/sizes are resampled and letterboxed automatically.
 - Subtitles: `subtitles(from="timeline")` after transcribing (cues follow the cut), or `subtitles("subs.srt")`; `export {"kind":"subtitles","out":"subs.srt"}` writes a sidecar; fix `SUBTITLE_OVERFLOW`.
-- Titles: `t = title("Text", at=2s, dur=3s, pos="bottom", bg="#000000aa", fade=0.3s)`; check them on a rendered frame (`watch` timeline `frames`) and fix `TEXT_OUTSIDE_SAFE_AREA`/`TEXT_TOO_SMALL`.
+- Titles: `t = title("Text", at=2s, dur=3s, pos="bottom", style="clean", fade=0.2s)`; `style="clean"` (light, soft shadow) or `"boxed"` also for `subtitles(...)`, `font="fonts/My.ttc", face="Medium"` for a font file; in vertical video `size=0.037` (subtitles 0.025) and `margin=0.32`; check them on a rendered frame (`watch` timeline `frames`) and fix `TEXT_OUTSIDE_SAFE_AREA`/`TEXT_TOO_SMALL`.
 - Overlays: `pip = place(cam | trim(5s, 12s) | transform(scale=0.3, pos=(0.82, 0.8)), at=4s)` draws a picture in picture on V2 (`track="V3"` for another layer; without a transform the clip is a full-frame cutaway; `| mute` for a silent one); check it on a rendered frame and fix `OVERLAY_OUTSIDE_FRAME`.
 - Fine cuts: `a = a | trim_in(+5f)`, `a = a | trim_out(-0.2s)` (V1 ripples), `roll(a, b, +3f)` moves a cut without changing the length, `slip(c, -10f)` changes what a clip shows.
 - Sequences: `intro = sequence(logo, dissolve(0.5s), card)` then `timeline(intro, body, intro)`; re-assign `intro` to change both.
