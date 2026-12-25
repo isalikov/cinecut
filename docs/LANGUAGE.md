@@ -83,7 +83,7 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 | `mute` / `mute(false)` | clip/asset | silence the clip's audio |
 | `volume(db)` / `volume(keys=[(t, db), ...])` | clip/asset | gain in dB (−100..40), or linear gain keyframes; see [Keyframes](#keyframes) |
 | `loudness(lufs)` / `loudness(false)` | clip/asset | bring the clip's sound to a loudness: renders measure its whole source range (BS.1770, gated) and set the gain to the target, replacing `volume(db)` (volume keys keep their shape around it); the gain never lifts the source's sample peak above −1 dBFS. Measured within 0.6 LU of −30 and −24 on rendered clips (`BAD_LEVEL` outside −60..−5) |
-| `fade_in(d)`, `fade_out(d)`, `fade(d)` | clip/asset | video fade from/to black + audio fade, frame- and sample-exact (on overlay tracks: an alpha fade) |
+| `fade_in(d)`, `fade_out(d)`, `fade(d)` | clip/asset | video fade from/to black + audio fade, frame- and sample-exact (on overlay tracks: an alpha fade); the sound alone fades with volume keys, `volume(keys=[(0s, 0db), (3s, 0db), (4s, -40db)])` |
 | `trim_in(d)` / `trim_out(d)` | clip | move the in / out point by `d` of timeline time (`+` later, `-` earlier); on V1 the rest ripples |
 | `speed(factor)` | clip/asset | play `factor` times as fast (0.1..10; `2` = double speed, `0.5` = half); see [Speed](#speed) |
 | `transform(scale=, pos=(x,y), opacity=, crop=(l,t,r,b))` | clip/asset | size, position, opacity and crop of a clip on an overlay track (scale/pos/opacity also take keyframes); `transform()` removes it |
@@ -471,7 +471,7 @@ The same expressions as Cine-Pipe, computed for every frame:
 | `timecode(x)` | `HH:MM:SS:FF` at the project's rate |
 | `fixed(x, digits)`, `pad(n, width)` | `fixed(2.5, 2)` is `2.50`, `pad(7, 3)` is `007` |
 | `upper`, `lower`, `len` (text or list), `words`, `chars`, `lines`, `slice(x, from, to)`, `join(list, sep="")`, `item(list, i)`, `range(n)`, `range(a, b)` | texts and lists; positions from 0, negative ones count from the end |
-| `text_width(text, size, weight=400, font=)`, `wrap(text, width, size, weight=, font=)` | the width in pixels of the frame, and the lines that fit, for Inter (400, 500, 600, 700) or a font file |
+| `text_width(text, size, weight=400, font=)`, `wrap(text, width, size, weight=, font=)` | the width in pixels of the frame, and the lines that fit, for Inter (400, 500, 600, 700) or a font file; a text with line breaks is as wide as its widest line, so `text_width(join(wrap(…), "\n"), size)` is the width of a wrapped text |
 | `mix("#ffffff", "#000000", k)` | the colour between two colours |
 
 Templates (the SVG of `draw()`):

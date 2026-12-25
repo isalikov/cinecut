@@ -1,0 +1,41 @@
+# Effects from docs/EFFECTS.md, for import("effects.cine"). Sizes are shares of the frame (w, h).
+
+# Lower third: a name and a role that slide in and fade out. A clip of its own: place(lower_third(name="Ann Lee", role="Director", dur=4s), at=1s, track="V2").
+effect lower_third(name="Name", role="Role") {
+  k = min(ramp(t, 0s, 0.3s), 1 - ramp(t, dur - 0.3s, dur))
+  x = -60 * (1 - ease_out(t, 0s, 0.5s))
+  box = max(text_width(name, h * 0.05, weight=700), text_width(role, h * 0.038)) + w * 0.04
+  draw("""<svg viewBox="0 0 {w} {h}">
+    <g opacity="{k}" transform="translate({x}, 0)">
+      <rect x="{w * 0.05}" y="{h * 0.72}" width="{box}" height="{h * 0.15}" fill="#101820" fill-opacity="0.85"/>
+      <text x="{w * 0.07}" y="{h * 0.79}" font-size="{h * 0.05}" font-weight="700" fill="white">{name}</text>
+      <text x="{w * 0.07}" y="{h * 0.845}" font-size="{h * 0.038}" fill="#f5c400">{role}</text>
+    </g>
+  </svg>""")
+}
+
+# Viewfinder: a frame, a blinking dot, a label and the clip's timecode over the picture. On a clip: clip | viewfinder(label="CAM 2").
+effect viewfinder(label="CAM 1", color="white") {
+  k = ease_out(t, 0s, 0.4s)
+  picture
+  draw("""<svg viewBox="0 0 {w} {h}" opacity="{k}">
+    <rect x="{w * 0.06}" y="{h * 0.08}" width="{w * 0.88}" height="{h * 0.84}" fill="none" stroke="{color}" stroke-width="{h * 0.004}"/>
+    {if blink(t, 1s)}<circle cx="{w * 0.1}" cy="{h * 0.15}" r="{h * 0.018}" fill="#e03030"/>{end}
+    <text x="{w * 0.125}" y="{h * 0.165}" font-size="{h * 0.045}" font-weight="600" fill="{color}">{label}</text>
+    <text x="{w * 0.9}" y="{h * 0.165}" font-size="{h * 0.045}" font-weight="600" fill="{color}" text-anchor="end">{timecode(t)}</text>
+  </svg>""")
+}
+
+# Dusk: the picture grows darker, cooler and greyer over the clip. On a clip: clip | dusk(amount=0.8).
+effect dusk(amount=1) {
+  k = amount * ease(p)
+  picture | grade(exposure=-1.5 * k, temp=-0.6 * k, saturation=1 - 0.5 * k)
+}
+
+# Progress: a bar along the bottom that fills over its length. Over the whole film: place(progress(dur=end(last_clip)), at=0s, track="V3").
+effect progress(color="#f5c400") {
+  draw("""<svg viewBox="0 0 {w} {h}">
+    <rect y="{h * 0.975}" width="{w}" height="{h * 0.025}" fill="black" fill-opacity="0.5"/>
+    <rect y="{h * 0.975}" width="{w * p}" height="{h * 0.025}" fill="{color}"/>
+  </svg>""")
+}

@@ -28,10 +28,11 @@ Manual installation, other MCP clients, requirements and optional speech transcr
 - **Fast looks at heavy footage**: a 720p proxy of 4K or 10-bit sources on request, about 5x faster sheets, analysis and previews; exports use the originals.
 - **Measurements, not guesses**: hard cuts, dissolves and fades, black and frozen frames, blur, silence, clipping, loudness; optional word-level transcripts (local whisper.cpp) with phrase search and a check that shows which words of a line hold up before it is captioned.
 - **A timeline it edits in a small language** (Cine-Pipe): trims, gaps, dissolves, fades, speed, split/roll/slip, overlays and picture in picture, titles, subtitles, music and ambience on several tracks (ducking under dialogue), keyframes, colour grades and `.cube` LUTs, a loudness target. Every edit is atomic and can be undone.
-- **Critique**: lint flags cuts inside words, text outside the safe area, blurry shots, clipping and more.
+- **Effects and motion graphics it writes itself**: drawings in SVG that follow time and effects with parameters (a lower third, a viewfinder with a running timecode, a counter), written as text in the same language, looked at frame by frame without a render, kept in files that other projects import. There is no built-in collection: it is a tool for when the edit needs one ([docs/EFFECTS.md](docs/EFFECTS.md)).
+- **Critique**: lint flags cuts inside words, text outside the safe area or too small, dangerous flashing, blurry shots, clipping and more.
 - **Delivery**: an MP4 that is checked after encoding (frames, duration, audio), SRT/VTT subtitles, OpenTimelineIO, EDL and FCPXML for other editors.
 
-Status: v0.4, in active development — see [ROADMAP.md](ROADMAP.md) and [docs/STATUS.md](docs/STATUS.md).
+Status: in active development; the [latest release](https://github.com/isalikov/cinecut/releases/latest) says what is new, [ROADMAP.md](ROADMAP.md) and [docs/STATUS.md](docs/STATUS.md) what is planned. To update, run the installer again and restart the agent.
 
 ## Without an agent
 
@@ -53,6 +54,7 @@ cinecut export edit.cinecut --out final.mp4
 | [docs/INSTALL.md](docs/INSTALL.md) | requirements, manual install, connecting any MCP client, transcripts, uninstalling |
 | [SKILL.md](SKILL.md) | how an agent should work with Cinecut |
 | [docs/LANGUAGE.md](docs/LANGUAGE.md) | Cine-Pipe, the editing language |
+| [docs/EFFECTS.md](docs/EFFECTS.md) | making drawings and effects, with examples to copy |
 | [docs/MCP.md](docs/MCP.md) | the five MCP tools |
 | [docs/PERCEPTION.md](docs/PERCEPTION.md) | what Cinecut measures and shows |
 | [docs/VERIFICATION.md](docs/VERIFICATION.md) | what the tests check, measured benchmarks |

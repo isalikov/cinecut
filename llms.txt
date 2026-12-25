@@ -1,10 +1,11 @@
 # Cinecut
 
-> Headless, agent-native video editing engine in Rust: perception (labelled frames, shot detection, waveforms, loudness), a frame-accurate non-destructive timeline edited with the Cine-Pipe language, transactional state, verified FFmpeg rendering, an MCP server and a CLI.
+> Headless, agent-native video editing engine in Rust: perception (labelled frames, shot detection, waveforms, loudness), a frame-accurate non-destructive timeline edited with the Cine-Pipe language, drawings and effects written in it, transactional state, verified FFmpeg rendering, an MCP server and a CLI.
 
 ## Start here
 - [install.sh](install.sh): one-command install (`curl -fsSL https://raw.githubusercontent.com/isalikov/cinecut/master/install.sh | sh`): FFmpeg, Rust, build, MCP server + skill for Claude Code and Codex
 - [SKILL.md](SKILL.md): how an agent edits video with Cinecut, in one page
+- [docs/EFFECTS.md](docs/EFFECTS.md): drawings and effects (titles, lower thirds, looks, motion graphics): what can be made and what not yet, how to look at and check them, four complete examples, common errors, cost
 - [README.md](README.md): overview and the one-line start
 - [docs/INSTALL.md](docs/INSTALL.md): requirements, manual install, connecting any MCP client, transcripts
 - [AGENTS.md](AGENTS.md): MCP registration and development rules

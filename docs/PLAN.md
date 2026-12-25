@@ -637,14 +637,14 @@ shaders (differ between machines).
   exists only inside effects and drawings. `text_width` comes through a trait like `Host`, because
   lang depends on core only. Accept: table tests, limits, error positions, every existing script
   evaluates as before.
-- [ ] **P12.3 Drawings as clips.** Built; open: the hashes of drawn frames on Linux (CI). `draw(svg or file, dur=, name=value...)` makes a generated source:
+- [x] **P12.3 Drawings as clips.** Done; the drawn frames are the same on macOS (arm64) and Linux (x86-64). `draw(svg or file, dur=, name=value...)` makes a generated source:
   a clip without sound for V1 (over black) and V2..V9, with trim, transform, keys, fades, grade,
   anchors, split, sequences and dissolves. The plan leaves its path to the engine, which draws at
   the render's size. First golden tests of old projects: framemd5 of a render, bytes of the JSON.
   Accept: hashes of drawn frames equal on macOS and Linux in CI; pixels of the exported file; a
   range and split parts equal the full render; preview and export show one composition; Cyrillic;
   reopened project; cancelling leaves no files.
-- [ ] **P12.4 Effects on clips.** Built; open: FFmpeg 6.1 (CI). Long renders are split so that the
+- [x] **P12.4 Effects on clips.** Done, with FFmpeg 9.1 and 6.1. Long renders are split so that the
   painted pictures of one part take at most about 2 GB. `effect name(params) { }`, `| name(args)`, `import()`, layers
   `picture` (with grade/LUT), `draw`, `fill`; `Clip.fx`; baking; `inspect q=effects` (parameters
   and uses; with `id=` the source, to copy and change). Accept: the viewfinder written only in
@@ -652,7 +652,7 @@ shaders (differ between machines).
   measured in P12.1 and leaves the sound bit-identical; dissolves into and out of an effect clip;
   sped and rate-converted clips; `split` identical; clear errors for unknown, recursive and unused
   parameters or names.
-- [ ] **P12.5 Seeing and checking.** Built; open: CI. Also `BAD_EFFECT` for a frame that cannot be
+- [x] **P12.5 Seeing and checking.** Done. Also `BAD_EFFECT` for a frame that cannot be
   drawn between those eval checks, and one finding for one definition on many clips. `watch target=<clip>` shows a clip with effects as it will look,
   computing only the frames shown, without a render; `watch target="effect:name"` shows a definition
   with its default parameters over a neutral picture. Lint on computed frames:
@@ -679,7 +679,13 @@ shaders (differ between machines).
 - [ ] **P12.8 Two pictures.** Clips as effect parameters (split screen) and effects as transitions
   between V1 clips (`from`, `to`, `p`). Accept: a split screen and a custom transition written in
   Cine-Pipe; frame counts of dissolves unchanged.
-- [ ] **P12.9 Agents.** Documentation lands with every item; this is the final pass. Topics `effects`
+- [ ] **P12.9 Agents.** Documentation lands with every item; this is the final pass. First test on
+  2026-12-25, before 0.6.0, with the public pages and the CLI only: a film leader, a colour change and a
+  chat bubble with typed text were made without a failed eval, and the ordinary edit used no effect.
+  Left from their reports: `inspect q=status` in a new process says `export: none` although the exported
+  file is there; no maximum over a list; no name for the length of the film; no short list of reserved names;
+  errors of the renderer point at the start of a `draw(` instead of the element; a pattern on a shape of
+  1e-5 px ends in a panic of usvg, reported as an error. Topics `effects`
   and `drawing`, SPEC within its 1,700 bytes (2 left: consolidate first), MCP schema at most 1,490
   tokens, LANGUAGE, PROJECT_FORMAT, ARCHITECTURE, MCP, SKILL.md. Two fresh agents that know only the
   MCP texts: one is asked for an effect no document describes, and makes, watches, corrects and
