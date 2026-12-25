@@ -964,3 +964,32 @@ fn watch_shows_a_clip_with_its_effects_as_renders_paint_it() {
     assert_eq!(codes, [45, 30, 45]);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn the_folder_of_a_killed_render_is_gone_after_the_next_render() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = media_dir("leftover");
+    // As a killed render leaves it: its lock file free. And one without a lock file, fresh.
+    let dead = dir.join(".short.mp4.4242-1.parts");
+    std::fs::create_dir_all(&dead).unwrap();
+    std::fs::write(dead.join("lock"), b"").unwrap();
+    std::fs::write(dead.join("paint0.mkv"), vec![0u8; 1 << 20]).unwrap();
+    let fresh = dir.join(".short.mp4.4242-2.parts");
+    std::fs::create_dir_all(&fresh).unwrap();
+    let mut e = engine(&dir, None);
+    ok(
+        &mut e,
+        "project(fps=30, size=(320,180))\nred = load(\"red.mp4\")\ntimeline(red | trim(0, 0.5s))",
+    );
+    export(&mut e, "final", "short.mp4", None);
+    assert!(!dead.exists(), "the killed render's folder is gone");
+    assert!(fresh.exists(), "a fresh folder without a lock stays");
+    let hidden: Vec<String> = leftovers(&dir, &[])
+        .into_iter()
+        .filter(|n| n.starts_with(".short.mp4."))
+        .collect();
+    assert_eq!(hidden, [".short.mp4.4242-2.parts"]);
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -269,7 +269,11 @@ mod tests {
                 });
             }
         });
-        assert!(is_free(&path));
+        // Not at once: a process started meanwhile by another test shares the lock file until
+        // it runs its program (or, when that fails, until it is gone).
+        wait_until("the lock to be free after its last holder", || {
+            is_free(&path)
+        });
     }
 
     #[test]
@@ -287,7 +291,7 @@ mod tests {
             assert!(matches!(r, Err(MediaError::Cancelled)), "{r:?}");
         });
         drop(held);
-        assert!(is_free(&path));
+        wait_until("the lock to be free after its holder", || is_free(&path));
     }
 
     /// Not a test by itself: the other process of the tests below.
