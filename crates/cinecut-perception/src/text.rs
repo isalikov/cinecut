@@ -551,4 +551,70 @@ mod tests {
         assert!(first_col(Align::Center) > first_col(Align::Left) + 40);
         assert!(first_col(Align::Right) > first_col(Align::Center) + 40);
     }
+
+    /// FNV-1a-64 of an image: its size, then its pixels.
+    fn hash(img: &RgbaImage) -> u64 {
+        let size = [img.w.to_le_bytes(), img.h.to_le_bytes()].concat();
+        cinecut_core::project::fnv1a64(&[size, img.px.clone()].concat())
+    }
+
+    /// Titles drawn by 0.4.1 (before styles existed) stay the same pixel for pixel, at the
+    /// same place. The values were recorded with that version.
+    #[test]
+    fn classic_titles_do_not_change() {
+        use cinecut_core::project::TitlePos::{At, Bottom, Center, Top};
+        let white = [255, 255, 255, 255];
+        let cases = [
+            (
+                "А бегать начинаешь —\nвроде неплохо",
+                Bottom,
+                0.07,
+                white,
+                None,
+                (1920, 1080),
+            ),
+            (
+                "Hello, AVATAR «мир» №5",
+                Center,
+                0.07,
+                [255, 214, 10, 255],
+                None,
+                (640, 360),
+            ),
+            (
+                "Tomorrow ёЁйЙщЩ „“",
+                Top,
+                0.055,
+                white,
+                Some([0, 0, 0, 170]),
+                (1920, 1080),
+            ),
+            (
+                "the quick brown fox jumps over the lazy dog",
+                At { x: 0.5, y: 0.75 },
+                0.05,
+                white,
+                Some([255, 0, 255, 255]),
+                (1080, 1920),
+            ),
+        ];
+        let got: Vec<(i64, i64, u64)> = cases
+            .iter()
+            .map(|&(text, pos, size, color, bg, frame)| {
+                let (style, x, y, w, h) = title_layout(text, pos, size, color, bg, frame);
+                let img = render(text, &style).unwrap();
+                assert_eq!((img.w, img.h), (w, h));
+                (x, y, hash(&img))
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (597, 833, 314050658502423079),
+                (187, 166, 16411626976411505674),
+                (678, 86, 9115764565305532520),
+                (55, 1320, 8815692501115127301),
+            ]
+        );
+    }
 }
