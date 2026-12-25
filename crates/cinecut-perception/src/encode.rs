@@ -136,6 +136,8 @@ mod tests {
         let img = crate::text::RgbaImage {
             w: 2,
             h: 1,
+            left: 0,
+            top: 0,
             px: vec![255, 0, 0, 255, 0, 0, 255, 64],
         };
         let png = png_rgba(&img);

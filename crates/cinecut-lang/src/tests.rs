@@ -1657,3 +1657,54 @@ fn titles_and_subtitles_take_a_weight_or_a_font_file() {
         assert!(err(&format!("{call}font=\"many.ttc\", face=1.5)")).contains("face must be"));
     }
 }
+
+#[test]
+fn text_look_parameters() {
+    use cinecut_core::text::Shadow;
+    for call in [
+        "t = title(\"x\", pos=\"bottom\", ",
+        "subtitles(\"subs.srt\", ",
+    ] {
+        let style = |args: &str| {
+            let p = run(&format!("{call}{args})")).unwrap().project;
+            match p.titles.get("t") {
+                Some(t) => t.style.clone(),
+                None => p.subtitles.unwrap().style,
+            }
+        };
+        let s = style(
+            "outline=0.03, outline_color=\"#102030\", shadow=true, line_height=0.9, margin=0.3",
+        );
+        assert_eq!(s.outline(), Some((0.03, [16, 32, 48, 255])));
+        assert_eq!(s.shadow(), Some(Shadow::SOFT));
+        assert_eq!((s.look.line_height, s.look.margin), (Some(0.9), Some(0.3)));
+        let s = style("outline=false, shadow=false");
+        assert_eq!((s.outline(), s.shadow()), (None, None));
+        let s = style("bg=\"black\", radius=0.2, padding=0.1, shadow=(0.1, 0.05, 50%)");
+        assert_eq!((s.radius(), s.padding(), s.outline()), (0.2, 0.1, None));
+        let want = Shadow {
+            blur: 0.1,
+            dy: 0.05,
+            opacity: 0.5,
+        };
+        assert_eq!(s.shadow(), Some(want));
+        for (args, why) in [
+            ("outline=true", "outline must be false or a width"),
+            ("shadow=3", "shadow must be true, false or"),
+            ("radius=0.2", "radius= has no effect: it shapes the box"),
+            (
+                "bg=\"black\", outline_color=\"red\"",
+                "there is no outline here",
+            ),
+            ("pos=\"center\", margin=0.2", "margin= has no effect"),
+        ] {
+            let call = if args.starts_with("pos") {
+                call.replace("pos=\"bottom\", ", "")
+            } else {
+                call.to_string()
+            };
+            let e = run(&format!("{call}{args})")).unwrap_err();
+            assert!(e.contains(why), "{e}");
+        }
+    }
+}

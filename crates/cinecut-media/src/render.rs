@@ -147,6 +147,7 @@ pub fn title_images(
         let path = dir.join(format!("title{j}.png"));
         std::fs::write(&path, cinecut_perception::encode::png_rgba(&img))
             .map_err(|e| MediaError::Io(format!("cannot write '{}': {e}", path.display())))?;
+        let (x, y) = (x - img.left as i64, y - img.top as i64);
         out.push(TitleImage { path, x, y });
     }
     Ok(out)

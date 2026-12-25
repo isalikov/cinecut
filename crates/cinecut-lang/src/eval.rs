@@ -14,7 +14,7 @@ use cinecut_core::project::{
     TransitionKind, audio_track_number, overlay_track_number,
 };
 use cinecut_core::subtitle::{self, SubtitleSource, Subtitles};
-use cinecut_core::text::{FaceChoice, FontFile, TextLook, TextStyle, Weight};
+use cinecut_core::text::{FaceChoice, FontFile, Shadow, TextLook, TextStyle, Weight};
 use cinecut_core::time::{Rate, Speed, Time, div_round};
 use cinecut_core::transcript::{Transcript, find_phrase};
 
@@ -59,7 +59,21 @@ pub struct Outcome {
 }
 
 /// Parameters of `title()` and `subtitles()` that set how the text looks.
-const TEXT_PARAMS: &[&str] = &["size", "color", "bg", "weight", "font", "face"];
+const TEXT_PARAMS: &[&str] = &[
+    "size",
+    "color",
+    "bg",
+    "weight",
+    "font",
+    "face",
+    "outline",
+    "outline_color",
+    "shadow",
+    "radius",
+    "padding",
+    "line_height",
+    "margin",
+];
 
 pub const FUNCTIONS: &[&str] = &[
     "project",
@@ -2113,7 +2127,6 @@ impl Ev<'_> {
             Some((v, sp)) => self.to_bool(&v, sp, "burn")?,
             None => true,
         };
-        let style = self.text_style(&a, 0.055)?;
         let pos = match a.kw("pos") {
             None => TitlePos::Bottom,
             Some((Val::Str(s), sp)) => match s.as_str() {
@@ -2137,6 +2150,7 @@ impl Ev<'_> {
                 ));
             }
         };
+        let style = self.text_style(&a, pos, 0.055)?;
         let mut st = Subtitles {
             source,
             cues: cues.unwrap_or_default(),
@@ -2153,8 +2167,8 @@ impl Ev<'_> {
     }
 
     /// The parameters of `TEXT_PARAMS`: how a title or the subtitles look.
-    fn text_style(&mut self, a: &Args, size: f64) -> Result<TextStyle, LangError> {
-        let color = |ev: &Self, key: &str| -> Result<Option<[u8; 4]>, LangError> {
+    fn text_style(&mut self, a: &Args, pos: TitlePos, size: f64) -> Result<TextStyle, LangError> {
+        let color_kw = |ev: &Self, key: &str| -> Result<Option<[u8; 4]>, LangError> {
             a.kw(key)
                 .map(|(v, sp)| {
                     parse_color(ev.to_str(&v, sp, key)?).map_err(|m| LangError::new(sp, m))
@@ -2163,7 +2177,7 @@ impl Ev<'_> {
         };
         let bg = match a.kw("bg") {
             Some((Val::Bool(false), _)) => None,
-            _ => color(self, "bg")?,
+            _ => color_kw(self, "bg")?,
         };
         let size = match a.kw("size") {
             Some((v, sp)) => {
@@ -2171,7 +2185,7 @@ impl Ev<'_> {
             }
             None => size,
         };
-        let color = color(self, "color")?.unwrap_or([255; 4]);
+        let color = color_kw(self, "color")?.unwrap_or([255; 4]);
         let weight = match a.kw("weight") {
             Some((v, sp)) => {
                 let name = self.to_str(&v, sp, "weight")?;
@@ -2184,15 +2198,73 @@ impl Ev<'_> {
             }
             None => None,
         };
-        let look = TextLook {
-            weight,
-            font: self.font_file(a)?,
+        let num = |ev: &Self, key: &str| -> Result<Option<f64>, LangError> {
+            a.kw(key).map(|(v, sp)| ev.to_num(&v, sp, key)).transpose()
         };
-        Ok(TextStyle {
+        let outline = match a.kw("outline") {
+            Some((Val::Bool(false), _)) => Some(0.0),
+            Some((Val::Bool(true), sp)) => {
+                return Err(LangError::new(
+                    sp,
+                    "outline must be false or a width as a fraction of the font height, e.g. 0.03",
+                ));
+            }
+            _ => num(self, "outline")?,
+        };
+        let style = TextStyle {
             size,
             color,
             bg,
-            look,
+            look: TextLook {
+                weight,
+                font: self.font_file(a)?,
+                outline,
+                outline_color: color_kw(self, "outline_color")?,
+                shadow: self.shadow(a)?,
+                radius: num(self, "radius")?,
+                padding: num(self, "padding")?,
+                line_height: num(self, "line_height")?,
+                margin: num(self, "margin")?,
+            },
+        };
+        // A parameter that would change nothing is a mistake worth saying.
+        for (key, useless, why) in [
+            (
+                "outline_color",
+                style.outline().is_none(),
+                "there is no outline here; add outline=0.03",
+            ),
+            ("radius", bg.is_none(), "it shapes the box; add bg="),
+            ("padding", bg.is_none(), "it shapes the box; add bg="),
+            (
+                "margin",
+                !matches!(pos, TitlePos::Top | TitlePos::Bottom),
+                "it is the distance from the edge for pos=\"top\" or pos=\"bottom\"",
+            ),
+        ] {
+            if let (true, Some((_, sp))) = (useless, a.kw(key)) {
+                return Err(LangError::new(sp, format!("{key}= has no effect: {why}")));
+            }
+        }
+        Ok(style)
+    }
+
+    /// `shadow=true | false | (blur, dy, opacity)`.
+    fn shadow(&self, a: &Args) -> Result<Option<Shadow>, LangError> {
+        Ok(match a.kw("shadow") {
+            None => None,
+            Some((Val::Bool(on), _)) => Some(if on { Shadow::SOFT } else { Shadow::NONE }),
+            Some((Val::List(l), sp)) if l.len() == 3 => Some(Shadow {
+                blur: self.to_num(&l[0], sp, "shadow blur (fraction of the font height)")?,
+                dy: self.to_num(&l[1], sp, "shadow dy (fraction of the font height)")?,
+                opacity: self.to_num(&l[2], sp, "shadow opacity (0..1)")?,
+            }),
+            Some((_, sp)) => {
+                return Err(LangError::new(
+                    sp,
+                    "shadow must be true, false or (blur, dy, opacity), e.g. (0.12, 0.04, 0.6)",
+                ));
+            }
         })
     }
 
@@ -2295,7 +2367,7 @@ impl Ev<'_> {
                 ));
             }
         };
-        let style = self.text_style(&a, 0.07)?;
+        let style = self.text_style(&a, pos, 0.07)?;
         let id = match bind {
             Some(name) => {
                 if self.p.clips.contains_key(name)

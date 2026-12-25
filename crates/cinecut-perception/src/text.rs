@@ -10,7 +10,7 @@
 //! Output is straight-alpha RGBA (`RgbaImage`), for overlaying on video.
 
 use ab_glyph::{Font as _, FontRef, GlyphId, PxScale, ScaleFont, point};
-use cinecut_core::text::{FaceChoice, TextStyle, Weight};
+use cinecut_core::text::{FaceChoice, MARGIN, Shadow, TextStyle, Weight};
 use std::borrow::Cow;
 use ttf_parser::gpos::{PairAdjustment, PositioningSubtable};
 use ttf_parser::name_id;
@@ -178,6 +178,10 @@ struct Open<'a> {
 pub struct RgbaImage {
     pub w: u32,
     pub h: u32,
+    /// Pixels drawn left of and above the text box (shadow, letters reaching out of it): the
+    /// box starts at `(left, top)`.
+    pub left: u32,
+    pub top: u32,
     pub px: Vec<u8>,
 }
 
@@ -195,6 +199,32 @@ pub enum Align {
     Right,
 }
 
+/// A shadow in pixels: `blur` is the standard deviation, `gain` strengthens the blurred
+/// letters (up to solid), because thin strokes alone blur away to almost nothing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PixelShadow {
+    pub blur: f32,
+    pub dy: f32,
+    pub gain: f32,
+    pub opacity: f32,
+}
+
+impl PixelShadow {
+    fn new(s: Shadow, size: f32) -> PixelShadow {
+        PixelShadow {
+            blur: s.blur as f32 * size,
+            dy: s.dy as f32 * size,
+            gain: 1.0 + 2.0 * (s.blur / Shadow::SOFT.blur).min(1.0) as f32,
+            opacity: s.opacity as f32,
+        }
+    }
+
+    /// How far the blur reaches, in pixels.
+    fn reach(&self) -> f32 {
+        (self.blur * 3.5).ceil()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PixelStyle {
     /// Font height in pixels (ascender to descender).
@@ -202,8 +232,16 @@ pub struct PixelStyle {
     pub color: [u8; 4],
     /// Outline width in pixels and color (drawn under the fill).
     pub outline: Option<(f32, [u8; 4])>,
+    /// Soft shadow of the letters and their outline.
+    pub shadow: Option<PixelShadow>,
     /// Background box color and its padding in pixels around the text.
     pub background: Option<([u8; 4], f32)>,
+    /// Corner radius of the box in pixels.
+    pub radius: f32,
+    /// Distance between lines, relative to the font's own.
+    pub line_height: f32,
+    /// Cut everything at the text box, as versions before 0.5 did.
+    pub cut: bool,
     pub align: Align,
     /// Wrap lines (at spaces) to fit this width in pixels, including outline and padding.
     pub max_width: Option<u32>,
@@ -215,7 +253,11 @@ impl Default for PixelStyle {
             size: 48.0,
             color: [255, 255, 255, 255],
             outline: None,
+            shadow: None,
             background: None,
+            radius: 0.0,
+            line_height: 1.0,
+            cut: false,
             align: Align::Center,
             max_width: None,
         }
@@ -223,8 +265,8 @@ impl Default for PixelStyle {
 }
 
 /// The text style, size and top-left position of a title in a frame of `w`x`h` pixels: font
-/// height = `size`·h, wrapped to the 90 % title-safe width, centred; a box (padding 25 % of
-/// the font height) when `bg` is set, otherwise a dark outline (6 %).
+/// height = `size`·h, wrapped to the 90 % title-safe width, centred. The box returned is the
+/// text with its padding and outline; a shadow lies outside it and never moves it.
 pub fn title_layout(
     text: &str,
     pos: cinecut_core::project::TitlePos,
@@ -233,25 +275,29 @@ pub fn title_layout(
     (w, h): (u32, u32),
 ) -> (PixelStyle, i64, i64, u32, u32) {
     use cinecut_core::project::TitlePos;
-    let (size, color, bg) = (look.size, look.color, look.bg);
-    let px = (size * h as f64).max(1.0) as f32;
+    let px = (look.size * h as f64).max(1.0) as f32;
     let style = PixelStyle {
         size: px,
-        color,
-        outline: bg
-            .is_none()
-            .then_some(((px * 0.06).max(1.0), [0, 0, 0, 200])),
-        background: bg.map(|b| (b, px * 0.25)),
+        color: look.color,
+        outline: look
+            .outline()
+            .map(|(width, color)| ((px * width as f32).max(1.0), color)),
+        shadow: look.shadow().map(|s| PixelShadow::new(s, px)),
+        background: look.bg.map(|b| (b, px * look.padding() as f32)),
+        radius: px * look.radius() as f32,
+        line_height: look.look.line_height.unwrap_or(1.0) as f32,
+        cut: look.is_classic(),
         align: Align::Center,
         max_width: Some((w as f64 * 0.9) as u32),
     };
     let (bw, bh) = measure(text, &style, font);
     let (fw, fh) = (w as f64, h as f64);
+    let margin = look.look.margin.unwrap_or(MARGIN);
     let center_x = ((fw - bw as f64) / 2.0).round() as i64;
     let (x, y) = match pos {
         TitlePos::Center => (center_x, ((fh - bh as f64) / 2.0).round() as i64),
-        TitlePos::Top => (center_x, (fh * 0.08).round() as i64),
-        TitlePos::Bottom => (center_x, (fh * 0.92 - bh as f64).round() as i64),
+        TitlePos::Top => (center_x, (fh * margin).round() as i64),
+        TitlePos::Bottom => (center_x, (fh * (1.0 - margin) - bh as f64).round() as i64),
         TitlePos::At { x, y } => (
             (x * fw - bw as f64 / 2.0).round() as i64,
             (y * fh - bh as f64 / 2.0).round() as i64,
@@ -415,10 +461,11 @@ pub fn measure(text: &str, style: &PixelStyle, font: &Font) -> (u32, u32) {
         .map(|l| f.line_width(&scaled, l))
         .fold(0.0f32, f32::max);
     let line_h = scaled.ascent() - scaled.descent() + scaled.line_gap();
+    let spread = (style.line_height - 1.0) * line_h * (lines.len() - 1) as f32;
     let pad = padding(style);
     (
         (widest + 2.0 * pad).ceil().max(1.0) as u32,
-        (line_h * lines.len() as f32 - scaled.line_gap() + 2.0 * pad)
+        (line_h * lines.len() as f32 - scaled.line_gap() + spread + 2.0 * pad)
             .ceil()
             .max(1.0) as u32,
     )
@@ -438,21 +485,114 @@ fn over(dst: &mut [f32; 4], rgb: [u8; 4], a: f32) {
     dst[3] = oa;
 }
 
+/// Coverage values, row-major.
+struct Mask {
+    w: usize,
+    h: usize,
+    v: Vec<f32>,
+}
+
+impl Mask {
+    fn new(w: usize, h: usize) -> Mask {
+        Mask {
+            w,
+            h,
+            v: vec![0.0; w * h],
+        }
+    }
+
+    /// Dilated by a disc of radius `r`, with a soft edge over its last half pixel.
+    fn dilated(&self, r: f32) -> Mask {
+        let ri = r.ceil() as i64;
+        let (w, h) = (self.w as i64, self.h as i64);
+        // The disc: offsets with their weight.
+        let mut disc = Vec::new();
+        for dy in -ri..=ri {
+            for dx in -ri..=ri {
+                let d = ((dx * dx + dy * dy) as f32).sqrt();
+                if d <= r + 0.5 {
+                    disc.push((dx, dy, (r + 0.5 - d).clamp(0.0, 1.0)));
+                }
+            }
+        }
+        let mut out = Mask::new(self.w, self.h);
+        for y in 0..h {
+            for x in 0..w {
+                let m = self.v[(y * w + x) as usize];
+                if m <= 0.0 {
+                    continue;
+                }
+                for &(dx, dy, edge) in &disc {
+                    let (tx, ty) = (x + dx, y + dy);
+                    if tx >= 0 && ty >= 0 && tx < w && ty < h {
+                        let o = &mut out.v[(ty * w + tx) as usize];
+                        *o = o.max(m * edge);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Gaussian blur along rows; the transposed result makes a second call blur the columns.
+    fn blurred_rows_transposed(&self, kernel: &[f32]) -> Mask {
+        let r = kernel.len() / 2;
+        let mut out = Mask::new(self.h, self.w);
+        for (y, row) in self.v.chunks_exact(self.w).enumerate() {
+            for x in 0..self.w {
+                let (from, to) = (x.saturating_sub(r), (x + r + 1).min(self.w));
+                let k = &kernel[from + r - x..];
+                let sum = row[from..to].iter().zip(k).map(|(v, k)| v * k).sum();
+                out.v[x * self.h + y] = sum;
+            }
+        }
+        out
+    }
+
+    /// The value `dy` pixels above `(x, y)`, between rows in proportion.
+    fn above(&self, x: usize, y: usize, dy: f32) -> f32 {
+        let at = y as f32 - dy;
+        let row = |r: f32| {
+            if r < 0.0 || r >= self.h as f32 {
+                0.0
+            } else {
+                self.v[r as usize * self.w + x]
+            }
+        };
+        let part = at - at.floor();
+        row(at.floor()) * (1.0 - part) + row(at.floor() + 1.0) * part
+    }
+}
+
+/// Coverage of the pixel `(x, y)` by a `w`x`h` box with corners of radius `r`.
+fn box_coverage(x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
+    let r = r.min(w / 2.0).min(h / 2.0);
+    if x < 0.0 || y < 0.0 || x >= w || y >= h {
+        return 0.0;
+    }
+    // From the pixel's centre to the box shrunk by the radius: 0 beside the straight edges.
+    let dx = (r - (x + 0.5)).max(x + 0.5 - (w - r)).max(0.0);
+    let dy = (r - (y + 0.5)).max(y + 0.5 - (h - r)).max(0.0);
+    if dx == 0.0 || dy == 0.0 {
+        return 1.0;
+    }
+    (r + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0)
+}
+
 /// Render `text` (lines separated by `\n`, wrapped to `max_width`) to a straight-alpha RGBA
-/// image just large enough for it.
+/// image: the text box and what reaches out of it. Drawn from the bottom up: box, shadow,
+/// outline, letters.
 pub fn render(text: &str, style: &PixelStyle, font: &Font) -> Result<RgbaImage, String> {
     let f = font.open()?;
     let scale = PxScale::from(style.size.max(1.0));
     let scaled = f.font.as_scaled(scale);
     let lines = layout_lines(text, style, font);
-    let (w, h) = measure(text, style, font);
-    if w.saturating_mul(h) > 64_000_000 {
-        return Err(format!("text image of {w}x{h} pixels is too large"));
-    }
+    let (box_w, box_h) = measure(text, style, font);
     let pad = padding(style);
-    let line_h = scaled.ascent() - scaled.descent() + scaled.line_gap();
-    let inner = w as f32 - 2.0 * pad;
-    let mut mask = vec![0f32; w as usize * h as usize];
+    let line_h = (scaled.ascent() - scaled.descent() + scaled.line_gap()) * style.line_height;
+    let inner = box_w as f32 - 2.0 * pad;
+    // Letters in the coordinates of the text box.
+    let mut glyphs = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         let lw = f.line_width(&scaled, line);
         let mut x = pad
@@ -468,59 +608,86 @@ pub fn render(text: &str, style: &PixelStyle, font: &Font) -> Result<RgbaImage, 
             if let Some(p) = prev {
                 x += f.kern(&scaled, p, id);
             }
-            if let Some(og) = f
-                .font
-                .outline_glyph(id.with_scale_and_position(scale, point(x, baseline)))
-            {
-                let b = og.px_bounds();
-                og.draw(|gx, gy, cov| {
-                    let px = b.min.x as i64 + gx as i64;
-                    let py = b.min.y as i64 + gy as i64;
-                    if px >= 0 && py >= 0 && (px as u32) < w && (py as u32) < h {
-                        let m = &mut mask[py as usize * w as usize + px as usize];
-                        *m = (*m + cov).min(1.0);
-                    }
-                });
-            }
+            glyphs.extend(
+                f.font
+                    .outline_glyph(id.with_scale_and_position(scale, point(x, baseline))),
+            );
             x += scaled.h_advance(id);
             prev = Some(id);
         }
     }
-    // Outline: the coverage dilated by a disc of the outline radius.
-    let outline = style.outline.filter(|o| o.0 > 0.0).map(|(r, color)| {
-        let ri = r.ceil() as i64;
-        let mut out = vec![0f32; mask.len()];
-        for y in 0..h as i64 {
-            for x in 0..w as i64 {
-                let mut m = 0f32;
-                for dy in -ri..=ri {
-                    for dx in -ri..=ri {
-                        let d = ((dx * dx + dy * dy) as f32).sqrt();
-                        if d > r + 0.5 {
-                            continue;
-                        }
-                        let (sx, sy) = (x + dx, y + dy);
-                        if sx < 0 || sy < 0 || sx >= w as i64 || sy >= h as i64 {
-                            continue;
-                        }
-                        // Soft edge over the last half pixel of the radius.
-                        let edge = (r + 0.5 - d).clamp(0.0, 1.0);
-                        m = m.max(mask[sy as usize * w as usize + sx as usize] * edge);
-                    }
+    let outline = style.outline.filter(|o| o.0 > 0.0);
+    let shadow = style.shadow.filter(|s| s.opacity > 0.0);
+    // How far the drawing reaches out of the box: left, top, right, bottom.
+    let mut out = [0f32; 4];
+    if !style.cut {
+        let edge = outline.map_or(0.0, |o| o.0.ceil()) + 1.0;
+        for g in &glyphs {
+            let b = g.px_bounds();
+            let ink = [
+                -b.min.x,
+                -b.min.y,
+                b.max.x - box_w as f32,
+                b.max.y - box_h as f32,
+            ];
+            for (side, reach) in ink.into_iter().enumerate() {
+                let mut reach = reach + edge;
+                if let Some(s) = &shadow {
+                    let down = [0.0, -s.dy, 0.0, s.dy][side];
+                    reach = reach.max(reach + s.reach() + down.ceil() + 1.0);
                 }
-                out[y as usize * w as usize + x as usize] = m;
+                out[side] = out[side].max(reach);
             }
         }
-        (out, color)
+    }
+    // Even offsets keep the image's place on the 4:2:0 chroma grid.
+    let [left, top, right, bottom] = out.map(|v| (v.ceil() as u32).next_multiple_of(2));
+    let (w, h) = (box_w + left + right, box_h + top + bottom);
+    if w.saturating_mul(h) > 64_000_000 {
+        return Err(format!("text image of {w}x{h} pixels is too large"));
+    }
+    let mut mask = Mask::new(w as usize, h as usize);
+    for g in &glyphs {
+        let b = g.px_bounds();
+        g.draw(|gx, gy, cov| {
+            let px = b.min.x as i64 + gx as i64 + left as i64;
+            let py = b.min.y as i64 + gy as i64 + top as i64;
+            if px >= 0 && py >= 0 && px < w as i64 && py < h as i64 {
+                let m = &mut mask.v[py as usize * w as usize + px as usize];
+                *m = (*m + cov).min(1.0);
+            }
+        });
+    }
+    let outline = outline.map(|(r, color)| (mask.dilated(r), color));
+    let shadow = shadow.map(|s| {
+        // The shadow of everything drawn above it.
+        let solid = outline.as_ref().map_or(&mask, |(o, _)| o);
+        let reach = s.reach() as i64;
+        let mut kernel: Vec<f32> = (-reach..=reach)
+            .map(|d| (-0.5 * (d as f32 / s.blur.max(1e-3)).powi(2)).exp())
+            .collect();
+        let sum: f32 = kernel.iter().sum();
+        kernel.iter_mut().for_each(|k| *k /= sum);
+        let soft = solid
+            .blurred_rows_transposed(&kernel)
+            .blurred_rows_transposed(&kernel);
+        (soft, s)
     });
-    let mut px = Vec::with_capacity(mask.len() * 4);
-    for (i, &m) in mask.iter().enumerate() {
+    let mut px = Vec::with_capacity(mask.v.len() * 4);
+    for (i, &m) in mask.v.iter().enumerate() {
+        let (x, y) = (i % w as usize, i / w as usize);
         let mut c = [0f32; 4];
         if let Some((bg, _)) = style.background {
-            over(&mut c, bg, 1.0);
+            let (bx, by) = (x as f32 - left as f32, y as f32 - top as f32);
+            let cover = box_coverage(bx, by, box_w as f32, box_h as f32, style.radius);
+            over(&mut c, bg, cover);
+        }
+        if let Some((soft, s)) = &shadow {
+            let a = (soft.above(x, y, s.dy) * s.gain).min(1.0) * s.opacity;
+            over(&mut c, [0, 0, 0, 255], a);
         }
         if let Some((o, color)) = &outline {
-            over(&mut c, *color, o[i]);
+            over(&mut c, *color, o.v[i]);
         }
         over(&mut c, style.color, m);
         px.extend_from_slice(&[
@@ -530,7 +697,13 @@ pub fn render(text: &str, style: &PixelStyle, font: &Font) -> Result<RgbaImage, 
             (c[3] * 255.0).round() as u8,
         ]);
     }
-    Ok(RgbaImage { w, h, px })
+    Ok(RgbaImage {
+        w,
+        h,
+        left,
+        top,
+        px,
+    })
 }
 
 #[cfg(test)]
@@ -901,5 +1074,143 @@ mod tests {
                 .unwrap_err()
                 .contains("not a usable font")
         );
+    }
+
+    fn styled(change: impl Fn(&mut TextStyle)) -> TextStyle {
+        let mut s = TextStyle::new(0.1, [255; 4], None);
+        s.look.outline = Some(0.0);
+        change(&mut s);
+        s
+    }
+
+    /// A title drawn in a 1920x1080 frame: the image, its place and the text box.
+    fn draw(text: &str, style: &TextStyle) -> (RgbaImage, i64, i64, (i64, i64, u32, u32)) {
+        use cinecut_core::project::TitlePos::Bottom;
+        let (px, x, y, w, h) = title_layout(text, Bottom, style, &BOLD, (1920, 1080));
+        let img = render(text, &px, &BOLD).unwrap();
+        let at = (x - img.left as i64, y - img.top as i64);
+        (img, at.0, at.1, (x, y, w, h))
+    }
+
+    /// Alpha at a frame pixel.
+    fn alpha((img, x, y, _): &(RgbaImage, i64, i64, (i64, i64, u32, u32)), fx: i64, fy: i64) -> u8 {
+        let (px, py) = (fx - x, fy - y);
+        if px < 0 || py < 0 || px >= img.w as i64 || py >= img.h as i64 {
+            return 0;
+        }
+        img.get(px as u32, py as u32)[3]
+    }
+
+    #[test]
+    fn plain_letters_have_nothing_around_them() {
+        // "j" and "Й" reach out of the text box; nothing of them is cut.
+        let d = draw("jЙl", &styled(|_| {}));
+        let white =
+            d.0.px
+                .chunks_exact(4)
+                .all(|p| p[3] == 0 || p[..3] == [255; 3]);
+        assert!(white, "only the letters' own color");
+        let f = BOLD.open().unwrap();
+        let scale = PxScale::from(108.0);
+        let gap_x = d.3.0 + f.font.as_scaled(scale).h_advance(f.font.glyph_id('j')) as i64;
+        let empty = (d.2..d.2 + d.0.h as i64)
+            .filter(|&y| alpha(&d, gap_x, y) == 0)
+            .count();
+        assert_eq!(empty, d.0.h as usize, "nothing between the letters");
+        for (edge, clear) in [
+            ("left", (0..d.0.h).all(|y| d.0.get(0, y)[3] == 0)),
+            ("bottom", (0..d.0.w).all(|x| d.0.get(x, d.0.h - 1)[3] < 255)),
+        ] {
+            assert!(clear, "{edge} edge cuts a letter");
+        }
+    }
+
+    #[test]
+    fn a_shadow_fades_out_and_never_moves_the_letters() {
+        let text = "Привет, мир\nдва";
+        let plain = draw(text, &styled(|_| {}));
+        let soft = draw(text, &styled(|s| s.look.shadow = Some(Shadow::SOFT)));
+        assert_eq!(plain.3, soft.3, "the text box is the same");
+        // Every fully covered pixel of the letters is the same white pixel.
+        let (img, x, y, _) = &plain;
+        let mut letters = 0;
+        for py in 0..img.h {
+            for px in 0..img.w {
+                if img.get(px, py)[3] == 255 {
+                    let (sx, sy) = (x + px as i64 - soft.1, y + py as i64 - soft.2);
+                    assert_eq!(soft.0.get(sx as u32, sy as u32), [255; 4]);
+                    letters += 1;
+                }
+            }
+        }
+        assert!(letters > 1000);
+        // Outside the letters it is black, visible, and gone at every edge of the image.
+        let s = &soft.0;
+        let edges = (0..s.w)
+            .flat_map(|x| [(x, 0), (x, s.h - 1)])
+            .chain((0..s.h).flat_map(|y| [(0, y), (s.w - 1, y)]));
+        assert!(
+            edges.into_iter().all(|(x, y)| s.get(x, y)[3] <= 1),
+            "cut at an edge"
+        );
+        // Below the last baseline, going down from the middle of a letter: never darker again.
+        let (bx, by, bw, bh) = soft.3;
+        let column: Vec<u8> = (by + bh as i64 - 20..by + bh as i64 + 30)
+            .map(|y| alpha(&soft, bx + bw as i64 / 2, y))
+            .collect();
+        let top = column.iter().max().unwrap();
+        let from = column.iter().position(|a| a == top).unwrap();
+        assert!(*top > 20, "{column:?}");
+        assert!(
+            column[from..].windows(2).all(|w| w[1] <= w[0]),
+            "{column:?}"
+        );
+        assert!(
+            column[from..].windows(2).all(|w| w[0] - w[1] < 20),
+            "no hard step: {column:?}"
+        );
+    }
+
+    #[test]
+    fn boxes_have_round_corners_and_lines_their_distance() {
+        let boxed = |f: fn(&mut TextStyle)| {
+            draw(
+                "a\nb",
+                &styled(|s| {
+                    s.bg = Some([10, 20, 30, 200]);
+                    f(s)
+                }),
+            )
+        };
+        let sharp = boxed(|_| {});
+        let round = boxed(|s| s.look.radius = Some(0.25));
+        assert_eq!(sharp.3, round.3);
+        let (x, y, w, h) = round.3;
+        assert_eq!(
+            (alpha(&sharp, x, y), alpha(&round, x, y)),
+            (200, 0),
+            "corner"
+        );
+        for (px, py) in [(x + w as i64 / 2, y), (x, y + h as i64 / 2)] {
+            assert_eq!(alpha(&round, px, py), 200, "straight edges reach the box");
+        }
+        // Less padding makes the box smaller by twice the difference on each axis.
+        let tight = boxed(|s| s.look.padding = Some(0.1));
+        let less = (2.0f64 * 0.15 * 108.0).round() as i64;
+        assert!(
+            (w as i64 - tight.3.2 as i64 - less).abs() <= 1,
+            "{:?}",
+            tight.3
+        );
+        // Two lines at 1.5: half a line taller. The bottom edge stays at the margin.
+        let tall = boxed(|s| s.look.line_height = Some(1.5));
+        assert!(
+            (tall.3.3 as i64 - h as i64 - 54).abs() <= 2,
+            "{:?} {h}",
+            tall.3
+        );
+        assert_eq!(tall.3.1 + tall.3.3 as i64, y + h as i64);
+        let high = boxed(|s| s.look.margin = Some(0.3));
+        assert_eq!(high.3.1 + h as i64, 756, "bottom edge at 70% of 1080");
     }
 }
