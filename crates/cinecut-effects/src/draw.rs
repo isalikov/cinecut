@@ -5,6 +5,7 @@
 
 use crate::check::{self, Pre};
 use crate::cost;
+use crate::facts::{self, TreeFacts};
 use crate::library::{Fonts, INTER, Library};
 use crate::net;
 use resvg::tiny_skia;
@@ -48,7 +49,7 @@ pub(crate) struct Job<'a> {
 
 /// Checks everything that would make drawing `job` fail, without drawing.
 pub(crate) fn check(job: Job) -> Result<(), Fault> {
-    run(job, None).map(|_| ())
+    run(job, Want::Check).map(|_| ())
 }
 
 /// Draws `job` at `size`, into `buf` (its contents do not matter; it is resized). `at`: from the
@@ -59,7 +60,37 @@ pub(crate) fn render(
     at: Option<tiny_skia::Transform>,
     buf: Vec<u8>,
 ) -> Result<Vec<u8>, Fault> {
-    run(job, Some(Out { size, at, buf })).map(Option::unwrap_or_default)
+    match run(job, Want::Pixels(Out { size, at, buf }))? {
+        Got::Pixels(px) => Ok(px),
+        _ => Err(Fault::new("the drawing gave no pixels".into())),
+    }
+}
+
+/// The texts of `job` and whether it draws anything, without drawing (`facts.rs`). `at`: from
+/// the frame's units to the frame's pixels (the identity, or a drawn source's crop and fit);
+/// `visible`: where it can be seen there (x0, y0, x1, y1).
+pub(crate) fn facts(
+    job: Job,
+    at: tiny_skia::Transform,
+    visible: [f32; 4],
+) -> Result<TreeFacts, Fault> {
+    match run(job, Want::Facts(at, visible))? {
+        Got::Facts(f) => Ok(f),
+        _ => Err(Fault::new("the drawing gave no facts".into())),
+    }
+}
+
+/// What the drawing thread is asked for.
+enum Want {
+    Check,
+    Pixels(Out),
+    Facts(tiny_skia::Transform, [f32; 4]),
+}
+
+enum Got {
+    Checked,
+    Pixels(Vec<u8>),
+    Facts(TreeFacts),
 }
 
 /// Where a drawing goes.
@@ -69,9 +100,9 @@ struct Out {
     buf: Vec<u8>,
 }
 
-fn run(job: Job, out: Option<Out>) -> Result<Option<Vec<u8>>, Fault> {
+fn run(job: Job, want: Want) -> Result<Got, Fault> {
     let svg = job.svg;
-    let outcome = guarded(move || net::catch(|| work(job, out)));
+    let outcome = guarded(move || net::catch(|| work(job, want)));
     let (result, warnings) = outcome.map_err(|panic| {
         let start: String = svg.split_whitespace().collect::<Vec<_>>().join(" ");
         let start: String = start.chars().take(80).collect();
@@ -150,7 +181,7 @@ fn options(frame: (u32, u32)) -> Result<usvg::Options, Fault> {
 }
 
 /// The work on the drawing thread.
-fn work(job: Job, out: Option<Out>) -> Result<Option<Vec<u8>>, Fault> {
+fn work(job: Job, want: Want) -> Result<Got, Fault> {
     let doc = check::parse(job.svg)?;
     let (pre, rewrites) = check::check(&doc, job.library, job.frame)?;
     // What the renderer reads: the text itself, or with the rewrites the check asked for.
@@ -202,13 +233,21 @@ fn work(job: Job, out: Option<Out>) -> Result<Option<Vec<u8>>, Fault> {
     if let Some(p) = lost.lock().ok().and_then(|l| l.first().cloned()) {
         return Err(Fault::new(p));
     }
-    let Some(Out {
+    let Out {
         size: (w, h),
         at,
         mut buf,
-    }) = out
-    else {
-        return Ok(None);
+    } = match want {
+        Want::Check => return Ok(Got::Checked),
+        Want::Facts(at, visible) => {
+            return Ok(Got::Facts(facts::of_tree(
+                &tree,
+                job.svg,
+                at.pre_concat(fit),
+                visible,
+            )));
+        }
+        Want::Pixels(out) => out,
     };
     let size = tiny_skia::IntSize::from_wh(w, h)
         .ok_or_else(|| Fault::new(format!("cannot draw at {w}x{h} pixels")))?;
@@ -223,7 +262,7 @@ fn work(job: Job, out: Option<Out>) -> Result<Option<Vec<u8>>, Fault> {
         )
     });
     resvg::render(&tree, scale.pre_concat(fit), &mut pixmap.as_mut());
-    Ok(Some(pixmap.take()))
+    Ok(Got::Pixels(pixmap.take()))
 }
 
 /// Maps the drawing's size onto the frame as the root's `preserveAspectRatio` says (default:

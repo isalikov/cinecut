@@ -84,13 +84,7 @@ impl Walk<'_> {
                 usvg::Node::Image(i) => self.image(i, layers)?,
                 usvg::Node::Text(t) => {
                     if let Some((message, piece)) = text_problem(self.job.library, t) {
-                        let svg = self.job.svg;
-                        let byte = self.by_id(t.id()).or_else(|| {
-                            let piece = piece.filter(|p| !p.contains(['&', '<', '>']))?;
-                            svg.find(&format!(">{piece}"))
-                                .map(|b| b + 1)
-                                .or_else(|| svg.find(&piece))
-                        });
+                        let byte = text_byte(self.job.svg, t, piece);
                         return Err(Fault { byte, message });
                     }
                     self.group(t.flattened(), layers)?;
@@ -362,6 +356,32 @@ fn length(path: &resvg::tiny_skia::Path) -> f64 {
 
 /// What is wrong with the fonts of a text: a font that cannot draw it as asked, or characters
 /// it has no glyph for.
+/// The byte of the SVG text where a text is: its id, or `piece` (by default the start of its
+/// characters) after a `>`, or anywhere. `None` when it cannot be found, e.g. when it was written
+/// with entities.
+pub(crate) fn text_byte(svg: &str, t: &usvg::Text, piece: Option<String>) -> Option<usize> {
+    let id = t.id();
+    if !id.is_empty()
+        && let Some(b) = svg
+            .find(&format!("id=\"{id}\""))
+            .or_else(|| svg.find(&format!("id='{id}'")))
+    {
+        return Some(b);
+    }
+    let piece = piece.or_else(|| {
+        let first = t
+            .chunks()
+            .iter()
+            .map(|c| c.text().trim())
+            .find(|s| !s.is_empty())?;
+        Some(first.chars().take(24).collect())
+    });
+    let piece = piece.filter(|p| !p.is_empty() && !p.contains(['&', '<', '>']))?;
+    svg.find(&format!(">{piece}"))
+        .map(|b| b + 1)
+        .or_else(|| svg.find(&piece))
+}
+
 pub(crate) fn text_problem(lib: &Library, t: &usvg::Text) -> Option<(String, Option<String>)> {
     for chunk in t.chunks() {
         let text = chunk.text();

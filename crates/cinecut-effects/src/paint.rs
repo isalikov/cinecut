@@ -1,6 +1,7 @@
 //! Frames of an effect: its layers at a time, drawn and laid over each other.
 
 use crate::draw::{self, Fault, Job};
+use crate::facts::{Part, Shows, TextBox, TreeFacts};
 use crate::library::Library;
 use crate::limits;
 use crate::look::Baked;
@@ -160,7 +161,14 @@ pub(crate) struct Stack {
     fit: Fit,
     cache: Mutex<Cache>,
     spare: Mutex<Vec<Vec<u8>>>,
+    /// For facts: from the frame's units to the frame's pixels, and where they can be seen.
+    facts_at: (Transform, [f32; 4]),
+    /// Facts of the latest drawings, by their SVG text.
+    facts: Mutex<VecDeque<(Arc<str>, Arc<TreeFacts>)>>,
 }
+
+/// Facts of drawings kept per stack.
+const FACTS: usize = 16;
 
 /// Buffers kept for drawings that are not cached.
 const SPARE: usize = 2;
@@ -241,7 +249,117 @@ impl Stack {
                 entries: VecDeque::new(),
             }),
             spare: Mutex::new(Vec::new()),
+            facts_at: (
+                Transform::identity(),
+                [0.0, 0.0, frame.0 as f32, frame.1 as f32],
+            ),
+            facts: Mutex::new(VecDeque::new()),
         }
+    }
+
+    /// Where facts of its drawings lie in the frame: `at` maps the frame's units to the frame's
+    /// pixels, `visible` (x0, y0, x1, y1) is what can be seen of them.
+    pub fn facts_at(mut self, at: Transform, visible: [f32; 4]) -> Stack {
+        self.facts_at = (at, visible);
+        self
+    }
+
+    /// What its layers show, without drawing, and their visible texts. `picture`: `None` when
+    /// there is no picture (a drawn source), else whether the picture shows anything.
+    pub fn facts(
+        &self,
+        layers: &[Layer],
+        picture: Option<bool>,
+        effect: Option<usize>,
+    ) -> Result<(Part, Vec<TextBox>), FxError> {
+        let mut draws = false;
+        let mut changed = false;
+        let mut shown = 0;
+        let mut outside: Option<[f32; 4]> = None;
+        let mut texts = Vec::new();
+        for layer in layers {
+            if let LayerKind::Picture(i) = layer.kind
+                && i != 0
+            {
+                return Err(only_own_picture(&layer.place));
+            }
+            let mut opacity = 1.0;
+            let mut colours = false;
+            for op in &layer.ops {
+                match op {
+                    LayerOp::Opacity(k) => opacity *= k.clamp(0.0, 1.0),
+                    LayerOp::Grade(g) => colours |= !g.is_neutral(),
+                    LayerOp::Lut(l) => colours |= l.mix > 0.0,
+                }
+            }
+            if opacity <= 0.0 {
+                continue;
+            }
+            match &layer.kind {
+                LayerKind::Fill(rgba) => draws |= rgba[3] > 0,
+                LayerKind::Drawing(drawn) => {
+                    let f = self.tree_facts(drawn, &layer.place)?;
+                    draws |= f.draws;
+                    if let Some([x0, y0, x1, y1]) = f.outside {
+                        let o = outside.get_or_insert([x0, y0, x1, y1]);
+                        *o = [o[0].min(x0), o[1].min(y0), o[2].max(x1), o[3].max(y1)];
+                    }
+                    texts.extend(f.texts.iter().map(|t| {
+                        TextBox {
+                            rect: t.rect,
+                            font_px: t.font_px,
+                            text: t.text.clone(),
+                            effect,
+                            place: t
+                                .byte
+                                .map_or_else(|| layer.place.clone(), |b| drawn.locate(b)),
+                        }
+                    }));
+                }
+                LayerKind::Picture(_) => {
+                    if picture.is_none() {
+                        return Err(FxError::new(
+                            layer.place.clone(),
+                            "picture: this effect shows the clip's picture, and here there is none",
+                        ));
+                    }
+                    shown += 1;
+                    changed |= opacity < 1.0 || colours;
+                }
+            }
+        }
+        let shows = match picture {
+            _ if draws => Shows::Something,
+            None | Some(false) => Shows::Nothing,
+            Some(true) if shown == 0 => Shows::Nothing,
+            Some(true) if changed || shown > 1 => Shows::Something,
+            Some(true) => Shows::PictureOnly,
+        };
+        let outside = outside.map(|[x0, y0, x1, y1]| [x0, y0, x1 - x0, y1 - y0]);
+        Ok((Part { shows, outside }, texts))
+    }
+
+    /// Facts of one drawing, from the latest ones when its text came before.
+    fn tree_facts(&self, drawn: &Drawn, place: &Place) -> Result<Arc<TreeFacts>, FxError> {
+        if let Ok(cache) = self.facts.lock()
+            && let Some((_, f)) = cache.iter().find(|(svg, _)| **svg == *drawn.svg)
+        {
+            return Ok(f.clone());
+        }
+        let job = Job {
+            svg: &drawn.svg,
+            library: &self.library,
+            frame: self.frame,
+        };
+        let (at, visible) = self.facts_at;
+        let f = Arc::new(draw::facts(job, at, visible).map_err(|e| error(e, drawn, place))?);
+        if let Ok(mut cache) = self.facts.lock() {
+            if cache.len() >= FACTS {
+                cache.pop_front();
+            }
+            cache.push_back((Arc::from(drawn.svg.as_str()), f.clone()));
+        }
+        Ok(f)
     }
 
     /// The layers bottom first into `out` (overwritten), over nothing. `picture`: what a

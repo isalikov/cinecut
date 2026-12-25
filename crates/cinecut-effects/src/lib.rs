@@ -22,6 +22,7 @@ mod compose;
 mod cost;
 mod css;
 mod draw;
+mod facts;
 mod image;
 mod library;
 pub mod limits;
@@ -32,6 +33,9 @@ mod paint;
 pub mod yuv;
 
 pub use compose::{Composer, Picture};
+pub use facts::{
+    Facts, MAX_SAMPLES, Part, SAMPLES_PER_SECOND, Shows, TEXT_CHARS, TextBox, sample_frames,
+};
 pub use image::image_size;
 pub use library::Library;
 pub use paint::{Canvas, Painter, check, check_drawing, draw};

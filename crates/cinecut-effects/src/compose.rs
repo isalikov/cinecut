@@ -9,7 +9,12 @@
 //!   (overlays). Samples of footage that no layer touched are copied, not converted, so an effect
 //!   that only shows `picture` is bit-exact and one that draws a corner leaves the rest so.
 //! - Frames without footage whose layers are the same as the frame before are not drawn again.
+//!
+//! For lint (P12.5): [`Composer::facts`] reads a frame's texts and whether it shows anything
+//! from the parsed drawings, without drawing; [`Composer::luminance`] gives the brightness of
+//! frames drawn at the composer's (small) size over a neutral grey picture, for flashes.
 
+use crate::facts::{self, Facts, Shows, sample_frames};
 use crate::library::Library;
 use crate::paint::{Canvas, Fit, Looks, Stack, fault};
 use crate::yuv::{self, Planes, Rect, Touched};
@@ -17,6 +22,7 @@ use cinecut_core::effect::{DrawingSource, EffectDef};
 use cinecut_core::plan::Paint;
 use cinecut_core::time::{Rate, Time};
 use cinecut_lang::fx::{Bound, Effect, Files, FxError, Layer, Place, Stage};
+use cinecut_perception::video::Grid;
 use resvg::tiny_skia::Transform;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -35,6 +41,7 @@ pub struct Composer {
     size: (u32, u32),
     alpha: bool,
     fps: Rate,
+    clip_frames: i64,
     library: Arc<Library>,
     looks: Looks,
     /// A drawn source, or `None` for footage.
@@ -152,14 +159,27 @@ impl Composer {
                 };
                 let bound = effect.bind(&d.args, stage(frames))?;
                 // With effects, the source is cropped and fitted before them, like footage.
-                let fit = if paint.fx.is_empty() {
-                    Fit::Frame
+                let (fit, seen) = if paint.fx.is_empty() {
+                    (Fit::Frame, Fit::Frame)
                 } else {
-                    crop_fit(paint, frame, size)
+                    (crop_fit(paint, frame, size), crop_fit(paint, frame, frame))
+                };
+                let full = [0.0, 0.0, frame.0 as f32, frame.1 as f32];
+                let (at, visible) = match seen {
+                    Fit::Frame => (Transform::identity(), full),
+                    Fit::Placed { transform, clip } => (
+                        transform,
+                        [
+                            clip.x as f32,
+                            clip.y as f32,
+                            (clip.x + clip.w) as f32,
+                            (clip.y + clip.h) as f32,
+                        ],
+                    ),
                 };
                 Some(Source {
                     bound,
-                    stack: Stack::new(library.clone(), frame, size, fit),
+                    stack: Stack::new(library.clone(), frame, size, fit).facts_at(at, visible),
                     src_in: paint.src_in,
                     speed: paint.speed,
                     look: if paint.fx.is_empty() {
@@ -183,6 +203,7 @@ impl Composer {
             size,
             alpha,
             fps,
+            clip_frames: paint.clip_frames,
             looks: Looks::new(library.clone()),
             library,
             source,
@@ -231,18 +252,7 @@ impl Composer {
         };
         // The layers of every part of the frame, computed first: frames without footage whose
         // layers did not change are copied.
-        let k = self.fps.frames_to_time(n);
-        let mut all: Vec<Vec<Layer>> = Vec::with_capacity(self.effects.len() + 1);
-        if let Some(s) = &self.source {
-            let clock = s.src_in.saturating_add(s.speed.src(k));
-            all.push(s.bound.frame(clock, &*self.library)?);
-        }
-        for step in &self.effects {
-            all.push(
-                step.bound
-                    .frame(step.offset.saturating_add(k), &*self.library)?,
-            );
-        }
+        let all = self.layers(n)?;
         if footage.is_none()
             && let Ok(still) = self.still.lock()
             && let Some(still) = still.as_ref()
@@ -252,7 +262,8 @@ impl Composer {
             return Ok(());
         }
         let mut s = self.scratch();
-        let result = self.compose(&all, footage, &mut s, out);
+        let base = footage.map_or(Base::Drawn, Base::Footage);
+        let result = self.compose(&all, base, &mut s, out);
         if let Ok(mut pool) = self.pool.lock()
             && pool.len() < POOL
         {
@@ -268,6 +279,111 @@ impl Composer {
             });
         }
         Ok(())
+    }
+
+    /// The layers of the drawn source (if any) and of each effect at clip frame `n`.
+    fn layers(&self, n: i64) -> Result<Vec<Vec<Layer>>, FxError> {
+        let k = self.fps.frames_to_time(n);
+        let mut all: Vec<Vec<Layer>> = Vec::with_capacity(self.effects.len() + 1);
+        if let Some(s) = &self.source {
+            let clock = s.src_in.saturating_add(s.speed.src(k));
+            all.push(s.bound.frame(clock, &*self.library)?);
+        }
+        for step in &self.effects {
+            all.push(
+                step.bound
+                    .frame(step.offset.saturating_add(k), &*self.library)?,
+            );
+        }
+        Ok(all)
+    }
+
+    /// The frames lint looks at in this clip ([`sample_frames`]).
+    pub fn samples(&self) -> Vec<i64> {
+        sample_frames(self.clip_frames, self.fps)
+    }
+
+    /// The texts of clip frame `n` and what each part shows, read from the parsed drawings
+    /// without drawing. Boxes and sizes are in the pixels of the paint's frame (`paint.frame`),
+    /// whatever this composer's size; the overlay's own scale and position come after.
+    pub fn facts(&self, n: i64) -> Result<Facts, FxError> {
+        let all = self.layers(n)?;
+        let mut layers = all.iter();
+        let mut texts = Vec::new();
+        let source = match &self.source {
+            Some(s) => {
+                let first = layers.next().map_or(&[][..], Vec::as_slice);
+                let (part, t) = s.stack.facts(first, None, None)?;
+                texts.extend(t);
+                Some(part)
+            }
+            None => None,
+        };
+        // Whether the picture of the next effect shows anything.
+        let mut visible = source.as_ref().is_none_or(|p| p.shows != Shows::Nothing);
+        let mut effects = Vec::with_capacity(self.effects.len());
+        for (i, (step, layers)) in self.effects.iter().zip(layers).enumerate() {
+            let (part, t) = step.stack.facts(layers, Some(visible), Some(i))?;
+            texts.extend(t);
+            visible = part.shows != Shows::Nothing;
+            effects.push(part);
+        }
+        Ok(Facts {
+            texts,
+            source,
+            effects,
+        })
+    }
+
+    /// The frames of `frames` whose layers differ from the frame before (the first always):
+    /// only they can change the picture. A clip with fewer than eight of them in every second
+    /// cannot flash. Costs the evaluation of the layers, nothing is drawn.
+    pub fn changes(&self, frames: std::ops::Range<i64>) -> Result<Vec<i64>, FxError> {
+        let mut out = Vec::new();
+        let mut before: Option<Vec<Vec<Layer>>> = None;
+        for n in frames {
+            let all = self.layers(n)?;
+            if before.as_ref() != Some(&all) {
+                out.push(n);
+            }
+            before = Some(all);
+        }
+        Ok(out)
+    }
+
+    /// The brightness of clip frames `frames` for `perception::video::flashes`: each drawn at
+    /// this composer's size, over a neutral grey picture for footage (nothing is decoded), and
+    /// laid over black on V1 or over the same grey for an overlay. A frame whose layers are those
+    /// of the frame before is not drawn again.
+    pub fn luminance(&self, frames: std::ops::Range<i64>) -> Result<Vec<Grid>, FxError> {
+        let table = facts::linear_table();
+        let background = if self.alpha { [GREY; 3] } else { [0; 3] };
+        let base = if self.source.is_some() {
+            Base::Drawn
+        } else {
+            Base::Grey
+        };
+        let mut out: Vec<Grid> = Vec::new();
+        let mut before: Option<Vec<Vec<Layer>>> = None;
+        let mut s = self.scratch();
+        for n in frames {
+            let all = self.layers(n)?;
+            if let (Some(b), Some(last)) = (&before, out.last())
+                && *b == all
+            {
+                out.push(*last);
+                continue;
+            }
+            self.canvas(&all, base, &mut s, false)?;
+            out.push(facts::grid(&s.a.px, self.size, background, &table));
+            before = Some(all);
+        }
+        if let Ok(mut pool) = self.pool.lock()
+            && pool.len() < POOL
+        {
+            pool.push(s);
+        }
+        Ok(out)
     }
 
     fn scratch(&self) -> Scratch {
@@ -286,13 +402,49 @@ impl Composer {
     fn compose(
         &self,
         all: &[Vec<Layer>],
-        footage: Option<Picture>,
+        base: Base,
         s: &mut Scratch,
         out: &mut [u8],
     ) -> Result<(), FxError> {
+        self.canvas(all, base, s, true)?;
+        let keep = match &base {
+            Base::Footage(p) => Some((&p.planes, &s.touched)),
+            _ => None,
+        };
+        let done = if self.alpha {
+            yuv::to_yuva(&s.a, keep, out)
+        } else {
+            yuv::to_yuv(&s.a, keep, out)
+        };
+        done.map_err(fault)
+    }
+}
+
+/// What the first effect's picture is made from.
+#[derive(Clone, Copy)]
+enum Base<'a> {
+    /// The drawn source.
+    Drawn,
+    Footage(Picture<'a>),
+    /// A neutral grey frame in place of footage (lint).
+    Grey,
+}
+
+/// The encoded value of the neutral grey of lint's pictures.
+const GREY: u8 = 128;
+
+impl Composer {
+    /// The frame in RGBA into `s.a`. `touch`: mark what the effects change of footage.
+    fn canvas(
+        &self,
+        all: &[Vec<Layer>],
+        base: Base,
+        s: &mut Scratch,
+        touch: bool,
+    ) -> Result<(), FxError> {
         s.touched.clear();
         let mut layers = all.iter();
-        match (&self.source, footage) {
+        match (&self.source, base) {
             (Some(src), _) => {
                 let first = layers.next().map_or(&[][..], Vec::as_slice);
                 src.stack
@@ -301,28 +453,28 @@ impl Composer {
                     self.looks.look(look)?.apply(&mut s.a.px);
                 }
             }
-            (None, Some(p)) => {
+            (None, Base::Footage(p)) => {
                 yuv::to_rgba(&p.planes, p.inside, &mut s.a).map_err(fault)?;
             }
-            (None, None) => {}
+            (None, Base::Grey) => {
+                let (w, h) = self.size;
+                s.a.w = w;
+                s.a.h = h;
+                s.a.px.clear();
+                s.a.px.resize(w as usize * h as usize * 4, 255);
+                for p in s.a.px.as_chunks_mut::<4>().0 {
+                    *p = [GREY, GREY, GREY, 255];
+                }
+            }
+            (None, Base::Drawn) => {}
         }
         for (step, layers) in self.effects.iter().zip(layers) {
-            step.stack.compose(
-                layers,
-                Some(&s.a),
-                &mut s.b,
-                Some(&mut s.touched),
-                &self.looks,
-            )?;
+            let touched = if touch { Some(&mut s.touched) } else { None };
+            step.stack
+                .compose(layers, Some(&s.a), &mut s.b, touched, &self.looks)?;
             std::mem::swap(&mut s.a, &mut s.b);
         }
-        let keep = footage.as_ref().map(|p| (&p.planes, &s.touched));
-        let done = if self.alpha {
-            yuv::to_yuva(&s.a, keep, out)
-        } else {
-            yuv::to_yuv(&s.a, keep, out)
-        };
-        done.map_err(fault)
+        Ok(())
     }
 }
 

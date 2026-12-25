@@ -534,10 +534,287 @@ pub fn analyze(stats: &[FrameStat], duration: Time, params: &VideoParams) -> Vid
     }
 }
 
+/// The mean relative luminance of an 8x8 grid of cells of a frame, row by row, in linear light
+/// as WCAG defines it (sRGB transfer, BT.709 weights): what [`flashes`] reads.
+pub type Grid = [f32; 64];
+
+/// A change of relative luminance of at least this much is a transition (WCAG 2.3.1)...
+pub const FLASH_CHANGE: f32 = 0.10;
+/// ...when the darker of its two sides is below this.
+pub const FLASH_DARK: f32 = 0.80;
+/// More flashes (pairs of opposing transitions) than this in one second is flashing.
+pub const FLASHES_PER_SECOND: usize = 3;
+/// Cells of one 3x3 block that must flash in the same second: 7 cells are 11 % of the frame,
+/// the area WCAG names (25 % of 10 degrees of view, 341x256 pixels of a 1024x768 screen).
+pub const FLASH_CELLS: usize = 7;
+
+/// Where a picture flashes: frames `first..=last` of the series, and the most flashes one cell
+/// of the flashing area made within one second there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Flashing {
+    pub first: usize,
+    pub last: usize,
+    pub flashes: usize,
+}
+
+/// Flashes over consecutive frames at `fps` (WCAG 2.3.1, general flashes): in some second, at
+/// least [`FLASH_CELLS`] cells of one 3x3 block each make more than [`FLASHES_PER_SECOND`]
+/// flashes. Each cell is followed on its own: its brightness turns where it has moved by at
+/// least [`FLASH_CHANGE`] since the last turn, and a move counts when its darker end is below
+/// [`FLASH_DARK`]; a move happens at the frame that reaches its end. Saturated red flashes are
+/// not judged. Overlapping seconds are merged.
+pub fn flashes(grids: &[Grid], fps: cinecut_core::Rate) -> Vec<Flashing> {
+    let n = grids.len();
+    if n < 2 || fps.num == 0 || fps.den == 0 {
+        return Vec::new();
+    }
+    // Frames of one second after a frame f: f + d with d * den < num.
+    let second = (fps.num as usize).div_ceil(fps.den as usize);
+    let moves: Vec<Vec<usize>> = (0..64)
+        .map(|c| transitions(grids.iter().map(|g| g[c])))
+        .collect();
+    // Prefix counts per cell: moves before frame k.
+    let before: Vec<Vec<u32>> = moves
+        .iter()
+        .map(|m| {
+            let mut p = vec![0u32; n + 1];
+            for &k in m {
+                p[k + 1] += 1;
+            }
+            for k in 0..n {
+                p[k + 1] += p[k];
+            }
+            p
+        })
+        .collect();
+    // Seconds start where some cell moves.
+    let mut starts: Vec<usize> = moves.iter().flatten().copied().collect();
+    starts.sort_unstable();
+    starts.dedup();
+    let enough = 2 * (FLASHES_PER_SECOND as u32 + 1);
+    let mut out: Vec<Flashing> = Vec::new();
+    for f in starts {
+        let end = (f + second).min(n);
+        let count = |c: usize| before[c][end] - before[c][f];
+        let mut found: Option<(u32, usize)> = None;
+        for by in 0..6 {
+            for bx in 0..6 {
+                let cells = (0..9).map(|i| (by + i / 3) * 8 + bx + i % 3);
+                let flashing: Vec<usize> = cells.filter(|&c| count(c) >= enough).collect();
+                if flashing.len() < FLASH_CELLS {
+                    continue;
+                }
+                let most = flashing.iter().map(|&c| count(c)).max().unwrap_or(0);
+                // Moves are in order: the last one of the second.
+                let last = flashing
+                    .iter()
+                    .filter_map(|&c| {
+                        let m = &moves[c];
+                        m.get(m.partition_point(|&k| k < end).checked_sub(1)?)
+                            .copied()
+                    })
+                    .max()
+                    .unwrap_or(f);
+                found = Some(match found {
+                    Some((m, l)) => (m.max(most), l.max(last)),
+                    None => (most, last),
+                });
+            }
+        }
+        let Some((most, last)) = found else { continue };
+        let flashes = most as usize / 2;
+        match out.last_mut() {
+            Some(prev) if f <= prev.last => {
+                prev.last = prev.last.max(last);
+                prev.flashes = prev.flashes.max(flashes);
+            }
+            _ => out.push(Flashing {
+                first: f,
+                last,
+                flashes,
+            }),
+        }
+    }
+    out
+}
+
+/// The frames where the brightness of one cell completes a move that counts (see [`flashes`]).
+fn transitions(series: impl Iterator<Item = f32>) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut series = series.enumerate();
+    let Some((_, first)) = series.next() else {
+        return out;
+    };
+    let mut count = |from: f32, to: f32, at: usize| {
+        if from.min(to) < FLASH_DARK {
+            out.push(at);
+        }
+    };
+    // Before the first move: the lowest and highest so far. Then the extreme being extended
+    // (rising: the highest since the last turn; falling: the lowest) and where the move began.
+    let (mut lo, mut lo_at, mut hi, mut hi_at) = (first, 0, first, 0);
+    let mut rising: Option<bool> = None;
+    let (mut from, mut ext, mut ext_at) = (first, first, 0);
+    for (k, v) in series {
+        match rising {
+            None => {
+                if v < lo {
+                    (lo, lo_at) = (v, k);
+                }
+                if v > hi {
+                    (hi, hi_at) = (v, k);
+                }
+                if hi - lo >= FLASH_CHANGE {
+                    let up = lo_at < hi_at;
+                    rising = Some(up);
+                    (from, ext, ext_at) = if up { (lo, hi, hi_at) } else { (hi, lo, lo_at) };
+                }
+            }
+            Some(up) => {
+                let further = if up { v > ext } else { v < ext };
+                if further {
+                    (ext, ext_at) = (v, k);
+                } else if (ext - v).abs() >= FLASH_CHANGE {
+                    count(from, ext, ext_at);
+                    rising = Some(!up);
+                    (from, ext, ext_at) = (ext, v, k);
+                }
+            }
+        }
+    }
+    if rising.is_some() {
+        count(from, ext, ext_at);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use cinecut_core::Rate;
+
+    /// Grids where the cells in `cells` take `level(k)` at frame k and the rest stay at 0.2.
+    fn series(n: usize, cells: &[usize], level: impl Fn(usize) -> f32) -> Vec<Grid> {
+        (0..n)
+            .map(|k| {
+                let mut g = [0.2f32; 64];
+                for &c in cells {
+                    g[c] = level(k);
+                }
+                g
+            })
+            .collect()
+    }
+
+    /// Dark (0.1) until the first switch, then bright (0.9) and dark in turn at each switch.
+    fn switches(at: &'static [usize]) -> impl Fn(usize) -> f32 {
+        move |k| {
+            if at.iter().filter(|&&s| s <= k).count() % 2 == 1 {
+                0.9
+            } else {
+                0.1
+            }
+        }
+    }
+
+    /// A square wave of `hz` full cycles a second at `fps`, starting dark.
+    fn blink(hz: f64, fps: Rate) -> impl Fn(usize) -> f32 {
+        move |k| {
+            let t = k as f64 * f64::from(fps.den) / f64::from(fps.num);
+            if (t * hz * 2.0).floor() as i64 % 2 == 1 {
+                0.9
+            } else {
+                0.1
+            }
+        }
+    }
+
+    const ALL: [usize; 64] = {
+        let mut a = [0usize; 64];
+        let mut i = 0;
+        while i < 64 {
+            a[i] = i;
+            i += 1;
+        }
+        a
+    };
+
+    #[test]
+    fn three_flashes_in_a_second_are_allowed_and_four_are_not() {
+        let fps = Rate { num: 25, den: 1 };
+        // Six moves (three flashes) within frames 5..=25, then steady.
+        let three = series(75, &ALL, switches(&[5, 9, 13, 17, 21, 25]));
+        assert!(flashes(&three, fps).is_empty());
+        // Eight moves (four flashes) within frames 5..=26: less than a second.
+        let four = series(75, &ALL, switches(&[5, 8, 11, 14, 17, 20, 23, 26]));
+        assert_eq!(
+            flashes(&four, fps),
+            vec![Flashing {
+                first: 5,
+                last: 26,
+                flashes: 4
+            }]
+        );
+        // Eight moves whose first and last are exactly one second apart: not in one second.
+        let spread = series(75, &ALL, switches(&[5, 8, 12, 15, 19, 22, 26, 30]));
+        assert!(flashes(&spread, fps).is_empty());
+    }
+
+    #[test]
+    fn slow_and_small_changes_are_not_flashes() {
+        let fps = Rate { num: 25, den: 1 };
+        // A fade from black to white over two seconds is one move.
+        let fade = series(50, &ALL, |k| k as f32 / 49.0);
+        assert!(flashes(&fade, fps).is_empty());
+        assert_eq!(transitions(fade.iter().map(|g| g[0])), vec![49]);
+        // Changes of 0.09 at 10 Hz are no moves at all.
+        let small = series(50, &ALL, |k| if (k / 2) % 2 == 0 { 0.30 } else { 0.39 });
+        assert!(transitions(small.iter().map(|g| g[0])).is_empty());
+        assert!(flashes(&small, fps).is_empty());
+        // Between bright and brighter (the darker side above 0.8) nothing counts.
+        let bright = series(50, &ALL, |k| if (k / 2) % 2 == 0 { 0.85 } else { 1.0 });
+        assert!(transitions(bright.iter().map(|g| g[0])).is_empty());
+        assert!(flashes(&bright, fps).is_empty());
+    }
+
+    #[test]
+    fn small_areas_do_not_flash() {
+        let fps = Rate { num: 25, den: 1 };
+        // The blinking dot of a viewfinder: one cell at 1 Hz.
+        assert!(flashes(&series(250, &[9], blink(1.0, fps)), fps).is_empty());
+        // Even fast, one cell is too small.
+        assert!(flashes(&series(250, &[9], blink(8.0, fps)), fps).is_empty());
+        // Seven cells of a 3x3 block are enough, six are not.
+        let block = [0, 1, 2, 8, 9, 10, 16, 17, 18];
+        assert!(!flashes(&series(250, &block[..7], blink(5.0, fps)), fps).is_empty());
+        assert!(flashes(&series(250, &block[..6], blink(5.0, fps)), fps).is_empty());
+        // Seven cells spread over the frame are not one area.
+        let spread = [0, 7, 27, 36, 56, 63, 31];
+        assert!(flashes(&series(250, &spread, blink(5.0, fps)), fps).is_empty());
+    }
+
+    #[test]
+    fn blinking_at_three_and_four_a_second_at_every_rate() {
+        for fps in [
+            Rate { num: 24, den: 1 },
+            Rate { num: 25, den: 1 },
+            Rate {
+                num: 30_000,
+                den: 1_001,
+            },
+            Rate { num: 60, den: 1 },
+        ] {
+            let frames = (10 * fps.num / fps.den) as usize;
+            let three = series(frames, &ALL, blink(3.0, fps));
+            assert!(flashes(&three, fps).is_empty(), "3 Hz at {fps:?}");
+            let four = series(frames, &ALL, blink(4.0, fps));
+            let found = flashes(&four, fps);
+            assert_eq!(found.len(), 1, "4 Hz at {fps:?}: {found:?}");
+            assert_eq!(found[0].flashes, 4, "4 Hz at {fps:?}");
+            assert!(found[0].first <= fps.num as usize / fps.den as usize / 4 + 1);
+            assert!(found[0].last >= frames - fps.num as usize / fps.den as usize / 4 - 1);
+        }
+    }
 
     const W: usize = 64;
     const H: usize = 36;
