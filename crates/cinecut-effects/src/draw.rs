@@ -113,10 +113,36 @@ fn run(job: Job, want: Want) -> Result<Got, Fault> {
         ))
     })?;
     let drawn = result?;
-    if let Some(w) = warnings.iter().find(|w| !follows_from_zero(w)) {
+    if let Some(w) = warnings
+        .iter()
+        .find(|w| !follows_from_zero(w) && !below_a_pixel(w))
+    {
         return Err(warning(svg, w));
     }
     Ok(drawn)
+}
+
+/// Warnings of `tiny-skia` about what is too small or too thin to be seen where it is drawn, or
+/// what the SVG rules do not draw. Whether most of them come depends on the size a frame is drawn
+/// at, which must not decide whether it can be drawn; none leaves out anything that could be
+/// seen there, so they are no error:
+/// - a fill, clip or mask whose width or height is under 1/4096 of a pixel (no area);
+/// - a stroke with butt caps all of whose segments are shorter than 1/16384 of a pixel, or a
+///   dashed one of length 0 (the SVG rules do not stroke a subpath of length 0 with butt caps;
+///   round and square caps are drawn, and a dashed one is refused by `cost.rs`);
+/// - a picture or a pattern whose transform cannot be inverted there: a picture smaller than
+///   about 0.004 square pixels in all, or a transform the SVG rules do not draw (a pattern tile
+///   under one pixel of the frame is refused by `cost.rs`);
+/// - a gradient squeezed under about 1/250000 of a pixel with a rotation or a skew.
+fn below_a_pixel(w: &str) -> bool {
+    const BELOW: [&str; 5] = [
+        "empty paths and horizontal/vertical lines cannot be filled",
+        "path stroking failed",
+        "path dashing failed",
+        "failed to invert a pattern transform. Nothing will be rendered",
+        "failed to invert a gradient transform. Nothing will be rendered",
+    ];
+    BELOW.contains(&w)
 }
 
 /// Warnings about sizes that are zero or less: the shape, picture or effect is invisible by its

@@ -208,6 +208,46 @@ timeline(card)
 }
 
 #[test]
+fn dust_too_small_to_see_never_stops_an_export() {
+    let Some((dir, mut e)) = footage("dust") else {
+        return;
+    };
+    // An old print's dust over 100 frames: specks of random sizes, and one of r=0.0003 every
+    // third frame, far under a pixel in the lint's frames of 160 px (it stopped the export).
+    let text = eval(
+        &mut e,
+        r##"project(fps=25, size=(640,360))
+leader = draw("""<svg viewBox="0 0 {w} {h}">
+<rect width="{w}" height="{h}" fill="#222"/>
+<circle cx="{w / 2}" cy="{h / 2}" r="{0.0003 * mod(frame, 3)}" fill="#fff"/>
+{for k in range(12)}<circle cx="{w * random(k, frame, 1)}" cy="{h * random(k, frame, 2)}" r="{h * 0.004 * random(k, frame, 3)}" fill="#fff" opacity="0.8"/>{end}
+</svg>""", dur=4s)
+timeline(leader)
+"##,
+    );
+    assert!(!text.contains("BAD_EFFECT"), "{text}");
+    let l = lint(&mut e);
+    assert!(with(&l, "BAD_EFFECT").is_empty(), "{l}");
+    assert!(with(&l, "FLASHING").is_empty(), "{l}");
+    assert_eq!(
+        e.lint_work().grids,
+        100,
+        "every frame was drawn for flashes"
+    );
+    let out = dir.join("out.mp4");
+    let r = e.export(
+        &ExportReq {
+            kind: Some("final".into()),
+            out: Some(out.to_string_lossy().into_owned()),
+            ..ExportReq::default()
+        },
+        &CancelToken::new(),
+    );
+    assert!(r.ok && !r.text.contains("BAD_EFFECT"), "{}", r.text);
+    assert!(out.is_file());
+}
+
+#[test]
 fn a_cancelled_lint_keeps_no_answer() {
     let dir = dir_for("cancel");
     let mut e = engine(&dir);

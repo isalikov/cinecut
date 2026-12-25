@@ -19,6 +19,10 @@ struct Walk<'a> {
     work: f64,
     dashes: f64,
     image_pixels: u64,
+    /// How far from the frame a shape that crosses it may reach (frame pixels).
+    far: f64,
+    /// Inside a pattern tile or a nested picture, whose units are not the drawing's.
+    nested: usize,
 }
 
 /// Checks the parsed drawing against the limits and the fonts. `fit`: from the drawing's
@@ -33,6 +37,8 @@ pub(crate) fn check(tree: &usvg::Tree, job: Job, fit: Transform) -> Result<(), F
         work: 0.0,
         dashes: 0.0,
         image_pixels: 0,
+        far: w.max(h) * limits::FAR_FRAMES,
+        nested: 0,
     };
     walk.group(tree.root(), 0)
 }
@@ -233,6 +239,20 @@ impl Walk<'_> {
     }
 
     fn path(&mut self, p: &usvg::Path, layers: usize) -> Result<(), Fault> {
+        self.not_far(p.id(), p.abs_stroke_bounding_box().or(p.abs_bounding_box()))?;
+        if let Some(s) = p.stroke()
+            && s.dasharray().is_some()
+            && s.linecap() != usvg::LineCap::Butt
+            && without_length(p.data())
+        {
+            return Err(self.fault(
+                p.id(),
+                "a dashed stroke with round or square caps on a path of length 0: the renderer \
+                 cannot dash it and would leave its caps out; draw it without dashes while its \
+                 length is 0, or with butt caps"
+                    .into(),
+            ));
+        }
         let paints = [p.fill().map(|f| f.paint()), p.stroke().map(|s| s.paint())];
         for paint in paints.into_iter().flatten() {
             if let usvg::Paint::Pattern(pattern) = paint {
@@ -255,6 +275,38 @@ impl Walk<'_> {
                     ));
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// A shape that crosses the frame and reaches farther than [`limits::FAR_FRAMES`] frame
+    /// sides from it (`bounds` in the drawing's units). One wholly beyond is never drawn.
+    fn not_far(&self, id: &str, bounds: Option<usvg::Rect>) -> Result<(), Fault> {
+        let Some(r) = bounds.and_then(|b| b.transform(self.fit)) else {
+            return Ok(());
+        };
+        if self.nested > 0 {
+            return Ok(());
+        }
+        let far = self.far;
+        let (l, t, rr, b) = (
+            f64::from(r.left()),
+            f64::from(r.top()),
+            f64::from(r.right()),
+            f64::from(r.bottom()),
+        );
+        let crosses = l < far && rr > -far && t < far && b > -far;
+        let reach = l.abs().max(t.abs()).max(rr.abs()).max(b.abs());
+        if crosses && reach > far {
+            return Err(self.fault(
+                id,
+                format!(
+                    "a shape here reaches {reach:.1e} pixels from the frame and crosses it; the \
+                     renderer cannot draw that far: keep its coordinates within {far:.0} pixels \
+                     ({:.0} frame sides)",
+                    limits::FAR_FRAMES
+                ),
+            ));
         }
         Ok(())
     }
@@ -294,10 +346,14 @@ impl Walk<'_> {
                 ),
             ));
         }
-        self.group(pattern.root(), layers + 1)
+        self.nested += 1;
+        let inside = self.group(pattern.root(), layers + 1);
+        self.nested -= 1;
+        inside
     }
 
     fn image(&mut self, i: &usvg::Image, layers: usize) -> Result<(), Fault> {
+        self.not_far(i.id(), Some(i.abs_bounding_box()))?;
         match i.kind() {
             usvg::ImageKind::PNG(data) => {
                 let size = crate::image::image_size(data).unwrap_or((0, 0));
@@ -315,11 +371,34 @@ impl Walk<'_> {
                     ));
                 }
             }
-            usvg::ImageKind::SVG(tree) => self.group(tree.root(), layers + 1)?,
+            usvg::ImageKind::SVG(tree) => {
+                self.nested += 1;
+                let inside = self.group(tree.root(), layers + 1);
+                self.nested -= 1;
+                inside?;
+            }
             _ => {}
         }
         Ok(())
     }
+}
+
+/// Whether every subpath of `path` stays on its first point (a path of length 0).
+fn without_length(path: &resvg::tiny_skia::Path) -> bool {
+    let mut start = None;
+    path.segments().all(|seg| {
+        let points: &[resvg::tiny_skia::Point] = match &seg {
+            PathSegment::MoveTo(p) => {
+                start = Some(*p);
+                return true;
+            }
+            PathSegment::LineTo(p) => &[*p],
+            PathSegment::QuadTo(a, p) => &[*a, *p],
+            PathSegment::CubicTo(a, b, p) => &[*a, *b, *p],
+            PathSegment::Close => return true,
+        };
+        points.iter().all(|p| Some(*p) == start)
+    })
 }
 
 /// A length that is at least the path's: lines exactly, curves by their control polygon.
