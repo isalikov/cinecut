@@ -606,7 +606,7 @@ import("packs/news.cine")                                     # effect definitio
   files through `FsPolicy`. References to files or URLs inside an SVG are refused; images come in
   as parameters. tiny-skia pixels are premultiplied, overlays expect straight alpha.
 - Picture operations are Cinecut's own arithmetic on RGBA frames in encoded BT.709 (as D5, D16,
-  D30), not FFmpeg filters: equal on every FFmpeg, any parameter can follow time, testable without
+  D30; the pipes carry 4:2:0, D46), not FFmpeg filters: equal on every FFmpeg, any parameter can follow time, testable without
   FFmpeg. Filter strings from an agent are never accepted.
 - Baking: FFmpeg decodes the clip (after speed, rate and look) into a pipe, frames are computed on
   several threads, a second FFmpeg writes an intra-only intermediate at the render's fitted size,
@@ -623,15 +623,10 @@ tied to its version); raw FFmpeg filter strings (unsafe, differ between versions
 script language (a second language; reconsider only if expressions and loops prove too weak); GPU
 shaders (differ between machines).
 
-- [ ] **P12.1 Measure, then decide.** A scratch crate, nothing merged. (a) ms per 1080p frame,
-  parsing included, for a viewfinder, a card with 12 animated words, a name plate with a shadow and
-  a full-frame blur; (b) growth of the stripped release binary; (c) frames per second of decode →
-  pipe → identity → pipe → encode at 1080p and 2160p; (d) MB per second of intermediates for
-  handheld footage and for drawings (FFV1, qtrle, near-lossless H.264); (e) minimum Rust, licences,
-  musl and Windows. Gate: drawing and pipe at 30 fps or more at 1080p, binary at most 4 MB larger.
-  If resvg fails: tiny-skia with a small shape vocabulary under the same model, after asking the
-  owner. If intermediates of long clips are too large: bounded chunks, deleted after use. Record
-  the numbers as decision D46.
+- [x] **P12.1 Measure, then decide.** Done; numbers and choices in D46. Gates met: drawing 36 to 990
+  fps on one thread, pipe → drawing → pipe 149 to 414 fps at 1080p (gate 30; with real 2.7K HEVC the
+  decoder is the limit, 21 to 26 fps, as it is without effects), binary +3.0 MB (gate 4). resvg with `text` and `raster-images`; 4:2:0 frames in the pipes with our own conversion,
+  untouched samples copied; FFV1 intermediates; minimum Rust stays 1.89.
 - [ ] **P12.2 Expressions over time.** Comparisons, `and`/`or`/`not`, `%`, `if(c, a, b)`; `min max
   abs floor ceil round sqrt pow sin cos clamp lerp`; `ease ease_in ease_out` with the curves of
   keyframes, `keys([(t, v, ease)...])`, `blink`, `random(seed)`, `noise(x, seed)`; `mix` of colours;
