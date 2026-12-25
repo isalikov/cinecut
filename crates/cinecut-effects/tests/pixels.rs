@@ -300,6 +300,37 @@ fn a_root_without_viewbox_is_the_frame() {
     }
 }
 
+/// Figures of Inter have their own widths, and the renderer applies no OpenType features. The
+/// way the check's message gives, one x per character centred, keeps a running timecode in its
+/// place: the columns right of a changed digit stay the same.
+#[test]
+fn a_running_number_keeps_its_place_with_one_x_per_character() {
+    let lib = Arc::new(Library::new());
+    // The pixels right of column `from` at time `at`.
+    let tail = |body: &str, at: Time, from: usize| {
+        let source = format!("effect tc() {{\n  draw(\"\"\"<svg>{body}</svg>\"\"\")\n}}");
+        let p = painter(&source, lib.clone(), FRAME);
+        let mut c = Canvas::new(FRAME.0, FRAME.1);
+        p.paint(at, &mut c).unwrap();
+        let w = FRAME.0 as usize * 4;
+        c.px.chunks(w)
+            .flat_map(|r| r[from * 4..].to_vec())
+            .collect::<Vec<u8>>()
+    };
+    // "00:00:00:00" and "00:00:01:00": only the 8th character changes, from 0 to 1.
+    let (zero, one) = (Time::ZERO, seconds(1.0));
+    let placed = r##"<text x="{for i in range(11)}{100 + 18 * i} {end}" y="100" font-size="24" text-anchor="middle" fill="#fff">{timecode(t)}</text>"##;
+    // The 8th character is centred at 226, the 9th at 244.
+    assert!(tail(placed, zero, 236) == tail(placed, one, 236));
+    assert!(
+        tail(placed, zero, 0) != tail(placed, one, 0),
+        "the digit changed"
+    );
+    // Without it, the characters after the narrower 1 move left.
+    let plain = r##"<text x="100" y="100" font-size="24" fill="#fff">{timecode(t)}</text>"##;
+    assert!(tail(plain, zero, 190) != tail(plain, one, 190));
+}
+
 #[test]
 fn every_thread_draws_the_same_bytes() {
     let lib = Arc::new(library());

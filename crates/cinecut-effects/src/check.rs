@@ -27,6 +27,29 @@ pub(crate) struct Pre {
     pub view_box: bool,
 }
 
+/// A change to the SVG text before the renderer reads it: bytes `start..end` become `text`.
+/// Only for what the renderer's CSS reader would cut short and that has an exact equivalent
+/// (a colour function inside a filter function becomes `#rrggbbaa`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Rewrite {
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
+}
+
+/// The SVG text with `rewrites` (sorted, not overlapping) applied.
+pub(crate) fn rewritten(svg: &str, rewrites: &[Rewrite]) -> String {
+    let mut out = String::with_capacity(svg.len());
+    let mut at = 0;
+    for r in rewrites {
+        out.push_str(&svg[at..r.start]);
+        out.push_str(&r.text);
+        at = r.end;
+    }
+    out.push_str(&svg[at..]);
+    out
+}
+
 /// Parses the XML: no DTD (and so no entity definitions), a bounded number of nodes.
 pub(crate) fn parse(svg: &str) -> Result<Document<'_>, Fault> {
     if svg.len() > limits::SVG_BYTES {
@@ -189,6 +212,9 @@ enum Visit {
 struct Checker<'a, 'i> {
     lib: &'a Library,
     frame: (u32, u32),
+    /// The SVG text.
+    source: &'i str,
+    rewrites: Vec<Rewrite>,
     ids: HashMap<&'a str, Node<'a, 'i>>,
     refs: Vec<Ref<'a>>,
     /// Characters of each `<text>`, and the vertices of each shape.
@@ -198,12 +224,13 @@ struct Checker<'a, 'i> {
     css_refs: HashMap<NodeId, Vec<(&'a str, Want)>>,
 }
 
-/// Checks the document. `frame`: the project's frame, the drawing's units.
+/// Checks the document. `frame`: the project's frame, the drawing's units. Also returns the
+/// changes the text needs before the renderer reads it, sorted.
 pub(crate) fn check<'a, 'i>(
     doc: &'a Document<'i>,
     lib: &'a Library,
     frame: (u32, u32),
-) -> Result<Pre, Fault> {
+) -> Result<(Pre, Vec<Rewrite>), Fault> {
     let root = doc.root_element();
     if root.tag_name().name() != "svg" || !svg_namespace(root) {
         return Err(Fault::at(
@@ -217,6 +244,8 @@ pub(crate) fn check<'a, 'i>(
     let mut c = Checker {
         lib,
         frame,
+        source: doc.input_text(),
+        rewrites: Vec::new(),
         ids: HashMap::new(),
         refs: Vec::new(),
         chars: HashMap::new(),
@@ -258,7 +287,20 @@ pub(crate) fn check<'a, 'i>(
             limits::ALL_TEXT_CHARS
         )));
     }
-    c.root_size(root)
+    let pre = c.root_size(root)?;
+    let mut rewrites = std::mem::take(&mut c.rewrites);
+    rewrites.sort_by_key(|r| r.start);
+    rewrites.dedup();
+    Ok((pre, rewrites))
+}
+
+/// A colour as `#rrggbb`, or `#rrggbbaa` when it is not opaque: the same 8-bit values.
+fn hex(c: svgtypes::Color) -> String {
+    let mut s = format!("#{:02x}{:02x}{:02x}", c.red, c.green, c.blue);
+    if c.alpha != 255 {
+        s.push_str(&format!("{:02x}", c.alpha));
+    }
+    s
 }
 
 fn svg_namespace(n: Node) -> bool {
@@ -527,7 +569,39 @@ impl<'a, 'i> Checker<'a, 'i> {
                     .to_string(),
             ));
         }
-        self.value(d.name, spec, d.value, d.value_at, node)
+        self.value(d.name, spec, d.value, d.value_at, node)?;
+        self.nested(d)
+    }
+
+    /// The renderer's CSS reader ends a function at its first `)`, so a function inside a
+    /// function (`drop-shadow(… rgba(0,0,0,.5))`) would lose the rest of the value and every
+    /// declaration after it. A colour has an exact equivalent without parentheses, so it is
+    /// rewritten; anything else is an error.
+    fn nested(&mut self, d: &css::Decl<'a>) -> Result<(), Fault> {
+        for (start, end) in css::nested_functions(d.value) {
+            let inner = &d.value[start..end];
+            let at = d.value_at + start;
+            let same_bytes = self.source.get(at..at + inner.len()) == Some(inner);
+            match svgtypes::Color::from_str(inner) {
+                Ok(c) if same_bytes => self.rewrites.push(Rewrite {
+                    start: at,
+                    end: at + inner.len(),
+                    text: hex(c),
+                }),
+                _ => {
+                    return Err(Fault::at(
+                        at,
+                        format!(
+                            "{inner} is a function inside a function, which CSS in drawings \
+                             cuts short at its first ')'; write {}=\"{}\" as an attribute of the \
+                             element instead",
+                            d.name, d.value
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Checks a value of an attribute or property.
@@ -867,7 +941,9 @@ impl<'a, 'i> Checker<'a, 'i> {
                 ));
             }
         };
-        for f in families {
+        // The first family draws: by CSS the others are used only when it is not there, and a
+        // missing glyph is an error of its own.
+        if let Some(f) = families.into_iter().next() {
             match f {
                 svgtypes::FontFamily::Named(n) if self.lib.knows_family(&n) => {}
                 svgtypes::FontFamily::Named(n) => {

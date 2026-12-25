@@ -747,11 +747,15 @@ pub(crate) fn refused_attribute(name: &str) -> Option<&'static str> {
         "enable-background" => "filters cannot read the picture behind them",
         "clip" => "clip is obsolete and not drawn; use clip-path",
         "color-profile" | "color-rendering" => "colour management is not applied",
-        "font-feature-settings"
-        | "font-variant-caps"
+        "font-feature-settings" | "font-variant-numeric" => {
+            "the renderer applies no OpenType features (only small caps and kerning), so figures \
+             keep their own widths and a running number moves sideways. Centre each character on \
+             its own x instead: <text x=\"{for i in range(11)}{100 + 18 * i} {end}\" \
+             text-anchor=\"middle\">{timecode(t)}</text>"
+        }
+        "font-variant-caps"
         | "font-variant-east-asian"
         | "font-variant-ligatures"
-        | "font-variant-numeric"
         | "font-variant-position"
         | "font-size-adjust"
         | "font-synthesis"

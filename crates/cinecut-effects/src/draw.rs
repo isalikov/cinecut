@@ -152,7 +152,14 @@ fn options(frame: (u32, u32)) -> Result<usvg::Options, Fault> {
 /// The work on the drawing thread.
 fn work(job: Job, out: Option<Out>) -> Result<Option<Vec<u8>>, Fault> {
     let doc = check::parse(job.svg)?;
-    let pre = check::check(&doc, job.library, job.frame)?;
+    let (pre, rewrites) = check::check(&doc, job.library, job.frame)?;
+    // What the renderer reads: the text itself, or with the rewrites the check asked for.
+    let fixed = (!rewrites.is_empty()).then(|| check::rewritten(job.svg, &rewrites));
+    let fixed_doc = match &fixed {
+        Some(text) => Some(check::parse(text)?),
+        None => None,
+    };
+    let doc = fixed_doc.as_ref().unwrap_or(&doc);
     let fonts = Fonts::new(job.library);
     let lost: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let note = |s: String| {
@@ -177,7 +184,7 @@ fn work(job: Job, out: Option<Out>) -> Result<Option<Vec<u8>>, Fault> {
         },
         font: &fonts,
     };
-    let tree = usvg::Tree::from_xmltree(&doc, &options(job.frame)?, &resolvers)
+    let tree = usvg::Tree::from_xmltree(doc, &options(job.frame)?, &resolvers)
         .map_err(|e| Fault::new(format!("the SVG cannot be read: {e}")))?;
     drop(resolvers);
     // Without a viewBox the units are the frame's (`0 0 w h`). The parser would size such a

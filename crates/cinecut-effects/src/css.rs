@@ -54,6 +54,60 @@ pub(crate) fn declarations(text: &str, base: usize) -> Result<Vec<Decl<'_>>, Fau
     Ok(out)
 }
 
+/// Functions inside functions in a CSS value (`rgba(…)` in `drop-shadow(… rgba(…))`), as byte
+/// ranges of `value`, each with its name. Quoted text is skipped.
+pub(crate) fn nested_functions(value: &str) -> Vec<(usize, usize)> {
+    let b = value.as_bytes();
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut quote = None;
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            b'"' | b'\'' => quote = Some(c),
+            b'(' if depth > 0 => {
+                let mut start = i;
+                while start > 0
+                    && (b[start - 1].is_ascii_alphanumeric() || matches!(b[start - 1], b'-' | b'_'))
+                {
+                    start -= 1;
+                }
+                let mut open = 0usize;
+                let mut end = b.len();
+                for (j, &x) in b.iter().enumerate().skip(i) {
+                    match x {
+                        b'(' => open += 1,
+                        b')' => {
+                            open -= 1;
+                            if open == 0 {
+                                end = j + 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                out.push((start, end));
+                i = end;
+                continue;
+            }
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+
 /// The rules of a `<style>` element. At-rules and selectors the renderer would skip are errors.
 pub(crate) fn sheet(text: &str, base: usize) -> Result<Vec<Rule<'_>>, Fault> {
     let bytes = text.as_bytes();
@@ -202,6 +256,18 @@ fn split_top(text: &str, sep: u8) -> Vec<(usize, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn functions_inside_functions_are_found() {
+        let v = "drop-shadow(4px 4px 6px rgba(0,0,0,.5)) blur(2px)";
+        assert_eq!(nested_functions(v), vec![(24, 38)]);
+        assert_eq!(&v[24..38], "rgba(0,0,0,.5)");
+        assert!(nested_functions("rgba(0,0,0,.5)").is_empty());
+        assert!(nested_functions("url(#a) blur(1px)").is_empty());
+        assert!(nested_functions("a('(b(c)') x").is_empty(), "quoted");
+        assert_eq!(nested_functions("a(b(c(d)) e(f))"), vec![(2, 9), (10, 14)]);
+        assert_eq!(nested_functions("a(b(c"), vec![(2, 5)], "unclosed");
+    }
 
     #[test]
     fn declarations_keep_their_positions() {

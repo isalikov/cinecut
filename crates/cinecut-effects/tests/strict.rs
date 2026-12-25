@@ -9,7 +9,7 @@
 
 use cinecut_core::fx::ImageFile;
 use cinecut_core::text::FontFile;
-use cinecut_effects::{Library, check_drawing};
+use cinecut_effects::{Canvas, Library, check_drawing, draw};
 use cinecut_lang::fx::{Drawn, font_ref, image_ref};
 
 const FRAME: (u32, u32) = (320, 180);
@@ -407,12 +407,86 @@ fn fonts() {
         "Inter is drawn upright only",
         47,
     );
+    // The first family draws; fallbacks after a font of the drawing are never used.
+    accept("<text font-family=\"Inter, sans-serif\">a</text>");
+    accept("<text font-family=\"'Inter', Arial, sans-serif\">a</text>");
+    accept("<text style=\"font-family: Inter, Helvetica, sans-serif\">a</text>");
+    accept(&format!(
+        "<text font-family=\"{}, Inter, serif\">a</text>",
+        font_ref(&title_font())
+    ));
+    let (m, ..) = refuse("<text font-family=\"Arial, sans-serif\">a</text>");
+    assert!(m.contains("\"Arial\" is not a font of this drawing"), "{m}");
+    case(
+        "<text font-family=\"sans-serif, Inter\">a</text>",
+        "is a generic family and is never used",
+        20,
+    );
+    // Figures cannot be made tabular; the message says what keeps a number in its place.
+    for attr in [
+        "font-variant-numeric=\"tabular-nums\"",
+        "style=\"font-feature-settings: 'tnum'\"",
+    ] {
+        let (m, ..) = refuse(&format!("<text {attr}>12:00</text>"));
+        assert!(m.contains("applies no OpenType features"), "{m}");
+        assert!(m.contains("Centre each character on its own x"), "{m}");
+    }
     let (m, line, col) = refuse("<text font-family=\"Inter\">Hello 中文 😀</text>");
     assert!(
         m.contains("has no glyph for \"中\" (U+4E2D), \"文\" (U+6587), \"😀\" (U+1F600)"),
         "{m}"
     );
     assert_eq!((line, col), (2, 27), "{m}");
+}
+
+/// The renderer's CSS reader ends a function at its first ')': a colour inside a filter
+/// function is rewritten to its exact hex value, and declarations after it still apply.
+#[test]
+fn functions_inside_functions_in_css() {
+    let lib = library();
+    let render = |body: &str| {
+        let svg = format!("<svg {NS}>{body}</svg>");
+        let mut c = Canvas::new(FRAME.0, FRAME.1);
+        if let Err(e) = draw(&Drawn::new(svg.clone()), &lib, FRAME, &mut c) {
+            panic!("{}: {}\n{svg}", e.place.span.col, e.message);
+        }
+        c.px
+    };
+    let shadow = render(
+        r##"<rect x="20" y="20" width="40" height="40" fill="#fff" filter="drop-shadow(4px 4px 6px rgba(0,0,0,.5))"/>"##,
+    );
+    for body in [
+        r##"<rect x="20" y="20" width="40" height="40" fill="#fff" style="filter: drop-shadow(4px 4px 6px rgba(0,0,0,.5))"/>"##,
+        r##"<rect x="20" y="20" width="40" height="40" fill="#fff" style="filter: drop-shadow(4px 4px 6px rgba(0, 0, 0, 0.5))"/>"##,
+        r##"<rect x="20" y="20" width="40" height="40" fill="#fff" style="filter: drop-shadow(4px 4px 6px hsla(0, 0%, 0%, .5))"/>"##,
+        r##"<rect x="20" y="20" width="40" height="40" fill="#fff" style="filter: drop-shadow(4px 4px 6px #00000080)"/>"##,
+        r##"<style>.s { filter: drop-shadow(4px 4px 6px rgba(0,0,0,.5)) }</style><rect class="s" x="20" y="20" width="40" height="40" fill="#fff"/>"##,
+    ] {
+        assert!(render(body) == shadow, "{body}");
+    }
+    // A declaration after the rewritten one is not lost.
+    let red = render(
+        r##"<rect x="20" y="20" width="40" height="40" fill="red" filter="drop-shadow(4px 4px 6px rgba(0,0,0,.5))"/>"##,
+    );
+    let after = render(
+        r##"<rect x="20" y="20" width="40" height="40" style="filter: drop-shadow(4px 4px 6px rgba(0,0,0,.5)); fill: red"/>"##,
+    );
+    assert!(after == red);
+    // Colours with .5 are read like 0.5 everywhere else.
+    let half = render(r##"<rect width="40" height="40" fill="#00000080"/>"##);
+    for body in [
+        r##"<rect width="40" height="40" fill="rgba(0,0,0,.5)"/>"##,
+        r##"<rect width="40" height="40" style="fill: rgba(0,0,0,.5)"/>"##,
+        r##"<rect width="40" height="40" fill="rgb(0 0 0 / .5)"/>"##,
+    ] {
+        assert!(render(body) == half, "{body}");
+    }
+    // A text where a filter value cannot be read is still an error at the value.
+    case(
+        "<rect width=\"9\" height=\"9\" style=\"filter: drop-shadow(calc(1px) 1px 1px black)\"/>",
+        "filter takes none, url(#id) or filter functions",
+        43,
+    );
 }
 
 #[test]
