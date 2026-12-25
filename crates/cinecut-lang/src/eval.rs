@@ -14,7 +14,7 @@ use cinecut_core::project::{
     TransitionKind, audio_track_number, overlay_track_number,
 };
 use cinecut_core::subtitle::{self, SubtitleSource, Subtitles};
-use cinecut_core::text::TextStyle;
+use cinecut_core::text::{FaceChoice, FontFile, TextLook, TextStyle, Weight};
 use cinecut_core::time::{Rate, Speed, Time, div_round};
 use cinecut_core::transcript::{Transcript, find_phrase};
 
@@ -43,6 +43,9 @@ pub trait Host {
     /// Check a `.cube` LUT allowed by the filesystem policy: its canonical path and content
     /// fingerprint (an error when it is not a readable LUT).
     fn read_lut(&mut self, path: &str) -> Result<(String, String), String>;
+    /// Check a face of a font file allowed by the filesystem policy (an error when the file is
+    /// not a readable font, or `face` does not name exactly one of its faces).
+    fn read_font(&mut self, path: &str, face: Option<&FaceChoice>) -> Result<FontFile, String>;
     /// Beat times (source time) of an asset's audio, or `None` when its audio has not been
     /// analyzed (empty: analyzed, no clear pulse).
     fn beats(&mut self, asset: &Asset) -> Option<Vec<Time>>;
@@ -54,6 +57,9 @@ pub struct Outcome {
     /// Query results and informational messages produced by the script.
     pub notes: Vec<String>,
 }
+
+/// Parameters of `title()` and `subtitles()` that set how the text looks.
+const TEXT_PARAMS: &[&str] = &["size", "color", "bg", "weight", "font", "face"];
 
 pub const FUNCTIONS: &[&str] = &[
     "project",
@@ -2035,9 +2041,7 @@ impl Ev<'_> {
     fn subtitles(&mut self, a: Args) -> Result<Val, LangError> {
         a.check(
             1,
-            &[
-                "file", "from", "offset", "burn", "size", "pos", "color", "bg",
-            ],
+            &[&["file", "from", "offset", "burn", "pos"], TEXT_PARAMS].concat(),
         )?;
         let source = match (a.get(0, "file"), a.kw("from")) {
             (Some(_), Some((_, sp))) => {
@@ -2167,11 +2171,66 @@ impl Ev<'_> {
             }
             None => size,
         };
-        Ok(TextStyle::new(
+        let color = color(self, "color")?.unwrap_or([255; 4]);
+        let weight = match a.kw("weight") {
+            Some((v, sp)) => {
+                let name = self.to_str(&v, sp, "weight")?;
+                Some(Weight::parse(name).ok_or_else(|| {
+                    LangError::new(
+                        sp,
+                        format!("weight must be {}, got \"{name}\"", Weight::NAMES),
+                    )
+                })?)
+            }
+            None => None,
+        };
+        let look = TextLook {
+            weight,
+            font: self.font_file(a)?,
+        };
+        Ok(TextStyle {
             size,
-            color(self, "color")?.unwrap_or([255; 4]),
+            color,
             bg,
-        ))
+            look,
+        })
+    }
+
+    /// `font="file.ttf"`, with `face=` for one of the faces of a collection.
+    fn font_file(&mut self, a: &Args) -> Result<Option<FontFile>, LangError> {
+        let Some((v, sp)) = a.kw("font") else {
+            return match a.kw("face") {
+                Some((_, sp)) => Err(LangError::new(
+                    sp,
+                    "face= chooses a face of a font file; give the file too: font=\"fonts/My.ttc\"",
+                )),
+                None => Ok(None),
+            };
+        };
+        if let Some((_, sp)) = a.kw("weight") {
+            return Err(LangError::new(
+                sp,
+                "weight= chooses a weight of the bundled Inter and cannot be combined with font=; use the font file of that weight, or face= for a collection",
+            ));
+        }
+        let path = self.to_str(&v, sp, "font file")?.to_string();
+        let face = match a.kw("face") {
+            None => None,
+            Some((Val::Str(s), _)) => Some(FaceChoice::Name(s)),
+            Some((Val::Num(n, _), _)) if n >= 0.0 && n.fract() == 0.0 && n < 65536.0 => {
+                Some(FaceChoice::Index(n as u32))
+            }
+            Some((_, sp)) => {
+                return Err(LangError::new(
+                    sp,
+                    "face must be a name (\"Medium\") or the number of the face, from 0",
+                ));
+            }
+        };
+        self.host
+            .read_font(&path, face.as_ref())
+            .map(Some)
+            .map_err(|e| LangError::new(sp, e))
     }
 
     /// `title("text", at=0s, dur=3s, pos="center", size=0.07, color="white", bg=, fade=)`: a
@@ -2180,8 +2239,10 @@ impl Ev<'_> {
         a.check(
             1,
             &[
-                "text", "at", "dur", "pos", "size", "color", "bg", "fade", "fade_in", "fade_out",
-            ],
+                &["text", "at", "dur", "pos", "fade", "fade_in", "fade_out"],
+                TEXT_PARAMS,
+            ]
+            .concat(),
         )?;
         let (tv, tsp) = a.req(0, "text")?;
         let text = self.to_str(&tv, tsp, "title text")?.to_string();

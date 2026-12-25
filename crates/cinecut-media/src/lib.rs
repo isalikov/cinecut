@@ -10,6 +10,7 @@ pub mod backend;
 pub mod config;
 pub mod decode;
 pub mod error;
+pub mod fonts;
 pub mod probe;
 pub mod process;
 pub mod proxy;

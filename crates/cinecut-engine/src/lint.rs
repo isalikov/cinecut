@@ -5,9 +5,12 @@
 
 use crate::cache::Cache;
 use cinecut_core::project::{PlacedKind, Project};
+use cinecut_core::text::TextStyle;
 use cinecut_core::time::Time;
 use cinecut_core::transcript;
 use cinecut_core::validate::{self, Diagnostic, Severity};
+use cinecut_media::fonts::Fonts;
+use cinecut_perception::text::{self, Font};
 use cinecut_perception::video::BLURRY_LIMIT;
 use std::path::Path;
 
@@ -22,6 +25,57 @@ pub const TEXT_MIN_SIZE: f64 = 0.035;
 
 /// A cut must lie at least this far inside a word to be reported (word times are estimates).
 pub const WORD_CUT_MARGIN: Time = Time(35_280_000);
+
+/// The font of a title or of the subtitles; a file that changed since it was chosen is a
+/// warning, one that cannot be used any more an error (and no font).
+fn text_font<'f>(
+    fonts: &'f mut Fonts,
+    style: &TextStyle,
+    object: &str,
+    out: &mut Vec<Diagnostic>,
+) -> Option<&'f Font> {
+    let font = fonts.get(style);
+    if let Some(f) = &style.look.font {
+        let path = Path::new(&f.path);
+        let bad = match &font {
+            Err(e) => Some((Severity::Error, "MISSING_FONT", e.clone())),
+            Ok(_) => (cinecut_media::probe::fingerprint(path).ok().as_deref()
+                != Some(&f.fingerprint))
+            .then(|| {
+                (
+                    Severity::Warn,
+                    "FONT_CHANGED",
+                    format!(
+                        "font file '{}' ({}) changed since it was chosen; it is drawn as it is now — run the statement again to accept it",
+                        f.path, f.name
+                    ),
+                )
+            }),
+        };
+        if let Some((severity, code, msg)) = bad {
+            out.push(Diagnostic::new(severity, code, object, msg));
+        }
+    }
+    font.ok()
+}
+
+/// `TEXT_MISSING_GLYPHS` for the characters of `text` the font cannot draw.
+fn missing_glyphs(text: &str, font: &Font, object: &str) -> Option<Diagnostic> {
+    let missing = text::missing_glyphs(text, font);
+    (!missing.is_empty()).then(|| {
+        let list: Vec<String> = missing.iter().map(|c| format!("'{c}'")).collect();
+        Diagnostic::new(
+            Severity::Warn,
+            "TEXT_MISSING_GLYPHS",
+            object,
+            format!(
+                "the font ({}) has no glyph for {}; it renders as an empty box",
+                font.name(),
+                list.join(" ")
+            ),
+        )
+    })
+}
 
 /// `transcript_key` is the configured transcriber's cache key; without one, transcripts are
 /// not consulted. `tonemap` says whether the media backend can tone-map HDR (`None`: no
@@ -313,6 +367,7 @@ pub fn lint(
     }
     // Titles: size, the 90 % title-safe area (at the project resolution), glyphs.
     let frame = (p.settings.width, p.settings.height);
+    let mut fonts = Fonts::default();
     for x in p.title_layout() {
         let t = &p.titles[&x.title];
         let (s, e) = (
@@ -336,8 +391,10 @@ pub fn lint(
                 .at(s, e),
             );
         }
-        let (_, bx, by, bw, bh) =
-            cinecut_perception::text::title_layout(&t.text, t.pos, &t.style, frame);
+        let Some(font) = text_font(&mut fonts, &t.style, &t.id, &mut out) else {
+            continue;
+        };
+        let (_, bx, by, bw, bh) = text::title_layout(&t.text, t.pos, &t.style, font, frame);
         let (fw, fh) = (frame.0 as f64, frame.1 as f64);
         if (bx as f64) < fw * 0.05
             || (by as f64) < fh * 0.05
@@ -357,28 +414,15 @@ pub fn lint(
                 .at(s, e),
             );
         }
-        let missing = cinecut_perception::text::missing_glyphs(&t.text);
-        if !missing.is_empty() {
-            out.push(
-                Diagnostic::new(
-                    Severity::Warn,
-                    "TEXT_MISSING_GLYPHS",
-                    t.id.clone(),
-                    format!(
-                        "the bundled font ({}) has no glyph for {}; it renders as an empty box",
-                        cinecut_perception::text::FONT_NAME,
-                        missing
-                            .iter()
-                            .map(|c| format!("'{c}'"))
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    ),
-                )
-                .at(s, e),
-            );
-        }
+        out.extend(missing_glyphs(&t.text, font, &t.id).map(|d| d.at(s, e)));
     }
     if let Some(st) = &p.subtitles {
+        if st.burn {
+            if let Some(font) = text_font(&mut fonts, &st.style, "subtitles", &mut out) {
+                let all: String = st.cues.iter().map(|c| c.text.as_str()).collect();
+                out.extend(missing_glyphs(&all, font, "subtitles"));
+            }
+        }
         for (i, c) in st.cues.iter().enumerate() {
             if let Some(why) = cinecut_core::subtitle::overflow(c) {
                 out.push(

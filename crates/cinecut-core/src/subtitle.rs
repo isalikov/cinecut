@@ -63,6 +63,8 @@ impl Serialize for Subtitles {
             pos: TitlePos,
             color: [u8; 4],
             bg: Option<[u8; 4]>,
+            #[serde(flatten)]
+            look: &'a crate::text::TextLook,
         }
         Fields {
             source: &self.source,
@@ -72,6 +74,7 @@ impl Serialize for Subtitles {
             pos: self.pos,
             color: self.style.color,
             bg: self.style.bg,
+            look: &self.style.look,
         }
         .serialize(s)
     }

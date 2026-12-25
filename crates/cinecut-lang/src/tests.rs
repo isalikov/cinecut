@@ -2,6 +2,7 @@ use super::*;
 use cinecut_core::project::{
     Asset, AudioInfo, Item, MediaInfo, PlacedKind, Scalar, TrackKind, TransitionKind, VideoInfo,
 };
+use cinecut_core::text::{FaceChoice, FontFile};
 use cinecut_core::time::{Rate, Time};
 use cinecut_core::validate;
 
@@ -124,6 +125,21 @@ impl Host for FakeHost {
         // Songs have a beat every half second from 0.25 s once analyzed.
         (self.analyzed && asset.path.contains("song"))
             .then(|| (0..40).map(|k| Time::from_millis(250 + 500 * k)).collect())
+    }
+
+    fn read_font(&mut self, path: &str, face: Option<&FaceChoice>) -> Result<FontFile, String> {
+        let (index, name) = match (path, face) {
+            ("one.ttf", None) => (0, "One Regular"),
+            ("many.ttc", Some(FaceChoice::Index(2))) => (2, "Many Medium"),
+            ("many.ttc", Some(FaceChoice::Name(n))) if n == "Medium" => (2, "Many Medium"),
+            _ => return Err(format!("cannot use font '{path}' face {face:?}")),
+        };
+        Ok(FontFile {
+            path: format!("/media/{path}"),
+            fingerprint: format!("fp-{path}"),
+            face: index,
+            name: name.into(),
+        })
     }
 
     fn read_lut(&mut self, path: &str) -> Result<(String, String), String> {
@@ -1614,4 +1630,30 @@ pip = place(city | trim(10s, 11s), at=start(b), track="V2")
         .project;
     assert_eq!(once.timeline, twice.timeline);
     assert_eq!(once.anchors, twice.anchors);
+}
+
+#[test]
+fn titles_and_subtitles_take_a_weight_or_a_font_file() {
+    use cinecut_core::text::Weight;
+    let p = run(
+        "a = title(\"x\", weight=\"medium\")\nb = title(\"x\", font=\"many.ttc\", face=\"Medium\")\nsubtitles(\"subs.srt\", font=\"many.ttc\", face=2)",
+    )
+    .unwrap()
+    .project;
+    assert_eq!(p.titles["a"].style.weight(), Weight::Medium);
+    let font = p.titles["b"].style.look.font.clone().unwrap();
+    assert_eq!((font.face, font.name.as_str()), (2, "Many Medium"));
+    let st = p.subtitles.clone().unwrap();
+    assert_eq!(st.style.look.font, Some(font));
+    let err = |src: &str| run(src).unwrap_err();
+    for call in ["title(\"x\", ", "subtitles(\"subs.srt\", "] {
+        assert!(err(&format!("{call}weight=\"thin\")")).contains("weight must be"));
+        assert!(err(&format!("{call}face=\"Medium\")")).contains("give the file too"));
+        assert!(
+            err(&format!("{call}font=\"one.ttf\", weight=\"bold\")"))
+                .contains("cannot be combined with font=")
+        );
+        assert!(err(&format!("{call}font=\"gone.ttf\")")).contains("cannot use font 'gone.ttf'"));
+        assert!(err(&format!("{call}font=\"many.ttc\", face=1.5)")).contains("face must be"));
+    }
 }

@@ -1,22 +1,177 @@
-//! Text rasterization for titles and subtitles, with a bundled font: Inter 4.1 Bold (SIL Open
-//! Font License 1.1, `assets/fonts/`). Glyphs are rasterized with `ab_glyph` (coverage
-//! anti-aliasing); pair kerning comes from the font's OpenType `kern` feature (GPOS pair
-//! adjustments, read with `ttf-parser`). Lines are laid out left to right without complex
-//! shaping (no ligatures or mark positioning), so
-//! scripts that need it (Arabic, Indic) and right-to-left text are not supported, and
-//! characters the font lacks are reported by `missing_glyphs`. The 5x7 bitmap font in `image`
-//! stays for diagnostic labels on sheets.
+//! Text rasterization for titles and subtitles, with a bundled font — Inter 4.1 in four weights
+//! (SIL Open Font License 1.1, `assets/fonts/`) — or a face of a font file. Glyphs are
+//! rasterized with `ab_glyph` (coverage anti-aliasing); pair kerning comes from the font's
+//! OpenType `kern` feature (GPOS pair adjustments, read with `ttf-parser`). Lines are laid out
+//! left to right without complex shaping (no ligatures or mark positioning), so scripts that
+//! need it (Arabic, Indic) and right-to-left text are not supported, and characters the font
+//! lacks are reported by `missing_glyphs`. The 5x7 bitmap font in `image` stays for diagnostic
+//! labels on sheets.
 //!
 //! Output is straight-alpha RGBA (`RgbaImage`), for overlaying on video.
 
-use ab_glyph::{Font, FontRef, GlyphId, PxScale, ScaleFont, point};
-use cinecut_core::text::TextStyle;
-use std::sync::OnceLock;
+use ab_glyph::{Font as _, FontRef, GlyphId, PxScale, ScaleFont, point};
+use cinecut_core::text::{FaceChoice, TextStyle, Weight};
+use std::borrow::Cow;
 use ttf_parser::gpos::{PairAdjustment, PositioningSubtable};
+use ttf_parser::name_id;
 
-/// Name and version of the bundled font, recorded with rendered text.
-pub const FONT_NAME: &str = "Inter 4.1 Bold";
-static FONT_DATA: &[u8] = include_bytes!("../../../assets/fonts/Inter-Bold.ttf");
+/// A font face to draw with: a weight of the bundled Inter, or a face of a font file.
+#[derive(Debug, Clone)]
+pub struct Font {
+    data: Cow<'static, [u8]>,
+    index: u32,
+    name: String,
+}
+
+impl Font {
+    pub fn bundled(weight: Weight) -> Font {
+        let (data, name): (&'static [u8], _) = match weight {
+            Weight::Regular => (
+                include_bytes!("../../../assets/fonts/Inter-Regular.ttf"),
+                "Inter 4.1 Regular",
+            ),
+            Weight::Medium => (
+                include_bytes!("../../../assets/fonts/Inter-Medium.ttf"),
+                "Inter 4.1 Medium",
+            ),
+            Weight::Semibold => (
+                include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf"),
+                "Inter 4.1 SemiBold",
+            ),
+            Weight::Bold => (
+                include_bytes!("../../../assets/fonts/Inter-Bold.ttf"),
+                "Inter 4.1 Bold",
+            ),
+        };
+        Font {
+            data: Cow::Borrowed(data),
+            index: 0,
+            name: name.into(),
+        }
+    }
+
+    /// A face of a font file (TrueType, OpenType or a collection). A collection of several
+    /// faces needs `face`; a name must match exactly one of them. Nothing is guessed: what
+    /// does not match is an error that lists the faces.
+    pub fn parse(data: Vec<u8>, face: Option<&FaceChoice>) -> Result<Font, String> {
+        let count = ttf_parser::fonts_in_collection(&data).unwrap_or(1);
+        let names: Vec<FaceNames> = (0..count)
+            .map(|i| {
+                ttf_parser::Face::parse(&data, i)
+                    .map(|f| FaceNames::of(&f, i))
+                    .map_err(|e| format!("not a usable font: {e}"))
+            })
+            .collect::<Result<_, _>>()?;
+        let list = || {
+            let all: Vec<String> = names
+                .iter()
+                .enumerate()
+                .map(|(i, n)| format!("{i} \"{}\"", n.full))
+                .collect();
+            format!("faces: {}", all.join(", "))
+        };
+        let index = match face {
+            None if names.len() == 1 => 0,
+            None => {
+                return Err(format!(
+                    "a collection of {count} faces needs face=\"name\" or its number; {}",
+                    list()
+                ));
+            }
+            Some(FaceChoice::Index(i)) if (*i as usize) < names.len() => *i as usize,
+            Some(FaceChoice::Index(i)) => return Err(format!("no face number {i}; {}", list())),
+            Some(FaceChoice::Name(want)) => {
+                let found: Vec<usize> = (0..names.len())
+                    .filter(|&i| names[i].matches(want))
+                    .collect();
+                match found[..] {
+                    [i] => i,
+                    [] => return Err(format!("no face named \"{want}\"; {}", list())),
+                    _ => {
+                        return Err(format!(
+                            "{} faces are named \"{want}\", use the full name or the number; {}",
+                            found.len(),
+                            list()
+                        ));
+                    }
+                }
+            }
+        };
+        FontRef::try_from_slice_and_index(&data, index as u32)
+            .map_err(|e| format!("not a usable font: {e}"))?;
+        Ok(Font {
+            name: names[index].full.clone(),
+            data: Cow::Owned(data),
+            index: index as u32,
+        })
+    }
+
+    /// Full name of the face ("Inter 4.1 Bold", "Avenir Next Medium").
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Position of the face in its file.
+    pub fn index(&self) -> u32 {
+        self.index
+    }
+
+    fn open(&self) -> Result<Open<'_>, String> {
+        Ok(Open {
+            font: FontRef::try_from_slice_and_index(&self.data, self.index)
+                .map_err(|e| format!("font {}: {e}", self.name))?,
+            kern: kern_lookups(&self.data, self.index),
+        })
+    }
+}
+
+/// The names a face can be chosen by.
+struct FaceNames {
+    full: String,
+    /// Style names ("Medium"), typographic first.
+    styles: Vec<String>,
+}
+
+impl FaceNames {
+    fn of(face: &ttf_parser::Face, index: u32) -> FaceNames {
+        let get = |id: u16| {
+            let all = || face.names().into_iter().filter(|n| n.name_id == id);
+            all()
+                .filter(|n| n.language().primary_language() == "English")
+                .chain(all())
+                .find_map(|n| n.to_string())
+        };
+        let styles: Vec<String> = [name_id::TYPOGRAPHIC_SUBFAMILY, name_id::SUBFAMILY]
+            .into_iter()
+            .filter_map(get)
+            .collect();
+        let family = get(name_id::TYPOGRAPHIC_FAMILY).or_else(|| get(name_id::FAMILY));
+        let full = match (get(name_id::FULL_NAME), family, styles.first()) {
+            (Some(full), _, _) => full,
+            (None, Some(family), Some(style)) => format!("{family} {style}"),
+            (None, Some(family), None) => family,
+            (None, None, _) => format!("face {index}"),
+        };
+        FaceNames { full, styles }
+    }
+
+    /// The full name or the most specific style name, in any letter case.
+    fn matches(&self, want: &str) -> bool {
+        let want = want.trim().to_lowercase();
+        self.full.to_lowercase() == want
+            || self
+                .styles
+                .first()
+                .is_some_and(|s| s.to_lowercase() == want)
+    }
+}
+
+/// A font parsed for drawing, with its kerning tables.
+struct Open<'a> {
+    font: FontRef<'a>,
+    /// Pair-adjustment subtables of the lookups behind the `kern` feature, in lookup order.
+    kern: Vec<Vec<PairAdjustment<'a>>>,
+}
 
 /// Straight-alpha RGBA image, row-major.
 #[derive(Debug, Clone, PartialEq)]
@@ -74,10 +229,11 @@ pub fn title_layout(
     text: &str,
     pos: cinecut_core::project::TitlePos,
     look: &TextStyle,
+    font: &Font,
     (w, h): (u32, u32),
 ) -> (PixelStyle, i64, i64, u32, u32) {
     use cinecut_core::project::TitlePos;
-    let TextStyle { size, color, bg } = *look;
+    let (size, color, bg) = (look.size, look.color, look.bg);
     let px = (size * h as f64).max(1.0) as f32;
     let style = PixelStyle {
         size: px,
@@ -89,7 +245,7 @@ pub fn title_layout(
         align: Align::Center,
         max_width: Some((w as f64 * 0.9) as u32),
     };
-    let (bw, bh) = measure(text, &style);
+    let (bw, bh) = measure(text, &style, font);
     let (fw, fh) = (w as f64, h as f64);
     let center_x = ((fw - bw as f64) / 2.0).round() as i64;
     let (x, y) = match pos {
@@ -104,107 +260,108 @@ pub fn title_layout(
     (style, x, y, bw, bh)
 }
 
-fn font() -> Result<FontRef<'static>, String> {
-    FontRef::try_from_slice(FONT_DATA).map_err(|e| format!("bundled font: {e}"))
+/// Pair-adjustment subtables of the lookups behind a font's `kern` feature, in lookup order
+/// (all scripts).
+fn kern_lookups(data: &[u8], index: u32) -> Vec<Vec<PairAdjustment<'_>>> {
+    let Ok(face) = ttf_parser::Face::parse(data, index) else {
+        return Vec::new();
+    };
+    let Some(gpos) = face.tables().gpos else {
+        return Vec::new();
+    };
+    let mut indices: Vec<u16> = (0..gpos.features.len())
+        .filter_map(|i| gpos.features.get(i))
+        .filter(|f| f.tag == ttf_parser::Tag::from_bytes(b"kern"))
+        .flat_map(|f| f.lookup_indices.into_iter())
+        .collect();
+    indices.sort_unstable();
+    indices.dedup();
+    indices
+        .into_iter()
+        .filter_map(|i| gpos.lookups.get(i))
+        .map(|lookup| {
+            (0..lookup.subtables.len())
+                .filter_map(|i| match lookup.subtables.get::<PositioningSubtable>(i) {
+                    Some(PositioningSubtable::Pair(p)) => Some(p),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect()
 }
 
-/// Pair-adjustment subtables of the lookups behind the font's `kern` feature, in lookup
-/// order (all scripts; the bundled font is Latin/Greek/Cyrillic).
-fn kern_lookups() -> &'static [Vec<PairAdjustment<'static>>] {
-    static KERN: OnceLock<Vec<Vec<PairAdjustment<'static>>>> = OnceLock::new();
-    KERN.get_or_init(|| {
-        let Ok(face) = ttf_parser::Face::parse(FONT_DATA, 0) else {
-            return Vec::new();
-        };
-        let Some(gpos) = face.tables().gpos else {
-            return Vec::new();
-        };
-        let mut indices: Vec<u16> = (0..gpos.features.len())
-            .filter_map(|i| gpos.features.get(i))
-            .filter(|f| f.tag == ttf_parser::Tag::from_bytes(b"kern"))
-            .flat_map(|f| f.lookup_indices.into_iter())
-            .collect();
-        indices.sort_unstable();
-        indices.dedup();
-        indices
-            .into_iter()
-            .filter_map(|i| gpos.lookups.get(i))
-            .map(|lookup| {
-                (0..lookup.subtables.len())
-                    .filter_map(|i| match lookup.subtables.get::<PositioningSubtable>(i) {
-                        Some(PositioningSubtable::Pair(p)) => Some(p),
-                        _ => None,
-                    })
-                    .collect()
-            })
-            .collect()
-    })
-}
-
-/// Kerning between two glyphs in font units: per lookup, the first subtable that covers the
-/// pair applies; lookups add up.
-fn kern_units(a: GlyphId, b: GlyphId) -> i32 {
-    let (a, b) = (ttf_parser::GlyphId(a.0), ttf_parser::GlyphId(b.0));
-    let mut total = 0;
-    for subtables in kern_lookups() {
-        for sub in subtables {
-            let value = match sub {
-                PairAdjustment::Format1 { coverage, sets } => coverage
-                    .get(a)
-                    .and_then(|i| sets.get(i))
-                    .and_then(|set| set.get(b)),
-                PairAdjustment::Format2 {
-                    coverage,
-                    classes,
-                    matrix,
-                } => coverage
-                    .get(a)
-                    .and_then(|_| matrix.get((classes.0.get(a), classes.1.get(b)))),
-            };
-            if let Some((first, _)) = value {
-                total += first.x_advance as i32;
-                break;
+impl Open<'_> {
+    /// Kerning between two glyphs in font units: per lookup, the first subtable that covers the
+    /// pair applies; lookups add up.
+    fn kern_units(&self, a: GlyphId, b: GlyphId) -> i32 {
+        let (a, b) = (ttf_parser::GlyphId(a.0), ttf_parser::GlyphId(b.0));
+        let mut total = 0;
+        for subtables in &self.kern {
+            for sub in subtables {
+                let value = match sub {
+                    PairAdjustment::Format1 { coverage, sets } => coverage
+                        .get(a)
+                        .and_then(|i| sets.get(i))
+                        .and_then(|set| set.get(b)),
+                    PairAdjustment::Format2 {
+                        coverage,
+                        classes,
+                        matrix,
+                    } => coverage
+                        .get(a)
+                        .and_then(|_| matrix.get((classes.0.get(a), classes.1.get(b)))),
+                };
+                if let Some((first, _)) = value {
+                    total += first.x_advance as i32;
+                    break;
+                }
             }
         }
+        total
     }
-    total
+
+    /// Kerning in pixels at this scale (GPOS; the legacy `kern` table as a fallback).
+    fn kern(&self, scaled: &Scaled, a: GlyphId, b: GlyphId) -> f32 {
+        match self.kern_units(a, b) {
+            0 => scaled.kern(a, b),
+            units => units as f32 * scaled.h_scale_factor(),
+        }
+    }
+
+    fn line_width(&self, scaled: &Scaled, line: &str) -> f32 {
+        let mut w = 0.0;
+        let mut prev: Option<GlyphId> = None;
+        for c in line.chars() {
+            let id = scaled.glyph_id(c);
+            if let Some(p) = prev {
+                w += self.kern(scaled, p, id);
+            }
+            w += scaled.h_advance(id);
+            prev = Some(id);
+        }
+        w
+    }
 }
 
-/// Kerning in pixels at this scale (GPOS; the legacy `kern` table as a fallback).
-fn kern<F: Font>(scaled: &ab_glyph::PxScaleFont<&F>, a: GlyphId, b: GlyphId) -> f32 {
-    match kern_units(a, b) {
-        0 => scaled.kern(a, b),
-        units => units as f32 * scaled.h_scale_factor(),
-    }
-}
+type Scaled<'a> = ab_glyph::PxScaleFont<&'a FontRef<'a>>;
 
-/// Visible characters of `text` the bundled font has no glyph for (first occurrence order).
-pub fn missing_glyphs(text: &str) -> Vec<char> {
-    let Ok(f) = font() else {
+/// Visible characters of `text` the font cannot draw (first occurrence order): no glyph, or a
+/// glyph that takes space but has no outline (bitmap and colour emoji fonts).
+pub fn missing_glyphs(text: &str, font: &Font) -> Vec<char> {
+    let Ok(f) = font.open() else {
         return text.chars().collect();
+    };
+    let missing = |c: char| {
+        let id = f.font.glyph_id(c);
+        id == GlyphId(0) || (f.font.outline(id).is_none() && f.font.h_advance_unscaled(id) > 0.0)
     };
     let mut out = Vec::new();
     for c in text.chars() {
-        if !c.is_whitespace() && !c.is_control() && f.glyph_id(c) == GlyphId(0) && !out.contains(&c)
-        {
+        if !c.is_whitespace() && !c.is_control() && !out.contains(&c) && missing(c) {
             out.push(c);
         }
     }
     out
-}
-
-fn line_width<F: Font>(scaled: &ab_glyph::PxScaleFont<&F>, line: &str) -> f32 {
-    let mut w = 0.0;
-    let mut prev: Option<GlyphId> = None;
-    for c in line.chars() {
-        let id = scaled.glyph_id(c);
-        if let Some(p) = prev {
-            w += kern(scaled, p, id);
-        }
-        w += scaled.h_advance(id);
-        prev = Some(id);
-    }
-    w
 }
 
 fn padding(style: &PixelStyle) -> f32 {
@@ -214,11 +371,11 @@ fn padding(style: &PixelStyle) -> f32 {
 
 /// Lines of `text` after splitting at `\n` and wrapping to `style.max_width` (a single word
 /// wider than the limit stays on its own line).
-pub fn layout_lines(text: &str, style: &PixelStyle) -> Vec<String> {
-    let Ok(f) = font() else {
+pub fn layout_lines(text: &str, style: &PixelStyle, font: &Font) -> Vec<String> {
+    let Ok(f) = font.open() else {
         return text.lines().map(String::from).collect();
     };
-    let scaled = f.as_scaled(PxScale::from(style.size.max(1.0)));
+    let scaled = f.font.as_scaled(PxScale::from(style.size.max(1.0)));
     let limit = style
         .max_width
         .map(|m| m as f32 - 2.0 * padding(style))
@@ -236,7 +393,7 @@ pub fn layout_lines(text: &str, style: &PixelStyle) -> Vec<String> {
             } else {
                 format!("{cur} {word}")
             };
-            if !cur.is_empty() && line_width(&scaled, &candidate) > limit {
+            if !cur.is_empty() && f.line_width(&scaled, &candidate) > limit {
                 out.push(std::mem::take(&mut cur));
                 cur = word.to_string();
             } else {
@@ -249,13 +406,13 @@ pub fn layout_lines(text: &str, style: &PixelStyle) -> Vec<String> {
 }
 
 /// Size in pixels of the rendered text (including outline and background padding).
-pub fn measure(text: &str, style: &PixelStyle) -> (u32, u32) {
-    let Ok(f) = font() else { return (0, 0) };
-    let scaled = f.as_scaled(PxScale::from(style.size.max(1.0)));
-    let lines = layout_lines(text, style);
+pub fn measure(text: &str, style: &PixelStyle, font: &Font) -> (u32, u32) {
+    let Ok(f) = font.open() else { return (0, 0) };
+    let scaled = f.font.as_scaled(PxScale::from(style.size.max(1.0)));
+    let lines = layout_lines(text, style, font);
     let widest = lines
         .iter()
-        .map(|l| line_width(&scaled, l))
+        .map(|l| f.line_width(&scaled, l))
         .fold(0.0f32, f32::max);
     let line_h = scaled.ascent() - scaled.descent() + scaled.line_gap();
     let pad = padding(style);
@@ -283,12 +440,12 @@ fn over(dst: &mut [f32; 4], rgb: [u8; 4], a: f32) {
 
 /// Render `text` (lines separated by `\n`, wrapped to `max_width`) to a straight-alpha RGBA
 /// image just large enough for it.
-pub fn render(text: &str, style: &PixelStyle) -> Result<RgbaImage, String> {
-    let f = font()?;
+pub fn render(text: &str, style: &PixelStyle, font: &Font) -> Result<RgbaImage, String> {
+    let f = font.open()?;
     let scale = PxScale::from(style.size.max(1.0));
-    let scaled = f.as_scaled(scale);
-    let lines = layout_lines(text, style);
-    let (w, h) = measure(text, style);
+    let scaled = f.font.as_scaled(scale);
+    let lines = layout_lines(text, style, font);
+    let (w, h) = measure(text, style, font);
     if w.saturating_mul(h) > 64_000_000 {
         return Err(format!("text image of {w}x{h} pixels is too large"));
     }
@@ -297,7 +454,7 @@ pub fn render(text: &str, style: &PixelStyle) -> Result<RgbaImage, String> {
     let inner = w as f32 - 2.0 * pad;
     let mut mask = vec![0f32; w as usize * h as usize];
     for (i, line) in lines.iter().enumerate() {
-        let lw = line_width(&scaled, line);
+        let lw = f.line_width(&scaled, line);
         let mut x = pad
             + match style.align {
                 Align::Left => 0.0,
@@ -307,11 +464,13 @@ pub fn render(text: &str, style: &PixelStyle) -> Result<RgbaImage, String> {
         let baseline = pad + i as f32 * line_h + scaled.ascent();
         let mut prev: Option<GlyphId> = None;
         for c in line.chars() {
-            let id = f.glyph_id(c);
+            let id = f.font.glyph_id(c);
             if let Some(p) = prev {
-                x += kern(&scaled, p, id);
+                x += f.kern(&scaled, p, id);
             }
-            if let Some(og) = f.outline_glyph(id.with_scale_and_position(scale, point(x, baseline)))
+            if let Some(og) = f
+                .font
+                .outline_glyph(id.with_scale_and_position(scale, point(x, baseline)))
             {
                 let b = og.px_bounds();
                 og.draw(|gx, gy, cov| {
@@ -377,6 +536,9 @@ pub fn render(text: &str, style: &PixelStyle) -> Result<RgbaImage, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::LazyLock;
+
+    static BOLD: LazyLock<Font> = LazyLock::new(|| Font::bundled(Weight::Bold));
 
     fn alpha_rows(img: &RgbaImage, x: u32) -> usize {
         (0..img.h).filter(|&y| img.get(x, y)[3] >= 250).count()
@@ -391,6 +553,7 @@ mod tests {
             "Hello",
             TitlePos::Bottom,
             &TextStyle::new(0.1, white, None),
+            &BOLD,
             frame,
         );
         assert_eq!(style.size, 108.0, "10% of 1080");
@@ -409,6 +572,7 @@ mod tests {
             "Hello",
             TitlePos::Top,
             &TextStyle::new(0.1, white, None),
+            &BOLD,
             frame,
         );
         assert_eq!(y, (1080.0f64 * 0.08).round() as i64);
@@ -416,6 +580,7 @@ mod tests {
             "Hello",
             TitlePos::At { x: 0.25, y: 0.75 },
             &TextStyle::new(0.05, white, Some([0, 0, 0, 255])),
+            &BOLD,
             frame,
         );
         assert!(
@@ -432,6 +597,7 @@ mod tests {
             &long,
             TitlePos::Center,
             &TextStyle::new(0.05, white, None),
+            &BOLD,
             frame,
         );
         assert!(w <= 1728 && x >= 96, "{x} {w}");
@@ -439,8 +605,8 @@ mod tests {
 
     #[test]
     fn covers_latin_and_cyrillic() {
-        assert!(missing_glyphs("Cinecut — Hello, «мир»! Привет, 2026? Ünïcödé").is_empty());
-        assert_eq!(missing_glyphs("ok 🎬 ok 🎬"), vec!['🎬']);
+        assert!(missing_glyphs("Cinecut — Hello, «мир»! Привет, 2026? Ünïcödé", &BOLD).is_empty());
+        assert_eq!(missing_glyphs("ok 🎬 ok 🎬", &BOLD), vec!['🎬']);
     }
 
     #[test]
@@ -449,7 +615,7 @@ mod tests {
             size: 100.0,
             ..Default::default()
         };
-        let img = render("I", &style).unwrap();
+        let img = render("I", &style, &BOLD).unwrap();
         // One line: `size` is the font height (ascender to descender).
         assert_eq!(img.h, 100, "{}x{}", img.w, img.h);
         // The vertical stem: some columns are opaque over most of the cap height (~60 px).
@@ -469,17 +635,17 @@ mod tests {
             size,
             ..Default::default()
         };
-        let (w1, h1) = measure("Cinecut", &s(40.0));
-        let (w2, h2) = measure("Cinecut", &s(80.0));
+        let (w1, h1) = measure("Cinecut", &s(40.0), &BOLD);
+        let (w2, h2) = measure("Cinecut", &s(80.0), &BOLD);
         assert!((w2 as i64 - 2 * w1 as i64).abs() <= 2, "{w1} {w2}");
         assert!((h2 as i64 - 2 * h1 as i64).abs() <= 2, "{h1} {h2}");
         // "AV" is kerned tighter than the sum of its letters.
-        let av = measure("AV", &s(100.0)).0;
-        let a = measure("A", &s(100.0)).0;
-        let v = measure("V", &s(100.0)).0;
+        let av = measure("AV", &s(100.0), &BOLD).0;
+        let a = measure("A", &s(100.0), &BOLD).0;
+        let v = measure("V", &s(100.0), &BOLD).0;
         assert!(av < a + v, "AV {av} vs A {a} + V {v}");
-        let f = font().unwrap();
-        let k = |x: char, y: char| kern_units(f.glyph_id(x), f.glyph_id(y));
+        let f = BOLD.open().unwrap();
+        let k = |x: char, y: char| f.kern_units(f.font.glyph_id(x), f.font.glyph_id(y));
         assert!(k('A', 'V') < -100, "AV {}", k('A', 'V'));
         assert!(k('T', 'o') < -100, "To {}", k('T', 'o'));
         assert_eq!(k('H', 'H'), 0);
@@ -494,7 +660,7 @@ mod tests {
             background: None,
             ..Default::default()
         };
-        let img = render("O", &style).unwrap();
+        let img = render("O", &style, &BOLD).unwrap();
         // Scanning the middle row from the left: transparent, then black outline, then white.
         let y = img.h / 2;
         let row: Vec<[u8; 4]> = (0..img.w).map(|x| img.get(x, y)).collect();
@@ -513,6 +679,7 @@ mod tests {
                 background: Some(([16, 32, 64, 200], 10.0)),
                 ..style
             },
+            &BOLD,
         )
         .unwrap();
         assert_eq!(
@@ -534,19 +701,22 @@ mod tests {
             max_width: Some(300),
             ..Default::default()
         };
-        let lines = layout_lines("the quick brown fox jumps over the lazy dog", &style);
+        let lines = layout_lines("the quick brown fox jumps over the lazy dog", &style, &BOLD);
         assert!(lines.len() >= 3, "{lines:?}");
-        let f = font().unwrap();
-        let scaled = f.as_scaled(PxScale::from(40.0));
+        let f = BOLD.open().unwrap();
+        let scaled = f.font.as_scaled(PxScale::from(40.0));
         assert!(
-            lines.iter().all(|l| line_width(&scaled, l) <= 300.0),
+            lines.iter().all(|l| f.line_width(&scaled, l) <= 300.0),
             "{lines:?}"
         );
         assert_eq!(
             lines.join(" "),
             "the quick brown fox jumps over the lazy dog"
         );
-        assert_eq!(layout_lines("a\nb", &PixelStyle::default()), vec!["a", "b"]);
+        assert_eq!(
+            layout_lines("a\nb", &PixelStyle::default(), &BOLD),
+            vec!["a", "b"]
+        );
         // A short line is centred / left-aligned under a long one.
         let first_col = |align| {
             let img = render(
@@ -556,6 +726,7 @@ mod tests {
                     align,
                     ..Default::default()
                 },
+                &BOLD,
             )
             .unwrap();
             let y = img.h * 3 / 4;
@@ -615,8 +786,8 @@ mod tests {
             .iter()
             .map(|&(text, pos, size, color, bg, frame)| {
                 let (style, x, y, w, h) =
-                    title_layout(text, pos, &TextStyle::new(size, color, bg), frame);
-                let img = render(text, &style).unwrap();
+                    title_layout(text, pos, &TextStyle::new(size, color, bg), &BOLD, frame);
+                let img = render(text, &style, &BOLD).unwrap();
                 assert_eq!((img.w, img.h), (w, h));
                 (x, y, hash(&img))
             })
@@ -629,6 +800,106 @@ mod tests {
                 (678, 86, 9115764565305532520),
                 (55, 1320, 8815692501115127301),
             ]
+        );
+    }
+
+    #[test]
+    fn weights_have_their_own_glyphs_and_widths() {
+        let style = PixelStyle {
+            size: 100.0,
+            ..Default::default()
+        };
+        let mut last = 0;
+        for w in [
+            Weight::Regular,
+            Weight::Medium,
+            Weight::Semibold,
+            Weight::Bold,
+        ] {
+            let font = Font::bundled(w);
+            let text = "А бегать начинаешь — ёЁйЙщЩ № „“«»";
+            assert!(missing_glyphs(text, &font).is_empty(), "{}", font.name());
+            let (width, _) = measure(text, &style, &font);
+            assert!(width > last, "{} is wider: {width} > {last}", font.name());
+            last = width;
+            // Each weight kerns with its own table.
+            let f = font.open().unwrap();
+            assert!(
+                f.kern_units(f.font.glyph_id('A'), f.font.glyph_id('V')) < -100,
+                "{}",
+                font.name()
+            );
+        }
+    }
+
+    /// A font collection of whole font files: their tables stay where they are in the file,
+    /// so table offsets are shifted by where each file lands.
+    fn collection(fonts: &[&[u8]]) -> Vec<u8> {
+        let u32_at = |d: &[u8], i: usize| u32::from_be_bytes(d[i..i + 4].try_into().unwrap());
+        let mut out = b"ttcf\0\x01\0\0".to_vec();
+        out.extend((fonts.len() as u32).to_be_bytes());
+        let mut at = 12 + 4 * fonts.len();
+        for f in fonts {
+            out.extend((at as u32).to_be_bytes());
+            at += f.len();
+        }
+        for f in fonts {
+            let base = out.len() as u32;
+            let mut f = f.to_vec();
+            let tables = u16::from_be_bytes([f[4], f[5]]) as usize;
+            for t in 0..tables {
+                let i = 12 + 16 * t + 8;
+                let moved = u32_at(&f, i) + base;
+                f[i..i + 4].copy_from_slice(&moved.to_be_bytes());
+            }
+            out.extend(f);
+        }
+        out
+    }
+
+    #[test]
+    fn font_files_and_collections_by_face() {
+        let bytes = |w| Font::bundled(w).data.into_owned();
+        let (regular, medium) = (bytes(Weight::Regular), bytes(Weight::Medium));
+        let name = |s: &str| FaceChoice::Name(s.into());
+        // A single font needs no face; its own name is accepted, another is an error.
+        let one = Font::parse(medium.clone(), None).unwrap();
+        assert_eq!((one.name(), one.index()), ("Inter Medium", 0));
+        assert!(Font::parse(medium.clone(), Some(&name("medium"))).is_ok());
+        let e = Font::parse(medium.clone(), Some(&name("Bold"))).unwrap_err();
+        assert!(
+            e.contains("no face named \"Bold\"") && e.contains("Inter Medium"),
+            "{e}"
+        );
+
+        let ttc = collection(&[&regular, &medium, &medium]);
+        let e = Font::parse(ttc.clone(), None).unwrap_err();
+        assert!(
+            e.contains("3 faces") && e.contains("1 \"Inter Medium\""),
+            "{e}"
+        );
+        let e = Font::parse(ttc.clone(), Some(&name("Medium"))).unwrap_err();
+        assert!(e.contains("2 faces are named"), "{e}");
+        let e = Font::parse(ttc.clone(), Some(&FaceChoice::Index(3))).unwrap_err();
+        assert!(e.contains("no face number 3"), "{e}");
+        let ttc = collection(&[&regular, &medium]);
+        let face = Font::parse(ttc.clone(), Some(&name("Medium"))).unwrap();
+        assert_eq!(face.index(), 1);
+        // The chosen face is what is drawn, kerning included.
+        let style = PixelStyle {
+            size: 60.0,
+            ..Default::default()
+        };
+        let draw = |f: &Font| render("AVTo Привет", &style, f).unwrap();
+        assert_eq!(draw(&face), draw(&Font::bundled(Weight::Medium)));
+        assert_ne!(
+            draw(&face),
+            draw(&Font::parse(ttc, Some(&FaceChoice::Index(0))).unwrap())
+        );
+        assert!(
+            Font::parse(b"not a font".to_vec(), None)
+                .unwrap_err()
+                .contains("not a usable font")
         );
     }
 }

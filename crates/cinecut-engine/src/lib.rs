@@ -1064,11 +1064,29 @@ impl Engine {
         ))
     }
 
+    /// The project state, the range, and any font file whose content is no longer the one the
+    /// project recorded (`FONT_CHANGED` is a warning, so such a preview is rendered).
     fn preview_key(&self, range: Option<(i64, i64)>) -> String {
-        match range {
-            None => self.project().content_id(),
-            Some((a, b)) => format!("{}r{a}x{b}", self.project().content_id()),
+        let p = self.project();
+        let mut key = p.content_id();
+        if let Some((a, b)) = range {
+            key.push_str(&format!("r{a}x{b}"));
         }
+        let fonts: std::collections::BTreeSet<(&str, &str)> = p
+            .titles
+            .values()
+            .map(|t| &t.style)
+            .chain(p.subtitles.as_ref().map(|s| &s.style))
+            .filter_map(|s| s.look.font.as_ref())
+            .map(|f| (f.path.as_str(), f.fingerprint.as_str()))
+            .collect();
+        for (path, chosen) in fonts {
+            match cinecut_media::probe::fingerprint(Path::new(path)) {
+                Ok(now) if now != chosen => key.push_str(&format!("f{now}")),
+                _ => {}
+            }
+        }
+        key
     }
 
     /// Plan and render the current revision. The plan is built from an immutable snapshot,

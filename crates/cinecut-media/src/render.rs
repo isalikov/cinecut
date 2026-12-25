@@ -137,10 +137,13 @@ pub fn title_images(
     dir: &Path,
 ) -> Result<Vec<TitleImage>, MediaError> {
     let mut out = Vec::new();
+    let mut fonts = crate::fonts::Fonts::default();
     for (j, t) in plan.titles.iter().enumerate() {
+        let font = fonts.get(&t.style).map_err(MediaError::Io)?;
         let (style, x, y, _, _) =
-            cinecut_perception::text::title_layout(&t.text, t.pos, &t.style, size);
-        let img = cinecut_perception::text::render(&t.text, &style).map_err(MediaError::Io)?;
+            cinecut_perception::text::title_layout(&t.text, t.pos, &t.style, font, size);
+        let img =
+            cinecut_perception::text::render(&t.text, &style, font).map_err(MediaError::Io)?;
         let path = dir.join(format!("title{j}.png"));
         std::fs::write(&path, cinecut_perception::encode::png_rgba(&img))
             .map_err(|e| MediaError::Io(format!("cannot write '{}': {e}", path.display())))?;

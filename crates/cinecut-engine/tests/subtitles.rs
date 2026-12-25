@@ -10,13 +10,14 @@ mod common;
 
 use cinecut_core::Rate;
 use cinecut_core::project::TitlePos;
-use cinecut_core::text::TextStyle;
+use cinecut_core::text::{TextStyle, Weight};
 use cinecut_core::time::Time;
 use cinecut_core::transcript::{TRANSCRIPT_VERSION, Transcript, Word};
 use cinecut_engine::fs::FsPolicy;
 use cinecut_engine::{Config, Engine, EvalOpts, ExportReq, InspectReq};
 use cinecut_media::decode::extract_frame;
 use cinecut_media::{CancelToken, MediaError, Transcriber};
+use cinecut_perception::text::Font;
 use serde_json::json;
 use std::path::Path;
 
@@ -117,6 +118,7 @@ fn burned_in_and_exported_subtitles() {
         "CUE",
         TitlePos::Bottom,
         &TextStyle::new(0.15, [255; 4], Some([0, 255, 0, 255])),
+        &Font::bundled(Weight::Bold),
         (320, 180),
     );
     let at = |k: i64| {

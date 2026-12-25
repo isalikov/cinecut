@@ -3,6 +3,7 @@
 use crate::cache::Cache;
 use crate::fs::FsPolicy;
 use cinecut_core::project::Asset;
+use cinecut_core::text::{FaceChoice, FontFile};
 use cinecut_core::time::Time;
 use cinecut_core::transcript::Transcript;
 use cinecut_media::{Backend, CancelToken, probe};
@@ -93,6 +94,24 @@ impl cinecut_lang::Host for EngineHost<'_> {
             p.to_string_lossy().into_owned(),
             String::from_utf8_lossy(&bytes).into_owned(),
         ))
+    }
+
+    fn read_font(&mut self, path: &str, face: Option<&FaceChoice>) -> Result<FontFile, String> {
+        let p = self.fs.input(self.base, path)?;
+        let ext = p
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if !["ttf", "otf", "ttc"].contains(&ext.as_str()) {
+            return Err(format!("'{path}' is not a font file (.ttf, .otf or .ttc)"));
+        }
+        let font = cinecut_media::fonts::read(&p, face)?;
+        Ok(FontFile {
+            fingerprint: probe::fingerprint(&p).map_err(|e| e.to_string())?,
+            path: p.to_string_lossy().into_owned(),
+            face: font.index(),
+            name: font.name().to_string(),
+        })
     }
 
     fn read_lut(&mut self, path: &str) -> Result<(String, String), String> {
