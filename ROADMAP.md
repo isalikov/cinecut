@@ -49,6 +49,7 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ✅ Timeline markers (`marker()`), usable as times
 - ✅ Nested sequences (`sequence()`), expanded in place
 - ⬜ Revision-aware incremental render planning
+- ⬜ Effects made by agents in Cine-Pipe: drawings (SVG over time), effect definitions with parameters, picture operations, freeze and speed ramps; no built-in collection (docs/PLAN.md, P12)
 
 ## Milestone 4 — Professional workflow ⬜
 - ✅ Proxies of heavy sources for watch, analysis and previews (`inspect q=proxy`)

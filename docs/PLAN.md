@@ -544,6 +544,145 @@ footage.
   core unit tests, engine `tests/hearing.rs` and `tests/transcripts.rs` (stub), CLI and MCP.
   Schema 1,421 → 1,446. Decision D45.
 
+### P12 — Effects: an engine, not a collection (planned 2026-12-25)
+
+**Goal.** An agent can make an effect Cinecut has never heard of, in Cine-Pipe, look at it,
+correct it and use it in the edit: graphics over footage, full-frame cards between shots, inserts
+with a treated picture, animated text. Cinecut ships the engine; collections are separate files.
+
+**Owner's decisions.**
+- Extend Cine-Pipe and the API; no second language.
+- Effects are a tool that is there when needed. No text, lint or hint may suggest adding one.
+- No built-in collection now. The effects in the tests prove that the engine is sufficient; they
+  are not a product. A collection must be possible later without touching Cinecut (`import()`).
+- Release and tag only when the owner says so.
+
+**What 0.5.0 can and cannot do.** A mock-up (grey insert with a viewfinder frame, blinking REC and a
+running timecode) worked with `grade(saturation=0)` and `place(fx, at=start(c))`: assembly, anchors,
+transparency and `watch` of the timeline are there. The frame itself had to be drawn by an outside
+script, one SVG per frame, and joined into a transparent MOV. Missing: drawing, anything that
+depends on time except keyframes, user-defined operations, picture operations other than grade/LUT
+(V1 clips cannot even be scaled), freeze and speed ramps. `watch target=<clip>` shows untouched
+source frames (`engine/src/watch.rs`, `subject`), and the cache has no size limit.
+
+**Target syntax** (adjust where the parser demands it, keep the meaning):
+
+```python
+effect viewfinder(label="REC", color="white") {
+  k = ease_out(t / 0.35s)                       # a local value; may depend on time
+  picture | grade(saturation=0)                 # layer 1: the clip's own picture
+  draw("""<svg viewBox="0 0 {w} {h}">… opacity="{k}" … {label} {timecode(t)} …</svg>""")   # layer 2
+}
+aside = talk | trim(29.4s, 32.6s) | viewfinder(label="REC")   # any clip on any video track
+card  = draw("cards/chapter.svg", dur=3s, title="Day two")    # a silent clip for V1 or V2..V9
+timeline(a, card, aside, b)
+import("packs/news.cine")                                     # effect definitions only
+```
+
+**Model.**
+1. An effect is an ordered stack of layers: `picture` (may appear several times), `draw(...)`,
+   `fill(color)`. Layers take operations (P12.6). Every number in it may be an expression.
+2. Time: `t` from the clip's start, `dur`, `p` (0..1), `frame`, `fps`; `w`, `h` are the project's
+   frame, so previews draw the same composition smaller (D17).
+3. Frame n depends only on the definition, the arguments, the input frame and the settings: no
+   state between frames, no clock, `random(seed)` is a hash. Hence exact ranges and parts,
+   frames in parallel, a cheap `watch`, a content-addressed cache.
+4. Order on a clip: source, speed, grade/LUT, effects as written, transform, fades. Sound untouched.
+5. `split()` stays render-identical: the halves keep the effect's clock (offset and full length).
+   Trims restart it: an effect belongs to the clip, not to the material.
+6. Re-defining an effect changes every use, like a sequence. Its text and the text of its drawings
+   are stored in the project, so editing or losing a pack never changes an old film; images and
+   fonts stay files with fingerprints (missing: error, changed: warning, as for fonts).
+7. A project that uses drawings or effects is written as format version 2, so an older Cinecut
+   refuses it (`Project::from_json` already does) instead of rendering without them. Every other
+   project stays version 1, byte for byte.
+8. Errors name the effect and line:col, inside drawings too. Nothing is dropped silently: an
+   unsupported SVG element is an error that names it.
+9. Inputs of an effect are a list from the start (one `picture` until P12.8).
+
+**Rendering.**
+- Drawings: SVG through `resvg` (pure Rust, MIT/Apache-2.0, no browser; its README promises the same
+  pixels on every platform). Default features off: no system fonts, only the bundled Inter and font
+  files through `FsPolicy`. References to files or URLs inside an SVG are refused; images come in
+  as parameters. tiny-skia pixels are premultiplied, overlays expect straight alpha.
+- Picture operations are Cinecut's own arithmetic on RGBA frames in encoded BT.709 (as D5, D16,
+  D30), not FFmpeg filters: equal on every FFmpeg, any parameter can follow time, testable without
+  FFmpeg. Filter strings from an agent are never accepted.
+- Baking: FFmpeg decodes the clip (after speed, rate and look) into a pipe, frames are computed on
+  several threads, a second FFmpeg writes an intra-only intermediate at the render's fitted size,
+  and the existing graph reads it like any source. Picture and sound already run apart (D29), so
+  the sound keeps reading the original. Without effects no code path changes. `process.rs` gives
+  processes nothing on stdin today: the new two-pipe function needs the same timeouts and
+  cancellation, and no deadlock when either side dies.
+- New pure crate `cinecut-effects` (templates, layers, pixel operations) on core and lang; media
+  moves the frames, engine joins them. A panic in a third-party renderer must end as an error.
+- Limits: evaluation steps, SVG size and nodes per frame, canvas size, blur radius.
+
+**Considered and rejected.** HTML in headless Chrome inside Cinecut (a browser to install, results
+tied to its version); raw FFmpeg filter strings (unsafe, differ between versions); an embedded
+script language (a second language; reconsider only if expressions and loops prove too weak); GPU
+shaders (differ between machines).
+
+- [ ] **P12.1 Measure, then decide.** A scratch crate, nothing merged. (a) ms per 1080p frame,
+  parsing included, for a viewfinder, a card with 12 animated words, a name plate with a shadow and
+  a full-frame blur; (b) growth of the stripped release binary; (c) frames per second of decode →
+  pipe → identity → pipe → encode at 1080p and 2160p; (d) MB per second of intermediates for
+  handheld footage and for drawings (FFV1, qtrle, near-lossless H.264); (e) minimum Rust, licences,
+  musl and Windows. Gate: drawing and pipe at 30 fps or more at 1080p, binary at most 4 MB larger.
+  If resvg fails: tiny-skia with a small shape vocabulary under the same model, after asking the
+  owner. If intermediates of long clips are too large: bounded chunks, deleted after use. Record
+  the numbers as decision D46.
+- [ ] **P12.2 Expressions over time.** Comparisons, `and`/`or`/`not`, `%`, `if(c, a, b)`; `min max
+  abs floor ceil round sqrt pow sin cos clamp lerp`; `ease ease_in ease_out` with the curves of
+  keyframes, `keys([(t, v, ease)...])`, `blink`, `random(seed)`, `noise(x, seed)`; `mix` of colours;
+  `timecode fixed upper len words chars text_width`. Triple-quoted strings. Templates: `{expr}`,
+  `{for i, x in list}`, `{if}`/`{else}`, `{end}`, `{{`/`}}`; inserted values are XML-escaped. `t`
+  exists only inside effects and drawings. `text_width` comes through a trait like `Host`, because
+  lang depends on core only. Accept: table tests, limits, error positions, every existing script
+  evaluates as before.
+- [ ] **P12.3 Drawings as clips.** `draw(svg or file, dur=, name=value...)` makes a generated source:
+  a clip without sound for V1 (over black) and V2..V9, with trim, transform, keys, fades, grade,
+  anchors, split, sequences and dissolves. The plan leaves its path to the engine, which draws at
+  the render's size. First golden tests of old projects: framemd5 of a render, bytes of the JSON.
+  Accept: hashes of drawn frames equal on macOS and Linux in CI; pixels of the exported file; a
+  range and split parts equal the full render; preview and export show one composition; Cyrillic;
+  reopened project; cancelling leaves no files.
+- [ ] **P12.4 Effects on clips.** `effect name(params) { }`, `| name(args)`, `import()`, layers
+  `picture` (with grade/LUT), `draw`, `fill`; `Clip.fx`; baking; `inspect q=effects` (parameters
+  and uses; with `id=` the source, to copy and change). Accept: the viewfinder written only in
+  Cine-Pipe; an effect that only passes `picture` through moves no pixel by more than the rounding
+  measured in P12.1 and leaves the sound bit-identical; dissolves into and out of an effect clip;
+  sped and rate-converted clips; `split` identical; clear errors for unknown, recursive and unused
+  parameters or names.
+- [ ] **P12.5 Seeing and checking.** `watch target=<clip>` shows a clip with effects as it will look,
+  computing only the frames shown, without a render; `watch target="effect:name"` shows a definition
+  with its default parameters over a neutral picture. Lint on computed frames:
+  `TEXT_OUTSIDE_SAFE_AREA` and `TEXT_TOO_SMALL` for text inside drawings, `EFFECT_EMPTY` (draws
+  nothing), `FLASHING` (more than three opposing brightness swings in a second). Unchanging frames
+  are drawn once. The cache gets a size limit, least recently used first.
+- [ ] **P12.6 Treating the picture.** Operations on layers, all parameters over time:
+  `transform(scale, pos, rotate, opacity, crop)`, `mask(svg | round=)`, `blend(mode)`, `blur`,
+  `sharpen`, `pixelate`, `vignette`, `grain`, `shift` of colour channels. Accept: a picture in a
+  rounded frame over its own blurred copy; a glitch from shifted copies; a push-in on V1; each
+  operation tested on synthetic frames; speed measured against P12.1.
+- [ ] **P12.7 Time.** `freeze(at=, dur=)` and speed ramps on clips. Separate from drawing, because
+  speed takes part in every time mapping (anchors, transcripts, subtitles, ducking, beats). Accept:
+  exact frame counts, words and subtitles follow, `split` identical, the sound rule documented.
+- [ ] **P12.8 Two pictures.** Clips as effect parameters (split screen) and effects as transitions
+  between V1 clips (`from`, `to`, `p`). Accept: a split screen and a custom transition written in
+  Cine-Pipe; frame counts of dissolves unchanged.
+- [ ] **P12.9 Agents.** Documentation lands with every item; this is the final pass. Topics `effects`
+  and `drawing`, SPEC within its 1,700 bytes (2 left: consolidate first), MCP schema at most 1,490
+  tokens, LANGUAGE, PROJECT_FORMAT, ARCHITECTURE, MCP, SKILL.md. Two fresh agents that know only the
+  MCP texts: one is asked for an effect no document describes, and makes, watches, corrects and
+  uses it; the other gets an ordinary edit without a word about effects, and uses none.
+
+After P12.5 the engine is useful on its own: propose a release to the owner there.
+
+**Not in P12:** a collection, tracking of moving objects, cutting people out of the background, 3D,
+simulations with state, Lottie or After Effects import, sound effects. A finished video with
+transparency from any tool still goes in through `place()`.
+
 ---
 
 ## 3. Definition of done (every item)
