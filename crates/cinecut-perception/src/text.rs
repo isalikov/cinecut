@@ -23,26 +23,28 @@ pub struct Font {
     name: String,
 }
 
+/// A font file of the bundled Inter as a `static` array: a static has one address, so every
+/// crate that uses it shares one copy. (An `include_bytes!` inside a function is a constant,
+/// and each crate that inlines the function would hold the bytes again.)
+macro_rules! font_file {
+    ($name:ident, $path:literal) => {
+        static $name: [u8; include_bytes!($path).len()] = *include_bytes!($path);
+    };
+}
+
+font_file!(INTER_REGULAR, "../../../assets/fonts/Inter-Regular.ttf");
+font_file!(INTER_MEDIUM, "../../../assets/fonts/Inter-Medium.ttf");
+font_file!(INTER_SEMIBOLD, "../../../assets/fonts/Inter-SemiBold.ttf");
+font_file!(INTER_BOLD, "../../../assets/fonts/Inter-Bold.ttf");
+
 /// The font file of a weight of the bundled Inter, and the full name of its face. Titles and
 /// drawings share these bytes, so the binary holds one copy.
 pub fn bundled_font(weight: Weight) -> (&'static [u8], &'static str) {
     match weight {
-        Weight::Regular => (
-            include_bytes!("../../../assets/fonts/Inter-Regular.ttf"),
-            "Inter 4.1 Regular",
-        ),
-        Weight::Medium => (
-            include_bytes!("../../../assets/fonts/Inter-Medium.ttf"),
-            "Inter 4.1 Medium",
-        ),
-        Weight::Semibold => (
-            include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf"),
-            "Inter 4.1 SemiBold",
-        ),
-        Weight::Bold => (
-            include_bytes!("../../../assets/fonts/Inter-Bold.ttf"),
-            "Inter 4.1 Bold",
-        ),
+        Weight::Regular => (&INTER_REGULAR, "Inter 4.1 Regular"),
+        Weight::Medium => (&INTER_MEDIUM, "Inter 4.1 Medium"),
+        Weight::Semibold => (&INTER_SEMIBOLD, "Inter 4.1 SemiBold"),
+        Weight::Bold => (&INTER_BOLD, "Inter 4.1 Bold"),
     }
 }
 
