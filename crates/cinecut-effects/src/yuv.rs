@@ -135,18 +135,31 @@ impl Touched {
 
     /// The pixels where `layer` (premultiplied RGBA of the frame's size) has alpha above 0.
     pub fn cover(&mut self, layer: &Canvas) -> Result<(), String> {
-        let w = self.w as usize;
-        if (layer.w, layer.h) != (self.w, self.h) || layer.px.len() != w * self.h as usize * 4 {
+        if (layer.w, layer.h) != (self.w, self.h) {
             return Err(format!(
                 "a layer of {}x{} marks a frame of {}x{}",
                 layer.w, layer.h, self.w, self.h
             ));
         }
+        self.cover_px(&layer.px)
+    }
+
+    /// `cover` for pixels without a `Canvas` around them (a shared, cached layer): premultiplied
+    /// RGBA of the frame's size, row after row.
+    pub fn cover_px(&mut self, px: &[u8]) -> Result<(), String> {
+        let w = self.w as usize;
+        if px.len() != w * self.h as usize * 4 {
+            return Err(format!(
+                "{} bytes of pixels mark a frame of {}x{}",
+                px.len(),
+                self.w,
+                self.h
+            ));
+        }
         if w == 0 {
             return Ok(());
         }
-        for ((row, mask), any) in layer
-            .px
+        for ((row, mask), any) in px
             .chunks_exact(w * 4)
             .zip(self.mask.chunks_exact_mut(w))
             .zip(self.rows.iter_mut())
@@ -938,6 +951,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_layer_touches_where_it_is_not_transparent() {
+        let (w, h) = (37u32, 9u32);
+        let mut c = Canvas::new(w, h);
+        // Alpha 1 counts; a long transparent run is skipped; row 4 stays clear.
+        for &(x, y, a) in &[(0, 0, 255), (36, 0, 1), (20, 2, 128), (5, 8, 7)] {
+            let i = ((y * w + x) * 4) as usize;
+            c.px[i..i + 4].copy_from_slice(&[a / 2, 0, 0, a]);
+        }
+        let mut t = Touched::new(w, h);
+        t.cover_px(&c.px).unwrap();
+        let mut u = Touched::new(w, h);
+        u.cover(&c).unwrap();
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 4 + 3) as usize;
+                assert_eq!(t.get(x, y), c.px[i] > 0, "{x},{y}");
+                assert_eq!(u.get(x, y), t.get(x, y), "{x},{y}");
+            }
+        }
+        assert!(t.row(4).is_none());
+        assert!(t.cover_px(&c.px[4..]).is_err());
+        assert!(t.cover(&Canvas::new(w, h + 1)).is_err());
+        t.clear();
+        assert!(t.is_empty());
     }
 
     #[test]
