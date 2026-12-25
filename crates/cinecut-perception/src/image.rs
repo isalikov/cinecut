@@ -69,9 +69,8 @@ impl Image {
         for yy in y0..y1 {
             for xx in x0..x1 {
                 let i = (yy as usize * self.w as usize + xx as usize) * 3;
-                for k in 0..3 {
-                    let v = (self.px[i + k] as u32 * (255 - a) + c[k] as u32 * a) / 255;
-                    self.px[i + k] = v as u8;
+                for (px, c) in self.px[i..i + 3].iter_mut().zip(c) {
+                    *px = ((*px as u32 * (255 - a) + c as u32 * a) / 255) as u8;
                 }
             }
         }
