@@ -270,13 +270,15 @@ fn squeezed_paints_and_pictures_too_small_to_see_draw_at_160_and_1080p() {
 fn shapes_that_cross_the_frame_from_far_away() {
     let lib = library();
     // The renderer's arithmetic overflows past 10^9 pixels: such a shape was drawn at 160 px
-    // and stopped the renderer at 1080p (or the other way round). Refused at every size.
-    let says = "the renderer cannot draw that far";
-    refused_at_every_size(
+    // and stopped the renderer at 1080p (or the other way round). Refused at every size, with
+    // the element and the limit.
+    let says = "frame widths from it; the renderer draws at most 1000 frame widths away";
+    let at = refused_at_every_size(
         &lib,
-        r#"<rect x="-1e9" y="-1e9" width="2e9" height="2e9" fill="white"/>"#,
-        says,
+        r#"<rect id="huge" x="-1e9" y="-1e9" width="2e9" height="2e9" fill="white"/>"#,
+        "the shape #huge crosses the frame and reaches 520833 frame widths from it",
     );
+    assert_eq!(at, (2, 7));
     refused_at_every_size(
         &lib,
         r#"<line x1="-1e12" y1="5" x2="1e12" y2="500" stroke="white" stroke-width="3"/>"#,
@@ -286,6 +288,11 @@ fn shapes_that_cross_the_frame_from_far_away() {
         &lib,
         r#"<g transform="scale(1e12)"><circle r="1" fill="white"/></g>"#,
         says,
+    );
+    refused_at_every_size(
+        &lib,
+        r#"<text id="far" x="-10" y="100" font-size="40" transform="scale(1e9 1)" fill="white">Ab</text>"#,
+        "the text #far crosses the frame",
     );
     // Far shapes that do not cross it are never drawn, and closer ones are drawn.
     draws_at_every_size(
@@ -297,4 +304,35 @@ fn shapes_that_cross_the_frame_from_far_away() {
         r#"<rect x="-1e6" y="-1e6" width="2e6" height="2e6" fill="white"/>"#,
     );
     assert!(near.iter().all(|c| alpha(c) == 255 * c.px.len() as u64 / 4));
+    // Ordinary large shapes: a ring grown to 20 frame widths (its band through the frame), a strip 50 frames long scrolled
+    // halfway, a radial wedge of radius w + h, as a countdown draws it.
+    let (w, h) = (f64::from(FRAME.0), f64::from(FRAME.1));
+    let large = [
+        format!(
+            r#"<circle cx="{}" cy="{}" r="{}" fill="none" stroke="white" stroke-width="{}"/>"#,
+            w / 2.0 - 20.0 * w,
+            h / 2.0,
+            20.0 * w,
+            0.6 * w
+        ),
+        format!(
+            r#"<g transform="translate({} 0)"><rect width="{}" height="{}" fill="white"/></g>"#,
+            -25.0 * w,
+            50.0 * w,
+            h / 3.0
+        ),
+        format!(
+            r#"<path d="M{cx} {cy} L{cx} {top} A{r} {r} 0 1 1 {x2} {y2} Z" fill="white"/>"#,
+            cx = w / 2.0,
+            cy = h / 2.0,
+            top = h / 2.0 - (w + h),
+            r = w + h,
+            x2 = w / 2.0 - (w + h) * 0.6f64.sin(),
+            y2 = h / 2.0 - (w + h) * 0.6f64.cos()
+        ),
+    ];
+    for body in &large {
+        let drawn = draws_at_every_size(&lib, body);
+        assert!(drawn.iter().all(|c| alpha(c) > 0), "{body}");
+    }
 }

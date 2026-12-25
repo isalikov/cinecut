@@ -1211,8 +1211,12 @@ fn judge_texts(
                 x < fw * 0.05 || y < fh * 0.05 || x + w > fw * 0.95 || y + h > fh * 0.95
             })
             .collect();
+        // Counted in frames: an element may show several texts in one (in a loop). A frame is
+        // outside when one of them leaves the area.
+        let frames_out = outside.iter().map(|v| v.n).collect::<BTreeSet<_>>().len();
+        let frames_seen = seen.iter().map(|v| v.n).collect::<BTreeSet<_>>().len();
         if let (true, Some(first), Some(last)) = (
-            outside.len() * 2 > seen.len(),
+            frames_out * 2 > frames_seen,
             outside.first(),
             outside.last(),
         ) {
@@ -1225,12 +1229,13 @@ fn judge_texts(
                     "TEXT_OUTSIDE_SAFE_AREA",
                     s.clip.clone(),
                     format!(
-                        "text \"{}\" ({whom}): box at ({x:.0}, {y:.0}) size {w:.0}x{h:.0} leaves the 90% title-safe area of {}x{} in {} of the {} sampled frames that show it; move it inward or shorten it",
+                        "text \"{}\"{} ({whom}): box at ({x:.0}, {y:.0}) size {w:.0}x{h:.0} leaves the 90% title-safe area of {}x{} in {} of the {} sampled frames that show it; move it inward or shorten it",
                         last.text,
+                        more_texts(&outside, last),
                         frame.0,
                         frame.1,
-                        outside.len(),
-                        seen.len()
+                        frames_out,
+                        frames_seen
                     ),
                 )
                 .at(at(first.n), at(last.n + 1)),
@@ -1276,8 +1281,9 @@ fn judge_texts(
                 "TEXT_TOO_SMALL",
                 s.clip.clone(),
                 format!(
-                    "text \"{}\" ({whom}): font height {:.1}% of the shorter side of the frame ({px:.0} px at {short}p) is below {:.1}%; hard to read on small screens — make its font-size {factor:.2}x larger{larger}",
+                    "text \"{}\"{} ({whom}): font height {:.1}% of the shorter side of the frame ({px:.0} px at {short}p) is below {:.1}%; hard to read on small screens — make its font-size {factor:.2}x larger{larger}",
                     first.text,
+                    more_texts(most, first),
                     size * 100.0,
                     crate::lint::TEXT_MIN_SIZE * 100.0
                 ),
@@ -1285,6 +1291,19 @@ fn judge_texts(
             .at(at(first.n), at(last.n + 1)),
             group,
         ));
+    }
+}
+
+/// " and 2 more texts of this element" when `seen` shows texts other than the one named.
+fn more_texts(seen: &[&Seen], named: &Seen) -> String {
+    let others = (seen.iter().map(|v| v.text.as_str()))
+        .filter(|t| *t != named.text)
+        .collect::<BTreeSet<_>>()
+        .len();
+    match others {
+        0 => String::new(),
+        1 => " and 1 more text of this element".to_string(),
+        n => format!(" and {n} more texts of this element"),
     }
 }
 

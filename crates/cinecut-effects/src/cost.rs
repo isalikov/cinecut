@@ -37,7 +37,7 @@ pub(crate) fn check(tree: &usvg::Tree, job: Job, fit: Transform) -> Result<(), F
         work: 0.0,
         dashes: 0.0,
         image_pixels: 0,
-        far: w.max(h) * limits::FAR_FRAMES,
+        far: w * limits::FAR_FRAMES,
         nested: 0,
     };
     walk.group(tree.root(), 0)
@@ -93,6 +93,7 @@ impl Walk<'_> {
                         let byte = text_byte(self.job.svg, t, piece);
                         return Err(Fault { byte, message });
                     }
+                    self.not_far("text", t.id(), Some(t.abs_stroke_bounding_box()))?;
                     self.group(t.flattened(), layers)?;
                 }
             }
@@ -239,7 +240,8 @@ impl Walk<'_> {
     }
 
     fn path(&mut self, p: &usvg::Path, layers: usize) -> Result<(), Fault> {
-        self.not_far(p.id(), p.abs_stroke_bounding_box().or(p.abs_bounding_box()))?;
+        let bounds = p.abs_stroke_bounding_box().or(p.abs_bounding_box());
+        self.not_far("shape", p.id(), bounds)?;
         if let Some(s) = p.stroke()
             && s.dasharray().is_some()
             && s.linecap() != usvg::LineCap::Butt
@@ -279,9 +281,10 @@ impl Walk<'_> {
         Ok(())
     }
 
-    /// A shape that crosses the frame and reaches farther than [`limits::FAR_FRAMES`] frame
-    /// sides from it (`bounds` in the drawing's units). One wholly beyond is never drawn.
-    fn not_far(&self, id: &str, bounds: Option<usvg::Rect>) -> Result<(), Fault> {
+    /// A shape, text or picture (`what`) that crosses the frame and reaches farther than
+    /// [`limits::FAR_FRAMES`] frame widths from it (`bounds` in the drawing's units). One wholly
+    /// beyond is never drawn.
+    fn not_far(&self, what: &str, id: &str, bounds: Option<usvg::Rect>) -> Result<(), Fault> {
         let Some(r) = bounds.and_then(|b| b.transform(self.fit)) else {
             return Ok(());
         };
@@ -298,12 +301,17 @@ impl Walk<'_> {
         let crosses = l < far && rr > -far && t < far && b > -far;
         let reach = l.abs().max(t.abs()).max(rr.abs()).max(b.abs());
         if crosses && reach > far {
+            let named = if id.is_empty() {
+                format!("a {what}")
+            } else {
+                format!("the {what} #{id}")
+            };
+            let widths = reach / f64::from(self.job.frame.0);
             return Err(self.fault(
                 id,
                 format!(
-                    "a shape here reaches {reach:.1e} pixels from the frame and crosses it; the \
-                     renderer cannot draw that far: keep its coordinates within {far:.0} pixels \
-                     ({:.0} frame sides)",
+                    "{named} crosses the frame and reaches {widths:.0} frame widths from it; the \
+                     renderer draws at most {:.0} frame widths away: keep its coordinates closer",
                     limits::FAR_FRAMES
                 ),
             ));
@@ -353,7 +361,7 @@ impl Walk<'_> {
     }
 
     fn image(&mut self, i: &usvg::Image, layers: usize) -> Result<(), Fault> {
-        self.not_far(i.id(), Some(i.abs_bounding_box()))?;
+        self.not_far("picture", i.id(), Some(i.abs_bounding_box()))?;
         match i.kind() {
             usvg::ImageKind::PNG(data) => {
                 let size = crate::image::image_size(data).unwrap_or((0, 0));

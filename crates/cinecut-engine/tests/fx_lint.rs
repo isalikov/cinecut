@@ -207,6 +207,52 @@ timeline(card)
     assert!(!out.exists());
 }
 
+/// `(x, y)` of "in x of the y sampled frames".
+fn sampled(line: &str) -> (usize, usize) {
+    let rest = line.split(" in ").last().unwrap();
+    let mut words = rest.split(' ');
+    let x = words.next().unwrap().parse().unwrap();
+    let y = words.nth(2).unwrap().parse().unwrap();
+    (x, y)
+}
+
+#[test]
+fn texts_of_one_element_are_counted_in_frames() {
+    let dir = dir_for("counts");
+    let mut e = engine(&dir);
+    // Twelve texts of one element in every frame of a clip of 30 frames, all at the edge; and
+    // a countdown whose one text says READY, SET and GO, at the edge too.
+    eval(
+        &mut e,
+        r##"project(fps=25, size=(640,360))
+loop = draw("""<svg viewBox="0 0 {w} {h}">{for k in range(12)}<text x="4" y="{30 + k * 25}" font-size="20" fill="#fff">w{k}</text>{end}</svg>""", dur=30f)
+count = draw("""<svg viewBox="0 0 {w} {h}"><text x="4" y="180" font-size="40" fill="#fff">{if(t < 1, "READY", if(t < 2, "SET", "GO"))}</text></svg>""", dur=3s)
+timeline(loop, count)
+"##,
+    );
+    let l = lint(&mut e);
+    let outside = with(&l, "TEXT_OUTSIDE_SAFE_AREA");
+    assert_eq!(outside.len(), 2, "{l}");
+    let (x, y) = sampled(outside[0]);
+    assert!(x == y && y <= 30, "{}", outside[0]);
+    assert!(
+        outside[0].contains("TEXT_OUTSIDE_SAFE_AREA loop ")
+            && outside[0]
+                .contains("text \"w11\" and 11 more texts of this element (drawing, line 1:"),
+        "{}",
+        outside[0]
+    );
+    let (x, y) = sampled(outside[1]);
+    assert!(x == y && y <= 75, "{}", outside[1]);
+    assert!(
+        outside[1].contains("TEXT_OUTSIDE_SAFE_AREA count ")
+            && outside[1]
+                .contains("text \"GO\" and 2 more texts of this element (drawing, line 1:"),
+        "{}",
+        outside[1]
+    );
+}
+
 #[test]
 fn dust_too_small_to_see_never_stops_an_export() {
     let Some((dir, mut e)) = footage("dust") else {

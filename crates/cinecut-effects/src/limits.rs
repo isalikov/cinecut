@@ -44,7 +44,7 @@ pub const IMAGE_SIDE: u32 = 16_384;
 pub const DRAWING_IMAGE_PIXELS: u64 = 33_554_432;
 /// Width or height of the frame and of a canvas.
 pub const CANVAS_SIDE: u32 = 8_192;
-/// How far a shape that crosses the frame may reach, in frame sides: the renderer's fixed-point
+/// How far a shape that crosses the frame may reach, in frame widths: the renderer's fixed-point
 /// arithmetic overflows somewhere past 10^9 pixels of the picture it draws.
 pub const FAR_FRAMES: f64 = 1_000.0;
 /// Bytes of a font file.
