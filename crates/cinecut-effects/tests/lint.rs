@@ -85,8 +85,7 @@ fn composer(p: &Paint, size: (u32, u32), alpha: bool) -> Composer {
 }
 
 fn facts(c: &Composer, n: i64) -> Facts {
-    c.facts(n)
-        .unwrap_or_else(|e| panic!("{}: {}", e.place, e.message))
+    c.facts(n).unwrap_or_else(|e| panic!("{e}"))
 }
 
 fn near(a: f32, b: f32, tolerance: f32) -> bool {
@@ -273,6 +272,29 @@ fn what_each_part_shows() {
 }
 
 #[test]
+fn a_frame_that_cannot_be_drawn_names_its_frame_and_part() {
+    let bad = r##"effect bad() {
+  picture
+  draw("""<svg viewBox="0 0 320 180"><rect width="10" height="10" fill="{if(t >= 1 and t < 1.5, "nonsense", "#fff")}"/></svg>""")
+}"##;
+    let p = footage(
+        &[("same", "effect same() {\n  picture\n}"), ("bad", bad)],
+        50,
+    );
+    let c = composer(&p, (64, 36), false);
+    assert!(c.facts(24).is_ok());
+    let e = c.facts(30).unwrap_err();
+    assert_eq!((e.frame, e.part), (30, Some(1)));
+    assert!(e.error.message.contains("nonsense"), "{e}");
+    assert!(e.to_string().starts_with("frame 30: line 3:"), "{e}");
+    // Drawing for flashes stops at the first frame that fails.
+    let e = c.luminance(0..50).unwrap_err();
+    assert_eq!((e.frame, e.part), (25, Some(1)));
+    // The layers themselves can be computed: only the drawing fails.
+    assert!(c.changes(0..50).is_ok());
+}
+
+#[test]
 fn samples_cost_the_same_for_every_length() {
     let p = footage(&[("same", "effect same() {\n  picture\n}")], 250);
     let s = composer(&p, FRAME, false).samples();
@@ -287,7 +309,7 @@ fn luminance_of_known_frames() {
     let lum = |p: &Paint, alpha: bool| {
         composer(p, (64, 36), alpha)
             .luminance(0..2)
-            .unwrap_or_else(|e| panic!("{}: {}", e.place, e.message))
+            .unwrap_or_else(|e| panic!("{e}"))
     };
     // Footage is a neutral grey.
     let g = lum(

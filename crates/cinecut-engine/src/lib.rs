@@ -395,7 +395,7 @@ impl Engine {
 
     /// Lint as eval shows it: flashes are judged only by `inspect q=lint` and exports.
     fn lint_now(&mut self, p: &Project) -> Vec<Diagnostic> {
-        self.lint_full(p, false)
+        self.lint_full(p)
     }
 
     fn saved_json(&self) -> String {
@@ -1005,10 +1005,31 @@ impl Engine {
             }
             None => return Reply::err("ERR export kind=final needs out=\"name.mp4\""),
         };
-        // Flashes are judged before an export; a warning does not stop it.
+        // Flashes are judged before an export: a warning does not stop it, a frame that cannot
+        // be drawn does, before anything is written.
         let snapshot = Arc::clone(self.session.project());
         let fps = snapshot.settings.fps;
-        let flashing = fx_lint::in_range(self.lint_flashing(&snapshot), range, fps);
+        let flashing = match self.lint_flashing(&snapshot, cancel) {
+            Ok(d) => fx_lint::in_range(d, range, fps),
+            Err(_) => {
+                return Reply::err(format!(
+                    "ERR cancelled\n(no file was written to {})",
+                    out.display()
+                ));
+            }
+        };
+        if validate::has_errors(&flashing) {
+            let lines: Vec<String> = (flashing.iter())
+                .filter(|d| d.severity == Severity::Error)
+                .take(6)
+                .map(|d| d.to_string())
+                .collect();
+            return Reply::err(format!(
+                "ERR timeline has errors:\n{}\n(no file was written to {})",
+                lines.join("\n"),
+                out.display()
+            ));
+        }
         match self.render_to(profile, range, &out, cancel) {
             Ok(report) => {
                 let mut text = format!("OK {}\n{}", report_line(&report), self.sync_line());
@@ -1691,7 +1712,9 @@ impl Engine {
                 Reply::ok(page("annotations", total, offset, lines))
             }
             "lint" => {
-                let diags = self.lint_full(&p, true);
+                let Ok(diags) = self.lint_with_flashes(&p, cancel) else {
+                    return Reply::err("ERR cancelled");
+                };
                 let lines: Vec<String> = diags
                     .iter()
                     .skip(offset)

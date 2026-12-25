@@ -35,6 +35,23 @@ pub struct Picture<'a> {
     pub inside: Rect,
 }
 
+/// A frame of a clip that cannot be drawn: the clip frame, the part (`None`: the drawn source,
+/// `Some(i)`: the paint's effect `i`) and why, with the place in that part's definition or SVG.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrameError {
+    pub frame: i64,
+    pub part: Option<usize>,
+    pub error: FxError,
+}
+
+impl std::fmt::Display for FrameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "frame {}: {}", self.frame, self.error)
+    }
+}
+
+impl std::error::Error for FrameError {}
+
 /// Draws the frames of one `Paint` at one output size. Shared by threads; frames come in any
 /// order.
 pub struct Composer {
@@ -252,7 +269,7 @@ impl Composer {
         };
         // The layers of every part of the frame, computed first: frames without footage whose
         // layers did not change are copied.
-        let all = self.layers(n)?;
+        let all = self.layers(n).map_err(|e| e.error)?;
         if footage.is_none()
             && let Ok(still) = self.still.lock()
             && let Some(still) = still.as_ref()
@@ -282,17 +299,25 @@ impl Composer {
     }
 
     /// The layers of the drawn source (if any) and of each effect at clip frame `n`.
-    fn layers(&self, n: i64) -> Result<Vec<Vec<Layer>>, FxError> {
+    fn layers(&self, n: i64) -> Result<Vec<Vec<Layer>>, FrameError> {
         let k = self.fps.frames_to_time(n);
+        let failed = |part| {
+            move |error| FrameError {
+                frame: n,
+                part,
+                error,
+            }
+        };
         let mut all: Vec<Vec<Layer>> = Vec::with_capacity(self.effects.len() + 1);
         if let Some(s) = &self.source {
             let clock = s.src_in.saturating_add(s.speed.src(k));
-            all.push(s.bound.frame(clock, &*self.library)?);
+            all.push(s.bound.frame(clock, &*self.library).map_err(failed(None))?);
         }
-        for step in &self.effects {
+        for (i, step) in self.effects.iter().enumerate() {
             all.push(
                 step.bound
-                    .frame(step.offset.saturating_add(k), &*self.library)?,
+                    .frame(step.offset.saturating_add(k), &*self.library)
+                    .map_err(failed(Some(i)))?,
             );
         }
         Ok(all)
@@ -306,14 +331,21 @@ impl Composer {
     /// The texts of clip frame `n` and what each part shows, read from the parsed drawings
     /// without drawing. Boxes and sizes are in the pixels of the paint's frame (`paint.frame`),
     /// whatever this composer's size; the overlay's own scale and position come after.
-    pub fn facts(&self, n: i64) -> Result<Facts, FxError> {
+    pub fn facts(&self, n: i64) -> Result<Facts, FrameError> {
         let all = self.layers(n)?;
+        let failed = |part| {
+            move |error| FrameError {
+                frame: n,
+                part,
+                error,
+            }
+        };
         let mut layers = all.iter();
         let mut texts = Vec::new();
         let source = match &self.source {
             Some(s) => {
                 let first = layers.next().map_or(&[][..], Vec::as_slice);
-                let (part, t) = s.stack.facts(first, None, None)?;
+                let (part, t) = s.stack.facts(first, None, None).map_err(failed(None))?;
                 texts.extend(t);
                 Some(part)
             }
@@ -323,7 +355,8 @@ impl Composer {
         let mut visible = source.as_ref().is_none_or(|p| p.shows != Shows::Nothing);
         let mut effects = Vec::with_capacity(self.effects.len());
         for (i, (step, layers)) in self.effects.iter().zip(layers).enumerate() {
-            let (part, t) = step.stack.facts(layers, Some(visible), Some(i))?;
+            let (part, t) =
+                (step.stack.facts(layers, Some(visible), Some(i))).map_err(failed(Some(i)))?;
             texts.extend(t);
             visible = part.shows != Shows::Nothing;
             effects.push(part);
@@ -338,7 +371,7 @@ impl Composer {
     /// The frames of `frames` whose layers differ from the frame before (the first always):
     /// only they can change the picture. A clip with fewer than eight of them in every second
     /// cannot flash. Costs the evaluation of the layers, nothing is drawn.
-    pub fn changes(&self, frames: std::ops::Range<i64>) -> Result<Vec<i64>, FxError> {
+    pub fn changes(&self, frames: std::ops::Range<i64>) -> Result<Vec<i64>, FrameError> {
         let mut out = Vec::new();
         let mut before: Option<Vec<Vec<Layer>>> = None;
         for n in frames {
@@ -355,7 +388,7 @@ impl Composer {
     /// this composer's size, over a neutral grey picture for footage (nothing is decoded), and
     /// laid over black on V1 or over the same grey for an overlay. A frame whose layers are those
     /// of the frame before is not drawn again.
-    pub fn luminance(&self, frames: std::ops::Range<i64>) -> Result<Vec<Grid>, FxError> {
+    pub fn luminance(&self, frames: std::ops::Range<i64>) -> Result<Vec<Grid>, FrameError> {
         let table = facts::linear_table();
         let background = if self.alpha { [GREY; 3] } else { [0; 3] };
         let base = if self.source.is_some() {
@@ -374,7 +407,11 @@ impl Composer {
                 out.push(*last);
                 continue;
             }
-            self.canvas(&all, base, &mut s, false)?;
+            (self.canvas(&all, base, &mut s, false)).map_err(|(part, error)| FrameError {
+                frame: n,
+                part,
+                error,
+            })?;
             out.push(facts::grid(&s.a.px, self.size, background, &table));
             before = Some(all);
         }
@@ -406,7 +443,7 @@ impl Composer {
         s: &mut Scratch,
         out: &mut [u8],
     ) -> Result<(), FxError> {
-        self.canvas(all, base, s, true)?;
+        self.canvas(all, base, s, true).map_err(|(_, e)| e)?;
         let keep = match &base {
             Base::Footage(p) => Some((&p.planes, &s.touched)),
             _ => None,
@@ -434,27 +471,32 @@ enum Base<'a> {
 const GREY: u8 = 128;
 
 impl Composer {
-    /// The frame in RGBA into `s.a`. `touch`: mark what the effects change of footage.
+    /// The frame in RGBA into `s.a`. `touch`: mark what the effects change of footage. An error
+    /// names the part that failed (`None`: the drawn source or the footage).
     fn canvas(
         &self,
         all: &[Vec<Layer>],
         base: Base,
         s: &mut Scratch,
         touch: bool,
-    ) -> Result<(), FxError> {
+    ) -> Result<(), (Option<usize>, FxError)> {
         s.touched.clear();
         let mut layers = all.iter();
         match (&self.source, base) {
             (Some(src), _) => {
                 let first = layers.next().map_or(&[][..], Vec::as_slice);
-                src.stack
-                    .compose(first, None, &mut s.a, None, &self.looks)?;
+                (src.stack)
+                    .compose(first, None, &mut s.a, None, &self.looks)
+                    .map_err(|e| (None, e))?;
                 if let Some(look) = &src.look {
-                    self.looks.look(look)?.apply(&mut s.a.px);
+                    self.looks
+                        .look(look)
+                        .map_err(|e| (None, e))?
+                        .apply(&mut s.a.px);
                 }
             }
             (None, Base::Footage(p)) => {
-                yuv::to_rgba(&p.planes, p.inside, &mut s.a).map_err(fault)?;
+                yuv::to_rgba(&p.planes, p.inside, &mut s.a).map_err(|e| (None, fault(e)))?;
             }
             (None, Base::Grey) => {
                 let (w, h) = self.size;
@@ -468,10 +510,11 @@ impl Composer {
             }
             (None, Base::Drawn) => {}
         }
-        for (step, layers) in self.effects.iter().zip(layers) {
+        for (i, (step, layers)) in self.effects.iter().zip(layers).enumerate() {
             let touched = if touch { Some(&mut s.touched) } else { None };
-            step.stack
-                .compose(layers, Some(&s.a), &mut s.b, touched, &self.looks)?;
+            (step.stack)
+                .compose(layers, Some(&s.a), &mut s.b, touched, &self.looks)
+                .map_err(|e| (Some(i), e))?;
             std::mem::swap(&mut s.a, &mut s.b);
         }
         Ok(())

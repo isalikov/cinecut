@@ -32,7 +32,7 @@ mod net;
 mod paint;
 pub mod yuv;
 
-pub use compose::{Composer, Picture};
+pub use compose::{Composer, FrameError, Picture};
 pub use facts::{
     Facts, MAX_SAMPLES, Part, SAMPLES_PER_SECOND, Shows, TEXT_CHARS, TextBox, sample_frames,
 };

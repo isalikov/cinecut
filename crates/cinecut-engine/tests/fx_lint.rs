@@ -150,6 +150,106 @@ timeline(intro, blank)
     );
 }
 
+#[test]
+fn a_frame_that_fails_only_in_the_middle_is_an_error() {
+    let dir = dir_for("fails");
+    let mut e = engine(&dir);
+    // Frames 25..37 (1 s to 1.5 s) cannot be drawn; eval checks frames 0, 49 and 99.
+    let script = r##"project(fps=25, size=(640,360))
+card = draw("""<svg viewBox="0 0 {w} {h}">
+<rect width="{w}" height="{h}" fill="{if(t >= 1 and t < 1.5, "nonsense", "#123")}"/>
+<text x="60" y="230" font-size="8" fill="#fff">fine print</text>
+</svg>""", dur=4s)
+timeline(card)
+"##;
+    let r = e.eval(script, &EvalOpts::default(), &CancelToken::new());
+    assert!(!r.ok, "a strict eval refuses it: {}", r.text);
+    assert!(
+        r.text.contains("ERR invalid result") && r.text.contains("BAD_EFFECT card"),
+        "{}",
+        r.text
+    );
+    let lenient = EvalOpts {
+        strict: false,
+        ..EvalOpts::default()
+    };
+    let r = e.eval(script, &lenient, &CancelToken::new());
+    assert!(r.ok, "{}", r.text);
+    let l = lint(&mut e);
+    let bad = with(&l, "BAD_EFFECT");
+    assert_eq!(bad.len(), 1, "{l}");
+    assert!(
+        bad[0].starts_with("ERROR BAD_EFFECT card [00:01.160..00:01.200]: frame 29 of the clip cannot be drawn (drawing, line 2:")
+            && bad[0].contains("of its SVG)")
+            && bad[0].contains("nonsense")
+            && bad[0].contains("2 of the 21 frames checked fail"),
+        "{}",
+        bad[0]
+    );
+    // The frames that could be read are still judged; no part is called empty.
+    assert_eq!(with(&l, "TEXT_TOO_SMALL").len(), 1, "{l}");
+    assert!(with(&l, "EFFECT_EMPTY").is_empty(), "{l}");
+    // The answer is kept with the facts.
+    let work = e.lint_work();
+    assert_eq!(lint(&mut e), l);
+    assert_eq!(e.lint_work().facts, work.facts);
+    // An export says it before it starts.
+    let out = dir.join("out.mp4");
+    let r = e.export(
+        &ExportReq {
+            kind: Some("final".into()),
+            out: Some(out.to_string_lossy().into_owned()),
+            ..ExportReq::default()
+        },
+        &CancelToken::new(),
+    );
+    assert!(!r.ok && r.text.contains("BAD_EFFECT card"), "{}", r.text);
+    assert!(!out.exists());
+}
+
+#[test]
+fn a_cancelled_lint_keeps_no_answer() {
+    let dir = dir_for("cancel");
+    let mut e = engine(&dir);
+    eval(
+        &mut e,
+        r##"project(fps=25, size=(320,180))
+strobe = draw("""<svg viewBox="0 0 {w} {h}"><rect width="{w}" height="{h}" fill="{if(blink(t, 0.2s), "#fff", "#000")}"/></svg>""", dur=2s)
+timeline(strobe)
+"##,
+    );
+    let cancelled = CancelToken::new();
+    cancelled.cancel();
+    let req = InspectReq {
+        q: Some("lint".into()),
+        ..InspectReq::default()
+    };
+    let r = e.inspect(&req, &cancelled);
+    assert!(!r.ok && r.text == "ERR cancelled", "{}", r.text);
+    assert_eq!(e.lint_work().grids, 0);
+    let out = dir.join("out.mp4");
+    let r = e.export(
+        &ExportReq {
+            kind: Some("final".into()),
+            out: Some(out.to_string_lossy().into_owned()),
+            ..ExportReq::default()
+        },
+        &cancelled,
+    );
+    assert!(
+        !r.ok
+            && r.text
+                .starts_with("ERR cancelled\n(no file was written to "),
+        "{}",
+        r.text
+    );
+    assert!(!out.exists());
+    // Nothing was kept: the next lint draws the frames and finds the flashes.
+    let l = lint(&mut e);
+    assert_eq!(with(&l, "FLASHING").len(), 1, "{l}");
+    assert_eq!(e.lint_work().grids, 50);
+}
+
 /// Footage under drawings and effects: FFmpeg is needed.
 fn footage(tag: &str) -> Option<(PathBuf, Engine)> {
     if !common::ffmpeg_available() {

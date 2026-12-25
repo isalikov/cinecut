@@ -12,8 +12,14 @@
 //!   its picture does, or one that only shows its picture unchanged, in every sample and in every
 //!   frame where the layers change (up to [`EXTRA_FRAMES`]).
 //! - `FLASHING`, only for an explicit lint and an export: small frames drawn over a neutral grey
-//!   picture, judged by `perception::video::flashes`. Clips whose layers change fewer than eight
-//!   times in every second are not drawn at all; neither are overlays too small to flash.
+//!   picture, judged by `perception::video::flashes`, in blocks of [`BLOCK`] frames between which
+//!   the call can be cancelled (a cancelled run keeps no answer). Clips whose layers change fewer
+//!   than eight times in every second are not drawn at all; neither are overlays too small to
+//!   flash.
+//! - `BAD_EFFECT` (an error): a frame that cannot be drawn (eval checks only the first, middle and
+//!   last), at the first such frame, with how many of the frames checked fail; or a clip whose
+//!   drawing and effects cannot be prepared, when validation has not said so. The frames that
+//!   could be read are still judged for texts; no part is called empty then.
 //! - Answers are kept by the key of the paint's pictures (`Prepared::key`) and the frames they
 //!   cover, bounded. A paint whose files cannot be loaded gives no answers (`MISSING_*` says
 //!   why); a project without drawings and effects costs nothing here.
@@ -24,8 +30,9 @@ use cinecut_core::plan::{Paint, paint_of};
 use cinecut_core::project::{Clip, PlacedKind, Project, Transform};
 use cinecut_core::time::Rate;
 use cinecut_core::validate::{self, Diagnostic, Severity};
-use cinecut_effects::{Composer, Facts, Library, Shows, sample_frames};
-use cinecut_lang::fx::Place;
+use cinecut_effects::{Composer, Facts, FrameError, Library, Shows, sample_frames};
+use cinecut_lang::fx::{FxError, Place};
+use cinecut_media::CancelToken;
 use cinecut_perception::video::{FLASH_CELLS, Flashing, flashes};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
@@ -37,6 +44,12 @@ const KEPT: usize = 256;
 const SMALL: u32 = 160;
 /// Frames where the layers change, checked besides the samples before a part is called empty.
 pub const EXTRA_FRAMES: usize = 400;
+/// Frames drawn for flashes between two looks at the cancel token.
+pub const BLOCK: i64 = 250;
+
+/// Drawing for flashes was cancelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Cancelled;
 
 /// What the lint of drawings and effects has done since the engine started: for tests and
 /// measurements.
@@ -58,7 +71,7 @@ pub struct LintWork {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Answers {
     facts: Kept<Arc<ClipFacts>>,
-    flashes: Kept<Arc<Vec<Flashing>>>,
+    flashes: Kept<Arc<Result<Vec<Flashing>, FrameError>>>,
     work: LintWork,
 }
 
@@ -96,11 +109,25 @@ impl<T: Clone> Kept<T> {
 }
 
 /// Facts of the frames of one paint: at the samples, and at frames where its layers change
-/// (read only when a part looked empty at every sample).
+/// (read only when a part looked empty at every sample), and what could not be read.
 #[derive(Debug, Default)]
 struct ClipFacts {
     samples: Vec<(i64, Facts)>,
     extra: Vec<(i64, Facts)>,
+    failure: Option<Failure>,
+}
+
+/// Why frames of a paint cannot be read.
+#[derive(Debug)]
+enum Failure {
+    /// Its composer cannot be built.
+    Prepare(FxError),
+    /// The first frame that fails, and how many of the frames checked fail.
+    Frames {
+        first: FrameError,
+        failed: usize,
+        checked: usize,
+    },
 }
 
 /// A painted clip as the timeline first shows it.
@@ -249,9 +276,27 @@ fn has_paint(p: &Project) -> bool {
 }
 
 impl Engine {
-    /// Lint with the drawings and effects of the timeline judged, then the project's policy.
-    /// `flashing`: judge flashes too (an explicit lint, an export).
-    pub(crate) fn lint_full(&mut self, p: &Project, flashing: bool) -> Vec<Diagnostic> {
+    /// Lint as eval shows it: the drawings and effects of the timeline judged without flashes,
+    /// then the project's policy.
+    pub(crate) fn lint_full(&mut self, p: &Project) -> Vec<Diagnostic> {
+        // Without flashes nothing waits for a cancel.
+        self.lint_all(p, None).unwrap_or_default()
+    }
+
+    /// Lint with flashes too (`inspect q=lint`); `Err` when `cancel` stopped the drawing.
+    pub(crate) fn lint_with_flashes(
+        &mut self,
+        p: &Project,
+        cancel: &CancelToken,
+    ) -> Result<Vec<Diagnostic>, Cancelled> {
+        self.lint_all(p, Some(cancel))
+    }
+
+    fn lint_all(
+        &mut self,
+        p: &Project,
+        flashes: Option<&CancelToken>,
+    ) -> Result<Vec<Diagnostic>, Cancelled> {
         let mut out = crate::lint::checks(
             p,
             &self.cache,
@@ -260,27 +305,42 @@ impl Engine {
         );
         if has_paint(p) {
             let started = Instant::now();
+            let mut done = Ok(());
             for s in shown_clips(p) {
-                self.lint_clip(p, &s, flashing, &mut out);
+                done = self.lint_clip(p, &s, flashes, &mut out);
+                if done.is_err() {
+                    break;
+                }
             }
             self.fx_lint.work.time += started.elapsed();
+            done?;
         }
         validate::apply_policy(p, &mut out);
-        out
+        Ok(out)
     }
 
-    /// Only the `FLASHING` findings, after the project's policy (for an export).
-    pub(crate) fn lint_flashing(&mut self, p: &Project) -> Vec<Diagnostic> {
+    /// Only the findings of drawing every frame for flashes (`FLASHING`, and `BAD_EFFECT` for a
+    /// frame that cannot be drawn), after the project's policy: for an export.
+    pub(crate) fn lint_flashing(
+        &mut self,
+        p: &Project,
+        cancel: &CancelToken,
+    ) -> Result<Vec<Diagnostic>, Cancelled> {
         let mut out = Vec::new();
         if has_paint(p) {
             let started = Instant::now();
+            let mut done = Ok(());
             for s in shown_clips(p) {
-                self.lint_clip_flashing(p, &s, &mut out);
+                done = self.lint_clip_flashing(p, &s, cancel, &mut out);
+                if done.is_err() {
+                    break;
+                }
             }
             self.fx_lint.work.time += started.elapsed();
+            done?;
         }
         validate::apply_policy(p, &mut out);
-        out
+        Ok(out)
     }
 
     /// What the lint of drawings and effects has done so far.
@@ -310,27 +370,36 @@ impl Engine {
         Some((paint, Arc::clone(&prepared.library), key, shown))
     }
 
-    fn lint_clip(&mut self, p: &Project, s: &Shown, flashing: bool, out: &mut Vec<Diagnostic>) {
+    fn lint_clip(
+        &mut self,
+        p: &Project,
+        s: &Shown,
+        flashes: Option<&CancelToken>,
+        out: &mut Vec<Diagnostic>,
+    ) -> Result<(), Cancelled> {
         let Some((paint, library, key, shown)) = self.prepared(p, s) else {
-            return;
+            return Ok(());
         };
         let Some(c) = p.clips.get(&s.clip) else {
-            return;
+            return Ok(());
         };
         let fps = p.settings.fps;
         let frame = paint.frame;
-        let mut composer: Option<Composer> = None;
+        let mut composer: Option<Result<Composer, FxError>> = None;
         let facts_key = format!("{key}/{}/{shown}", paint.clip_frames);
         let facts = match self.fx_lint.facts.get(&facts_key) {
             Some(f) => f,
             None => {
                 let work = &mut self.fx_lint.work;
                 let size = small_size(frame);
-                let f = Arc::new(
-                    build(&paint, &library, size, s.overlay, work, &mut composer)
-                        .map(|c| read_facts(c, shown, fps, work))
-                        .unwrap_or_default(),
-                );
+                let f = match build(&paint, &library, size, s.overlay, work, &mut composer) {
+                    Ok(c) => read_facts(c, shown, fps, work),
+                    Err(e) => ClipFacts {
+                        failure: Some(Failure::Prepare(e.clone())),
+                        ..ClipFacts::default()
+                    },
+                };
+                let f = Arc::new(f);
                 self.fx_lint.facts.put(facts_key, Arc::clone(&f));
                 f
             }
@@ -339,19 +408,53 @@ impl Engine {
             .chain(&facts.extra)
             .map(|(n, _)| (*n, placing(c, s.overlay, frame, fps, *n)))
             .collect();
+        judge_failure(p, &paint, s, shown, &facts, out);
         judge_texts(p, &paint, s, &facts, &placings, out);
         judge_parts(p, &paint, s, shown, &facts, out);
-        if flashing {
-            self.flashing(p, s, &paint, &library, &key, shown, &mut composer, out);
+        match flashes {
+            // A clip whose frames cannot be read is not drawn either: it has its error.
+            Some(cancel) if facts.failure.is_none() => self.flashing(
+                p,
+                s,
+                &paint,
+                &library,
+                &key,
+                shown,
+                &mut composer,
+                cancel,
+                out,
+            ),
+            _ => Ok(()),
         }
     }
 
-    fn lint_clip_flashing(&mut self, p: &Project, s: &Shown, out: &mut Vec<Diagnostic>) {
+    fn lint_clip_flashing(
+        &mut self,
+        p: &Project,
+        s: &Shown,
+        cancel: &CancelToken,
+        out: &mut Vec<Diagnostic>,
+    ) -> Result<(), Cancelled> {
         let Some((paint, library, key, shown)) = self.prepared(p, s) else {
-            return;
+            return Ok(());
         };
+        // Frames that cannot be read have their error from the lint before the render.
+        let facts_key = format!("{key}/{}/{shown}", paint.clip_frames);
+        if (self.fx_lint.facts.get(&facts_key)).is_some_and(|f| f.failure.is_some()) {
+            return Ok(());
+        }
         let mut composer = None;
-        self.flashing(p, s, &paint, &library, &key, shown, &mut composer, out);
+        self.flashing(
+            p,
+            s,
+            &paint,
+            &library,
+            &key,
+            shown,
+            &mut composer,
+            cancel,
+            out,
+        )
     }
 
     #[allow(
@@ -366,11 +469,12 @@ impl Engine {
         library: &Arc<Library>,
         key: &str,
         shown: i64,
-        composer: &mut Option<Composer>,
+        composer: &mut Option<Result<Composer, FxError>>,
+        cancel: &CancelToken,
         out: &mut Vec<Diagnostic>,
-    ) {
+    ) -> Result<(), Cancelled> {
         let Some(c) = p.clips.get(&s.clip) else {
-            return;
+            return Ok(());
         };
         let fps = p.settings.fps;
         // An overlay that never covers the area of a flash cannot flash.
@@ -381,7 +485,7 @@ impl Engine {
                 .map(|pl| pl.area)
                 .fold(0.0, f64::max);
             if largest < FLASH_CELLS as f64 / 64.0 {
-                return;
+                return Ok(());
             }
         }
         let flash_key = format!("{key}/{shown}/{}", s.overlay);
@@ -390,12 +494,26 @@ impl Engine {
             None => {
                 let work = &mut self.fx_lint.work;
                 let size = small_size(paint.frame);
-                let runs = build(paint, library, size, s.overlay, work, composer)
-                    .map(|c| flash_runs(c, shown, fps, work))
-                    .unwrap_or_default();
-                let runs = Arc::new(runs);
+                // A composer that cannot be built has its error from the facts or from eval.
+                let Ok(c) = build(paint, library, size, s.overlay, work, composer) else {
+                    return Ok(());
+                };
+                let runs = Arc::new(flash_runs(c, shown, fps, work, cancel)?);
                 self.fx_lint.flashes.put(flash_key, Arc::clone(&runs));
                 runs
+            }
+        };
+        let runs = match &*runs {
+            Ok(runs) => runs,
+            Err(e) => {
+                out.push(cannot_draw(
+                    paint,
+                    s,
+                    fps,
+                    e,
+                    "found while drawing every frame for flashes".into(),
+                ));
+                return Ok(());
             }
         };
         let at = |n: usize| fps.frames_to_time(s.start + n as i64);
@@ -413,71 +531,204 @@ impl Engine {
                 .at(at(r.first), at(r.last + 1)),
             );
         }
+        Ok(())
     }
 }
 
 /// The composer of `paint`, built once per call at the small size of flashes (facts do not
-/// depend on the size); `None` when it cannot be built (eval reports why).
+/// depend on the size), or why it cannot be built.
 fn build<'c>(
     paint: &Paint,
     library: &Arc<Library>,
     size: (u32, u32),
     alpha: bool,
     work: &mut LintWork,
-    slot: &'c mut Option<Composer>,
-) -> Option<&'c Composer> {
-    if slot.is_none() {
+    slot: &'c mut Option<Result<Composer, FxError>>,
+) -> Result<&'c Composer, &'c FxError> {
+    let built = slot.get_or_insert_with(|| {
         work.composers += 1;
-        *slot = Composer::new(paint, Arc::clone(library), size, alpha).ok();
+        Composer::new(paint, Arc::clone(library), size, alpha)
+    });
+    built.as_ref()
+}
+
+/// The frames that failed so far: the first by frame, and how many of how many checked.
+#[derive(Default)]
+struct Failed {
+    first: Option<FrameError>,
+    failed: usize,
+    checked: usize,
+}
+
+impl Failed {
+    fn add(&mut self, e: FrameError) {
+        self.failed += 1;
+        if self.first.as_ref().is_none_or(|f| e.frame < f.frame) {
+            self.first = Some(e);
+        }
     }
-    slot.as_ref()
+
+    fn failure(self) -> Option<Failure> {
+        let (failed, checked) = (self.failed, self.checked);
+        self.first.map(|first| Failure::Frames {
+            first,
+            failed,
+            checked,
+        })
+    }
 }
 
 /// Facts at the samples of the `shown` frames, and at the frames where the layers change when
-/// a part looks empty at every sample. A frame that cannot be read is left out (eval checks
-/// frames, renders report the rest).
+/// a part looks empty at every sample (and no frame failed); the frames that cannot be read.
 fn read_facts(c: &Composer, shown: i64, fps: Rate, work: &mut LintWork) -> ClipFacts {
-    let mut read = |frames: &[i64]| -> Vec<(i64, Facts)> {
+    let mut failed = Failed::default();
+    let mut read = |frames: &[i64], failed: &mut Failed| -> Vec<(i64, Facts)> {
         work.facts += frames.len();
-        frames
-            .iter()
-            .filter_map(|&n| c.facts(n).ok().map(|f| (n, f)))
+        failed.checked += frames.len();
+        (frames.iter())
+            .filter_map(|&n| match c.facts(n) {
+                Ok(f) => Some((n, f)),
+                Err(e) => {
+                    failed.add(e);
+                    None
+                }
+            })
             .collect()
     };
     let samples_at = sample_frames(shown, fps);
-    let samples = read(&samples_at);
+    let samples = read(&samples_at, &mut failed);
     let empty = |f: &Facts| {
         f.source.as_ref().is_some_and(|s| s.shows == Shows::Nothing)
             || f.effects.iter().any(|e| e.shows != Shows::Something)
     };
     let mut extra = Vec::new();
-    if !samples.is_empty() && samples.iter().all(|(_, f)| empty(f)) {
-        let changes: Vec<i64> = c
-            .changes(0..shown)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|n| !samples_at.contains(n))
-            .collect();
-        let step = changes.len().div_ceil(EXTRA_FRAMES).max(1);
-        let picked: Vec<i64> = changes.into_iter().step_by(step).collect();
-        extra = read(&picked);
+    if failed.first.is_none() && !samples.is_empty() && samples.iter().all(|(_, f)| empty(f)) {
+        match c.changes(0..shown) {
+            Ok(changes) => {
+                let changes: Vec<i64> = (changes.into_iter())
+                    .filter(|n| !samples_at.contains(n))
+                    .collect();
+                let step = changes.len().div_ceil(EXTRA_FRAMES).max(1);
+                let picked: Vec<i64> = changes.into_iter().step_by(step).collect();
+                extra = read(&picked, &mut failed);
+            }
+            Err(e) => {
+                failed.checked += 1;
+                failed.add(e);
+            }
+        }
     }
-    ClipFacts { samples, extra }
+    ClipFacts {
+        samples,
+        extra,
+        failure: failed.failure(),
+    }
 }
 
-/// The flashing runs of the `shown` frames, by frame.
-fn flash_runs(c: &Composer, shown: i64, fps: Rate, work: &mut LintWork) -> Vec<Flashing> {
-    let Ok(changes) = c.changes(0..shown) else {
-        return Vec::new();
+/// The flashing runs of the `shown` frames, by frame, drawn in blocks of [`BLOCK`] frames with
+/// a look at `cancel` before each; the first frame that cannot be drawn is the answer instead.
+fn flash_runs(
+    c: &Composer,
+    shown: i64,
+    fps: Rate,
+    work: &mut LintWork,
+    cancel: &CancelToken,
+) -> Result<Result<Vec<Flashing>, FrameError>, Cancelled> {
+    if cancel.is_cancelled() {
+        return Err(Cancelled);
+    }
+    let changes = match c.changes(0..shown) {
+        Ok(c) => c,
+        Err(e) => return Ok(Err(e)),
     };
     if !may_flash(&changes, fps) {
-        return Vec::new();
+        return Ok(Ok(Vec::new()));
     }
-    let Ok(grids) = c.luminance(0..shown) else {
-        return Vec::new();
+    let mut grids = Vec::with_capacity(shown.max(0) as usize);
+    let mut from = 0;
+    while from < shown {
+        if cancel.is_cancelled() {
+            return Err(Cancelled);
+        }
+        let to = (from + BLOCK).min(shown);
+        match c.luminance(from..to) {
+            Ok(g) => grids.extend(g),
+            Err(e) => return Ok(Err(e)),
+        }
+        work.grids += (to - from) as usize;
+        from = to;
+    }
+    Ok(Ok(flashes(&grids, fps)))
+}
+
+/// `BAD_EFFECT` for frame `e.frame` of a clip, at that moment of the timeline.
+fn cannot_draw(paint: &Paint, s: &Shown, fps: Rate, e: &FrameError, how: String) -> Diagnostic {
+    let at = fps.frames_to_time(s.start + e.frame);
+    let part = if e.error.place.span.line == 0 {
+        part_name(paint, e.part)
+    } else {
+        whom(paint, e.part, &e.error.place)
     };
-    work.grids += grids.len();
-    flashes(&grids, fps)
+    Diagnostic::new(
+        Severity::Error,
+        "BAD_EFFECT",
+        s.clip.clone(),
+        format!(
+            "frame {} of the clip cannot be drawn ({part}): {}; {how}. Eval checks only the first, middle and last frame of a clip: change the expression or the drawing so that every frame can be drawn",
+            e.frame, e.error.message
+        ),
+    )
+    .at(at, fps.frames_to_time(s.start + e.frame + 1))
+}
+
+/// `BAD_EFFECT` for frames that cannot be read, or a composer that cannot be built when no
+/// error of validation is about the clip, its asset or its effects already.
+fn judge_failure(
+    p: &Project,
+    paint: &Paint,
+    s: &Shown,
+    shown: i64,
+    facts: &ClipFacts,
+    out: &mut Vec<Diagnostic>,
+) {
+    let fps = p.settings.fps;
+    match &facts.failure {
+        None => {}
+        Some(Failure::Frames {
+            first,
+            failed,
+            checked,
+        }) => out.push(cannot_draw(
+            paint,
+            s,
+            fps,
+            first,
+            format!("{failed} of the {checked} frames checked fail"),
+        )),
+        Some(Failure::Prepare(e)) => {
+            let asset = p.clips.get(&s.clip).map(|c| c.asset.as_str());
+            let said = out.iter().any(|d| {
+                d.severity == Severity::Error
+                    && (d.object == s.clip
+                        || Some(d.object.as_str()) == asset
+                        || paint.effects.contains_key(&d.object))
+            });
+            if !said {
+                out.push(
+                    Diagnostic::new(
+                        Severity::Error,
+                        "BAD_EFFECT",
+                        s.clip.clone(),
+                        format!("its drawing and effects cannot be prepared: {e}"),
+                    )
+                    .at(
+                        fps.frames_to_time(s.start),
+                        fps.frames_to_time(s.start + shown),
+                    ),
+                );
+            }
+        }
+    }
 }
 
 /// "effect lower" or "drawing".
@@ -668,7 +919,8 @@ fn judge_parts(
         .chain(&facts.extra)
         .map(|(_, f)| f)
         .collect();
-    if all.is_empty() {
+    // Frames that failed may show what the others do not.
+    if all.is_empty() || facts.failure.is_some() {
         return;
     }
     let fps = p.settings.fps;
