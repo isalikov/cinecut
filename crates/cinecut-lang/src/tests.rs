@@ -1708,3 +1708,42 @@ fn text_look_parameters() {
         }
     }
 }
+
+#[test]
+fn styles_fill_in_what_is_not_given() {
+    use cinecut_core::text::{Preset, Shadow, Weight};
+    let p = run(
+        "a = title(\"x\", style=\"clean\")\nb = title(\"x\", style=\"clean\", size=0.1, weight=\"bold\", outline=0.02, shadow=false, bg=\"black\")\nc = title(\"x\", style=\"boxed\")\nd = title(\"x\", style=\"boxed\", bg=false, radius=0.1)",
+    );
+    assert!(p.unwrap_err().contains("radius= has no effect"));
+    let p = run(
+        "a = title(\"x\", style=\"clean\")\nb = title(\"x\", style=\"clean\", size=0.1, weight=\"bold\", outline=0.02, shadow=false, bg=\"black\")\nc = title(\"x\", style=\"boxed\")\nd = title(\"x\", style=\"boxed\", bg=false)\ne = title(\"x\", style=\"classic\")\nf = title(\"x\")\nsubtitles(\"subs.srt\", style=\"clean\")",
+    )
+    .unwrap()
+    .project;
+    let s = |id: &str| p.titles[id].style.clone();
+    let clean = s("a");
+    assert_eq!((clean.size, clean.weight()), (0.066, Weight::Medium));
+    assert_eq!(clean.shadow(), Some(Shadow::SOFT));
+    assert_eq!((clean.outline(), clean.bg), (None, None));
+    let b = s("b");
+    assert_eq!((b.size, b.weight(), b.shadow()), (0.1, Weight::Bold, None));
+    assert!(b.outline().is_some_and(|o| o.0 == 0.02) && b.bg == Some([0, 0, 0, 255]));
+    let c = s("c");
+    assert_eq!(
+        (c.weight(), c.outline(), c.shadow()),
+        (Weight::Medium, None, None)
+    );
+    assert!(c.bg.is_some_and(|b| b[3] < 200) && c.radius() > 0.0);
+    assert_eq!((s("d").bg, s("d").outline()), (None, None));
+    assert_eq!(s("e"), s("f"), "classic is the default");
+    assert!(s("f").is_classic());
+    let subs = p.subtitles.clone().unwrap().style;
+    assert_eq!((subs.size, subs.look.preset), (0.044, Preset::Clean));
+    assert_eq!(subs.shadow(), clean.shadow());
+    assert!(
+        run("title(\"x\", style=\"neon\")")
+            .unwrap_err()
+            .contains("style must be")
+    );
+}

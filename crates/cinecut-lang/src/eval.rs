@@ -14,7 +14,7 @@ use cinecut_core::project::{
     TransitionKind, audio_track_number, overlay_track_number,
 };
 use cinecut_core::subtitle::{self, SubtitleSource, Subtitles};
-use cinecut_core::text::{FaceChoice, FontFile, Shadow, TextLook, TextStyle, Weight};
+use cinecut_core::text::{FaceChoice, FontFile, Preset, Shadow, TextLook, TextStyle, Weight};
 use cinecut_core::time::{Rate, Speed, Time, div_round};
 use cinecut_core::transcript::{Transcript, find_phrase};
 
@@ -60,6 +60,7 @@ pub struct Outcome {
 
 /// Parameters of `title()` and `subtitles()` that set how the text looks.
 const TEXT_PARAMS: &[&str] = &[
+    "style",
     "size",
     "color",
     "bg",
@@ -2150,7 +2151,7 @@ impl Ev<'_> {
                 ));
             }
         };
-        let style = self.text_style(&a, pos, 0.055)?;
+        let style = self.text_style(&a, pos, Preset::subtitle_size)?;
         let mut st = Subtitles {
             source,
             cues: cues.unwrap_or_default(),
@@ -2167,7 +2168,24 @@ impl Ev<'_> {
     }
 
     /// The parameters of `TEXT_PARAMS`: how a title or the subtitles look.
-    fn text_style(&mut self, a: &Args, pos: TitlePos, size: f64) -> Result<TextStyle, LangError> {
+    fn text_style(
+        &mut self,
+        a: &Args,
+        pos: TitlePos,
+        size: fn(Preset) -> f64,
+    ) -> Result<TextStyle, LangError> {
+        let preset = match a.kw("style") {
+            Some((v, sp)) => {
+                let name = self.to_str(&v, sp, "style")?;
+                Preset::parse(name).ok_or_else(|| {
+                    LangError::new(
+                        sp,
+                        format!("style must be {}, got \"{name}\"", Preset::NAMES),
+                    )
+                })?
+            }
+            None => Preset::default(),
+        };
         let color_kw = |ev: &Self, key: &str| -> Result<Option<[u8; 4]>, LangError> {
             a.kw(key)
                 .map(|(v, sp)| {
@@ -2177,13 +2195,14 @@ impl Ev<'_> {
         };
         let bg = match a.kw("bg") {
             Some((Val::Bool(false), _)) => None,
-            _ => color_kw(self, "bg")?,
+            Some(_) => color_kw(self, "bg")?,
+            None => preset.bg(),
         };
         let size = match a.kw("size") {
             Some((v, sp)) => {
                 self.to_num(&v, sp, "size (fraction of the frame height, e.g. 0.07)")?
             }
-            None => size,
+            None => size(preset),
         };
         let color = color_kw(self, "color")?.unwrap_or([255; 4]);
         let weight = match a.kw("weight") {
@@ -2216,6 +2235,7 @@ impl Ev<'_> {
             color,
             bg,
             look: TextLook {
+                preset,
                 weight,
                 font: self.font_file(a)?,
                 outline,
@@ -2367,7 +2387,7 @@ impl Ev<'_> {
                 ));
             }
         };
-        let style = self.text_style(&a, pos, 0.07)?;
+        let style = self.text_style(&a, pos, Preset::title_size)?;
         let id = match bind {
             Some(name) => {
                 if self.p.clips.contains_key(name)

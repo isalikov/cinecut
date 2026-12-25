@@ -240,7 +240,7 @@ pub struct PixelStyle {
     pub radius: f32,
     /// Distance between lines, relative to the font's own.
     pub line_height: f32,
-    /// Cut everything at the text box, as versions before 0.5 did.
+    /// Cut everything at the text box, as 0.4.1 and earlier versions did.
     pub cut: bool,
     pub align: Align,
     /// Wrap lines (at spaces) to fit this width in pixels, including outline and padding.

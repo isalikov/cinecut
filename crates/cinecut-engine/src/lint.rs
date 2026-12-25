@@ -20,7 +20,8 @@ fn overlap(a: (Time, Time), b: (Time, Time)) -> Option<(Time, Time)> {
     (e > s).then_some((s, e))
 }
 
-/// Titles smaller than this fraction of the frame height trigger `TEXT_TOO_SMALL`.
+/// Titles whose font height is below this fraction of the shorter side of the frame (its
+/// height, or the width of a vertical one) trigger `TEXT_TOO_SMALL`.
 pub const TEXT_MIN_SIZE: f64 = 0.035;
 
 /// A cut must lie at least this far inside a word to be reported (word times are estimates).
@@ -374,17 +375,19 @@ pub fn lint(
             fps.frames_to_time(x.start),
             fps.frames_to_time(x.start + x.frames),
         );
-        if t.style.size < TEXT_MIN_SIZE {
+        let short = frame.0.min(frame.1);
+        let size = t.style.size * frame.1 as f64 / short as f64;
+        if size < TEXT_MIN_SIZE {
             out.push(
                 Diagnostic::new(
                     Severity::Warn,
                     "TEXT_TOO_SMALL",
                     t.id.clone(),
                     format!(
-                        "font height {:.1}% of the frame ({:.0} px at {}p) is below {:.1}%; hard to read on small screens",
-                        t.style.size * 100.0,
+                        "font height {:.1}% of the shorter side of the frame ({:.0} px at {}p) is below {:.1}%; hard to read on small screens",
+                        size * 100.0,
                         t.style.size * frame.1 as f64,
-                        frame.1,
+                        short,
                         TEXT_MIN_SIZE * 100.0
                     ),
                 )

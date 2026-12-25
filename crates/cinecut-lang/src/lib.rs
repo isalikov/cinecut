@@ -129,8 +129,8 @@ const TOPIC_COLOR: &str = r#"Colour (renders are SDR BT.709, limited range)
 - Lint: BAD_GRADE (out of range), MISSING_LUT, LUT_CHANGED (the file changed since lut() read it: run it again)."#;
 
 const TOPIC_LINT: &str = r#"Lint codes (ERROR blocks strict eval; WARN/INFO never block and can be ignored via lint_policy)
-ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN BAD_SPEED BAD_KEYS NO_VIDEO NO_AUDIO_STREAM AUDIO_OVERLAP BAD_PLACEMENT BAD_ITEM BAD_TRACK BAD_TRANSFORM VIDEO_OVERLAP BAD_TRANSITION TRANSITION_TOO_LONG BAD_TITLE UNKNOWN_TITLE BAD_SUBTITLES BAD_MARKER BAD_SEQUENCE UNKNOWN_SEQUENCE HDR_UNSUPPORTED BAD_GRADE MISSING_LUT LUT_CHANGED RENDER_TOO_COMPLEX BAD_LOUDNESS BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS
-WARN: SHORT_CLIP (below min_clip) BLACK_FRAMES FROZEN_FRAMES BLURRY_SHOT AUDIO_CLIPPING LOUD_AUDIO QUIET_AUDIO LOUDNESS_OFF_TARGET CUT_IN_SPEECH TEXT_OUTSIDE_SAFE_AREA TEXT_TOO_SMALL TEXT_MISSING_GLYPHS SUBTITLE_OVERFLOW OVERLAY_OUTSIDE_FRAME ANCHOR_LOST TEXT_HEAVY (titles and burned subtitles over 30% of a film of 1 min or more)
+ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN BAD_SPEED BAD_KEYS NO_VIDEO NO_AUDIO_STREAM AUDIO_OVERLAP BAD_PLACEMENT BAD_ITEM BAD_TRACK BAD_TRANSFORM VIDEO_OVERLAP BAD_TRANSITION TRANSITION_TOO_LONG BAD_TITLE UNKNOWN_TITLE BAD_SUBTITLES BAD_MARKER BAD_SEQUENCE UNKNOWN_SEQUENCE HDR_UNSUPPORTED BAD_GRADE MISSING_LUT LUT_CHANGED MISSING_FONT RENDER_TOO_COMPLEX BAD_LOUDNESS BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS
+WARN: SHORT_CLIP (below min_clip) BLACK_FRAMES FROZEN_FRAMES BLURRY_SHOT AUDIO_CLIPPING LOUD_AUDIO QUIET_AUDIO LOUDNESS_OFF_TARGET CUT_IN_SPEECH TEXT_OUTSIDE_SAFE_AREA TEXT_TOO_SMALL TEXT_MISSING_GLYPHS FONT_CHANGED SUBTITLE_OVERFLOW OVERLAY_OUTSIDE_FRAME ANCHOR_LOST TEXT_HEAVY (titles and burned subtitles over 30% of a film of 1 min or more)
 INFO: NO_AUDIO RATE_CONVERSION VFR_SOURCE LETTERBOX GAP EMPTY_TIMELINE AUDIO_PAST_END TITLE_PAST_END VIDEO_PAST_END MARKER_PAST_END HDR_TONEMAPPED
 Analysis-based checks (BLACK_FRAMES, FROZEN_FRAMES, BLURRY_SHOT, AUDIO_CLIPPING, LOUD_AUDIO, QUIET_AUDIO) run only for assets that have been analyzed (watch mode="shots" or `cinecut scan`); CUT_IN_SPEECH only for transcribed ones (inspect q=transcript).
 Each finding names the object and its timeline range; fix it with trim/remove/volume or suppress it with lint_policy(ignore=[...])."#;
@@ -186,23 +186,26 @@ c | phrase("dog")                             searches within a clip's range and
 - CUT_IN_SPEECH (WARN): a clip starts or ends inside a spoken word (by at least 50 ms); move the cut to a pause.
 - Word times are the model's estimates (about 0.1 s with ggml-tiny.en on clean speech); long silences are skipped before transcription so they do not shift the times."#;
 
-const TOPIC_TITLES: &str = r##"Titles: text drawn over the picture on track T1 (rendered by Cinecut with the bundled Inter Bold font, not drawtext)
+const TOPIC_TITLES: &str = r##"Titles: text drawn over the picture on track T1 (rendered by Cinecut with the bundled Inter or your font file, not drawtext)
 t = title("Hello, world", at=2s, dur=3s, pos="bottom", size=0.07, color="white", bg="#000000aa", fade=0.3s)
 - at/dur: timeline time, rounded to frames. Positioned, not magnetic: V1 edits never move titles. Later titles draw on top.
-- pos: "center" (default) | "top" (top edge at 8%) | "bottom" (bottom edge at 92%) | (x, y): box centre at fractions of the frame.
-- size: font height as a fraction of the frame height (default 0.07); previews and exports match. Text wraps to 90% of the width; "
+- style: "classic" (default: Inter Bold, dark outline or bg box) | "clean" (Inter Medium, white, soft shadow, no box or outline; the light look) | "boxed" (Inter Medium on a compact translucent rounded box). Any parameter below wins over the style. subtitles() takes the same style= and look parameters.
+- pos: "center" (default) | "top" | "bottom" | (x, y): box centre at fractions of the frame. margin=0.08: distance of top/bottom from the edge (fraction of the frame height).
+- size: font height as a fraction of the frame height (default 0.07, clean/boxed 0.066); previews and exports match. Vertical 9:16: about 0.037 for titles and 0.025 for subtitles, with margin=0.32 to clear the Shorts/Reels interface. Text wraps to 90% of the width; "
 " breaks lines.
-- color/bg: "#rrggbb", "#rrggbbaa" or white/black/yellow/red/green/blue/gray. Without bg the text gets a dark outline.
+- color/bg: "#rrggbb", "#rrggbbaa" or white/black/yellow/red/green/blue/gray. bg=false: no box.
+- weight: "regular" | "medium" | "semibold" | "bold" of Inter; or font="fonts/My.ttf" (.ttf .otf .ttc inside the roots), with face="Medium" or face=2 (from 0) for a collection. Not both.
+- outline=false | 0.03, outline_color=; shadow=false | true | (blur, dy, opacity), true = (0.12, 0.04, 0.6); radius=, padding= of the box: all but opacity are fractions of the font height. line_height=1.1 multiplies the font's line distance.
 - fade= (both), fade_in=, fade_out=: alpha fades, frame-exact; a range render that starts inside a fade continues it.
 - Re-running `t = title(...)` updates it in place; remove_title(t) takes it off T1 (the title stays; del("t") deletes); remove_title() clears T1.
-- Lint: TEXT_OUTSIDE_SAFE_AREA (box leaves the central 90%), TEXT_TOO_SMALL (< 3.5% of the height), TEXT_MISSING_GLYPHS (the font lacks a character, e.g. emoji), TITLE_PAST_END (info).
+- Lint: TEXT_OUTSIDE_SAFE_AREA (box leaves the central 90%), TEXT_TOO_SMALL (< 3.5% of the shorter side), TEXT_MISSING_GLYPHS (the font lacks a character, e.g. emoji), MISSING_FONT (error), FONT_CHANGED (the file changed since title() read it), TITLE_PAST_END (info).
 - Check placement with watch target="timeline" mode="frames" times=[...] (the preview includes titles)."##;
 
-const TOPIC_SUBTITLES: &str = r##"Subtitles: cues in timeline time, drawn like titles (bundled font) and exported as SubRip/WebVTT.
+const TOPIC_SUBTITLES: &str = r##"Subtitles: cues in timeline time, drawn like titles and exported as SubRip/WebVTT.
 subtitles("subs.srt", offset=0s)          read a .srt/.vtt file (times are timeline times, shifted by offset)
 subtitles(from=a)                          build cues from a's transcript where V1 plays it (inspect q=transcript first)
 subtitles(from="timeline")                 from the transcripts of every V1 clip
-options: burn=true (draw into renders; false = export only), size=0.055, pos="bottom"|"top"|"center", color=, bg="#000000aa"
+options: burn=true (draw into renders; false = export only), size=0.055 (clean/boxed 0.044), pos="bottom"|"top"|"center", and the look of titles: style="clean", color=, bg=, weight=, font=, shadow=, margin=, ... (topic titles)
 remove_subtitles()                         export(kind="subtitles", out="x.srt"|"x.vtt", from=, to=) writes them (a range shifts them to 0)
 - Transcript cues are rebuilt after every eval, so they follow the cut; a cue ends at a pause (0.5 s), a sentence end, 2 lines of 42 characters or 6 s.
 - File cues are fixed: they belong to the edit they were written for. Markup (<i>, {n8}) is dropped.

@@ -181,3 +181,100 @@ fn font_files_are_drawn_checked_and_never_replaced() {
         r.text
     );
 }
+
+/// The clean style as pixels: over white the letters stand on a soft grey shadow, over black
+/// there is nothing but letters; the title and the subtitles draw alike.
+#[test]
+fn clean_titles_and_subtitles_in_the_rendered_file() {
+    let Some((dir, mut e)) = setup("text-clean") else {
+        return;
+    };
+    for (name, color) in [("white", "white"), ("black", "black")] {
+        let out = dir.join(format!("{name}.mp4"));
+        let src = format!("color=c={color}:s=640x360:r=30:d=2");
+        let ok = std::process::Command::new("ffmpeg")
+            .args([
+                "-v", "error", "-f", "lavfi", "-i", &src, "-pix_fmt", "yuv420p",
+            ])
+            .arg(&out)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+    }
+    std::fs::write(
+        dir.join("s.srt"),
+        "1\n00:00:00,000 --> 00:00:02,000\nПривет, мир\n",
+    )
+    .unwrap();
+    let title = "t = title(\"Привет, мир\", dur=2s, pos=\"bottom\", size=0.15, style=\"clean\")";
+    let on = |bg: &str| format!("{bg}_v = load(\"{bg}.mp4\")\ntimeline({bg}_v)\n");
+    eval(&mut e, &format!("{}{title}", on("white")));
+    let titled = frame(&mut e, &dir, "final", "a.mp4");
+    eval(
+        &mut e,
+        "remove_title()\nsubtitles(\"s.srt\", size=0.15, style=\"clean\")",
+    );
+    let subbed = frame(&mut e, &dir, "final", "b.mp4");
+    let differ = (0..SIZE.0 * SIZE.1)
+        .map(|i| (i % SIZE.0, i / SIZE.0))
+        .filter(|&(x, y)| (luma(&titled, x, y) - luma(&subbed, x, y)).abs() > 3)
+        .count();
+    assert_eq!(differ, 0, "one renderer for both");
+    // Over white: a visible shadow, darkest near the letters, never the old hard outline.
+    let darkest = |img: &Image| {
+        (0..SIZE.1)
+            .flat_map(|y| (0..SIZE.0).map(move |x| (x, y)))
+            .map(|(x, y)| luma(img, x, y))
+            .min()
+            .unwrap()
+    };
+    let soft = darkest(&titled);
+    assert!((80..170).contains(&soft), "soft shadow: {soft}");
+    assert!(luma(&titled, 5, 5) > 250 && luma(&titled, 320, 100) > 250);
+    eval(
+        &mut e,
+        &format!("remove_subtitles()\n{}{title}", on("black")),
+    );
+    let dark = frame(&mut e, &dir, "final", "c.mp4");
+    let (first, last) = text_columns(&dark);
+    assert!(
+        first > 32 && last < 608,
+        "letters over black: {first}..{last}"
+    );
+
+    // The previews' part cache follows the style: the same timeline with another one is drawn
+    // again, and the first one comes back from the cache.
+    let preview = |e: &mut Engine| frame(e, &dir, "preview", "p.mp4");
+    eval(&mut e, &on("white"));
+    let clean = preview(&mut e);
+    eval(&mut e, &title.replace("clean", "boxed"));
+    let boxed = preview(&mut e);
+    let changed = (0..SIZE.0 * SIZE.1)
+        .map(|i| (i % SIZE.0, i / SIZE.0))
+        .filter(|&(x, y)| (luma(&clean, x, y) - luma(&boxed, x, y)).abs() > 40)
+        .count();
+    assert!(changed > 2000, "a box instead of the shadow: {changed}");
+    eval(&mut e, title);
+    assert_eq!(preview(&mut e), clean);
+    // Saved and opened again.
+    let titles = e.project().titles.clone();
+    drop(e);
+    let text = std::fs::read_to_string(dir.join("p.cinecut")).unwrap();
+    assert!(text.contains("\"style\": \"clean\""), "{text}");
+    assert_eq!(engine(&dir).project().titles, titles);
+}
+
+/// The sizes recommended for vertical video are not "too small": the shorter side counts.
+#[test]
+fn small_text_is_judged_by_the_shorter_side() {
+    let Some((_, mut e)) = setup("text-vertical") else {
+        return;
+    };
+    let mut check = |size: &str, title: &str| {
+        let src = format!("project(size=({size}))\nt = title(\"Hi\", dur=2s, size={title})");
+        eval(&mut e, &src).contains("TEXT_TOO_SMALL")
+    };
+    assert!(!check("1080, 1920", "0.025"));
+    assert!(check("1080, 1920", "0.018"));
+    assert!(check("1920, 1080", "0.025"));
+}

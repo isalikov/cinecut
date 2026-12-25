@@ -2192,6 +2192,18 @@ fn overlay_lines(p: &Project) -> Vec<String> {
         .collect()
 }
 
+/// The ready-made style and the font of a text, when they are not the defaults.
+fn style_flags(s: &cinecut_core::text::TextStyle) -> Vec<String> {
+    use cinecut_core::text::Preset;
+    let preset = s.look.preset;
+    let mut f = Vec::new();
+    if preset != Preset::Classic {
+        f.push(preset.name().to_string());
+    }
+    f.extend(s.look.font.as_ref().map(|font| font.name.clone()));
+    f
+}
+
 /// Position, size, box and fades of a title, e.g. `["bottom", "7.0%", "box", "fade 0.3s"]`.
 fn title_flags(t: &cinecut_core::project::Title) -> Vec<String> {
     use cinecut_core::project::TitlePos;
@@ -2204,6 +2216,7 @@ fn title_flags(t: &cinecut_core::project::Title) -> Vec<String> {
         },
         format!("{:.1}%", t.style.size * 100.0),
     ];
+    f.extend(style_flags(&t.style));
     if t.style.bg.is_some() {
         f.push("box".into());
     }
@@ -2239,10 +2252,14 @@ fn subtitles_line(p: &Project) -> Option<String> {
         }
     };
     Some(format!(
-        "subtitles: {} cues from {source} ({}, {:.1}%)",
+        "subtitles: {} cues from {source} ({}, {:.1}%{})",
         st.cues.len(),
         if st.burn { "burned in" } else { "export only" },
-        st.style.size * 100.0
+        st.style.size * 100.0,
+        style_flags(&st.style)
+            .iter()
+            .map(|f| format!(", {f}"))
+            .collect::<String>()
     ))
 }
 

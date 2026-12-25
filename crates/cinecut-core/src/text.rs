@@ -7,6 +7,64 @@ use serde::{Deserialize, Serialize};
 /// Accepted font heights (fraction of the frame height).
 pub const TEXT_SIZE: (f64, f64) = (0.01, 0.5);
 
+/// A ready-made look; every parameter given beside it wins.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Preset {
+    /// Inter Bold with a dark outline, or on a box when `bg` is set.
+    #[default]
+    Classic,
+    /// Inter Medium with a soft shadow: no box, no outline.
+    Clean,
+    /// Inter Medium on a compact translucent box with round corners.
+    Boxed,
+}
+
+impl Preset {
+    pub const NAMES: &str = "\"classic\", \"clean\" or \"boxed\"";
+
+    pub fn parse(s: &str) -> Option<Preset> {
+        Some(match s {
+            "classic" => Preset::Classic,
+            "clean" => Preset::Clean,
+            "boxed" => Preset::Boxed,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Preset::Classic => "classic",
+            Preset::Clean => "clean",
+            Preset::Boxed => "boxed",
+        }
+    }
+
+    fn is_classic(&self) -> bool {
+        *self == Preset::Classic
+    }
+
+    /// Font height when no `size` is given.
+    pub fn title_size(self) -> f64 {
+        match self {
+            Preset::Classic => 0.07,
+            Preset::Clean | Preset::Boxed => 0.066,
+        }
+    }
+
+    pub fn subtitle_size(self) -> f64 {
+        match self {
+            Preset::Classic => 0.055,
+            Preset::Clean | Preset::Boxed => 0.044,
+        }
+    }
+
+    /// The box when no `bg` is given.
+    pub fn bg(self) -> Option<[u8; 4]> {
+        (self == Preset::Boxed).then_some([0, 0, 0, 140])
+    }
+}
+
 /// A weight of the bundled font.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -87,12 +145,17 @@ impl Shadow {
 const CLASSIC_OUTLINE: f64 = 0.06;
 const OUTLINE_COLOR: [u8; 4] = [0, 0, 0, 200];
 const CLASSIC_PADDING: f64 = 0.25;
+const BOXED_PADDING: f64 = 0.28;
+const BOXED_RADIUS: f64 = 0.28;
 /// Distance of `pos="top"|"bottom"` from the edge of the frame (fraction of its height).
 pub const MARGIN: f64 = 0.08;
 
 /// The optional parameters of a text style: only what was given is stored.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TextLook {
+    /// Fills in what the fields below leave open.
+    #[serde(default, rename = "style", skip_serializing_if = "Preset::is_classic")]
+    pub preset: Preset,
     /// Weight of the bundled font.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weight: Option<Weight>,
@@ -146,31 +209,44 @@ impl TextStyle {
 
     /// The weight of the bundled font to draw with (when no font file is set).
     pub fn weight(&self) -> Weight {
-        self.look.weight.unwrap_or(Weight::Bold)
+        self.look.weight.unwrap_or(match self.look.preset {
+            Preset::Classic => Weight::Bold,
+            Preset::Clean | Preset::Boxed => Weight::Medium,
+        })
     }
 
     /// Outline width (fraction of the font height) and color, if there is one.
     pub fn outline(&self) -> Option<(f64, [u8; 4])> {
-        let width = self.look.outline.unwrap_or(match self.bg {
-            None => CLASSIC_OUTLINE,
-            Some(_) => 0.0,
-        });
+        let width = self
+            .look
+            .outline
+            .unwrap_or(match (self.look.preset, self.bg) {
+                (Preset::Classic, None) => CLASSIC_OUTLINE,
+                _ => 0.0,
+            });
         (width > 0.0).then(|| (width, self.look.outline_color.unwrap_or(OUTLINE_COLOR)))
     }
 
     pub fn shadow(&self) -> Option<Shadow> {
-        self.look.shadow.filter(|s| s.opacity > 0.0)
+        let preset = (self.look.preset == Preset::Clean).then_some(Shadow::SOFT);
+        self.look.shadow.or(preset).filter(|s| s.opacity > 0.0)
     }
 
     pub fn radius(&self) -> f64 {
-        self.look.radius.unwrap_or(0.0)
+        self.look.radius.unwrap_or(match self.look.preset {
+            Preset::Boxed => BOXED_RADIUS,
+            _ => 0.0,
+        })
     }
 
     pub fn padding(&self) -> f64 {
-        self.look.padding.unwrap_or(CLASSIC_PADDING)
+        self.look.padding.unwrap_or(match self.look.preset {
+            Preset::Boxed => BOXED_PADDING,
+            _ => CLASSIC_PADDING,
+        })
     }
 
-    /// Whether this style could be written before 0.5, when the image was cut at the text box:
+    /// Whether this style could be written in 0.4.1 and earlier, when the image was cut at the text box:
     /// such text must keep every pixel.
     pub fn is_classic(&self) -> bool {
         self.look == TextLook::default()
