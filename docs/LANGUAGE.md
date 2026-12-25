@@ -417,6 +417,7 @@ blue = blue | remove_effects("viewfinder")          # remove_effects() takes all
 - A definition does not use other effects, and not itself: effects are combined on the clip (`clip | a() | b(x=1)`). An effect's name is not a function or an operation of Cine-Pipe, nor a name or function of the language inside effects (`t`, `frame`, `lower`, `opacity`, …). Effects and clips have separate names.
 - `inspect q=effects` lists the definitions with their parameters and uses; `id=NAME` shows the source.
 - `watch target="effect:NAME"` shows a definition by itself, the quick way to look at an effect while writing it: 3 s with its defaults, over a neutral picture of grey squares when it shows `picture`, otherwise on grey. A parameter without a default is an error there that names it.
+- `watch target=<clip>` of a clip with effects shows it alone with them, without a render: on V1 fitted into the frame, on V2..V9 cropped, with transparency on grey. The timeline's scale, position, opacity and fades are not in it; `watch target="timeline"` shows them. Its times run from the clip's first frame, and the captions also give the source time for `trim()`.
 
 ### Packs and files
 
@@ -521,7 +522,7 @@ effect both() {
 ERR line 2:13: 'tint' is an effect: a definition cannot use effects, also not itself; combine them on the clip: clip | both() | tint()
 ```
 
-Lint checks the files that shown drawings and effects name: a missing picture, font or LUT is an error (`MISSING_IMAGE`, `MISSING_FONT`, `MISSING_LUT`); a picture or font that changed since it was chosen is a warning and is drawn as it is now (`IMAGE_CHANGED`, `FONT_CHANGED`), a changed LUT an error (`LUT_CHANGED`), until the statement that names it runs again. Validation: `EFFECT_UNKNOWN`, `BAD_EFFECT`, `TOO_MANY_EFFECTS`, `TOO_MANY_DRAWINGS` (limits in [PROJECT_FORMAT.md](PROJECT_FORMAT.md#version-2-drawings-and-effects)). Lint also judges what they show: `TEXT_TOO_SMALL` and `TEXT_OUTSIDE_SAFE_AREA` for texts in drawings, `EFFECT_EMPTY` for a drawing or effect that shows nothing or changes nothing, and `FLASHING`, judged by `inspect q=lint` and before an export ([PERCEPTION.md](PERCEPTION.md#drawings)).
+Lint checks the files that shown drawings and effects name: a missing picture, font or LUT is an error (`MISSING_IMAGE`, `MISSING_FONT`, `MISSING_LUT`); a picture or font that changed since it was chosen is a warning and is drawn as it is now (`IMAGE_CHANGED`, `FONT_CHANGED`), a changed LUT an error (`LUT_CHANGED`), until the statement that names it runs again. Validation: `EFFECT_UNKNOWN`, `BAD_EFFECT`, `TOO_MANY_EFFECTS`, `TOO_MANY_DRAWINGS` (limits in [PROJECT_FORMAT.md](PROJECT_FORMAT.md#version-2-drawings-and-effects)). Lint reports `BAD_EFFECT` too when a frame it checks cannot be drawn although the first, middle and last could: an error, so a strict run is refused and an export stops before it writes. Lint also judges what they show: `TEXT_TOO_SMALL` and `TEXT_OUTSIDE_SAFE_AREA` for texts in drawings, `EFFECT_EMPTY` for a drawing or effect that shows nothing or changes nothing, and `FLASHING`, judged by `inspect q=lint` and before an export ([PERCEPTION.md](PERCEPTION.md#drawings)).
 
 ## Loudness target
 
