@@ -135,6 +135,11 @@ impl Engine {
             if let Some(proxy) = asset.and_then(|a| self.proxy_of(a)) {
                 o.path = proxy.to_string_lossy().into_owned();
                 o.picture = SourcePicture::default();
+                // The crop is cut in pixels of the picture read: the proxy's. A painted
+                // overlay's picture is the frame's size and stays.
+                if o.paint.is_none() {
+                    o.src_size = proxy_size(o.src_size);
+                }
                 n += 1;
             }
         }

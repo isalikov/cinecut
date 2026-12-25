@@ -197,3 +197,87 @@ fn proxies_stand_in_for_sources_when_looking_and_previewing() {
     );
     assert!(!inspect(&mut e, "lint", None).text.contains("HEAVY_SOURCE"));
 }
+
+/// RGB at (x, y) of frame `k` of a 320x180 file.
+fn rgb_at(e: &Engine, file: &Path, k: i64, x: u32, y: u32) -> [u8; 3] {
+    let t = cinecut_core::Rate::fps(30).frames_to_time(k);
+    let img = extract_frame(e.backend().unwrap(), file, t, 320, 180, &CancelToken::new()).unwrap();
+    img.get(x, y)
+}
+
+fn near(got: [u8; 3], want: [u8; 3], what: &str) {
+    let ok = got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 40);
+    assert!(ok, "{what}: got {got:?}, want {want:?} ±40");
+}
+
+#[test]
+fn cropped_overlays_show_the_same_region_from_a_proxy() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = common::workdir("proxy-crop");
+    // Above 1080p (its proxy is 1280x720): the left half red, the right half blue.
+    let o = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+        ])
+        .arg("color=c=red:s=1280x1440:r=30:d=1")
+        .args(["-f", "lavfi", "-i", "color=c=blue:s=1280x1440:r=30:d=1"])
+        .args([
+            "-filter_complex",
+            "[0][1]hstack",
+            "-c:v",
+            "libx264",
+            "-preset",
+        ])
+        .args(["ultrafast", "-pix_fmt", "yuv420p"])
+        .arg(dir.join("halves.mp4"))
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    // Over the black gap of V1, scale 1 fills the frame's height: 180 px high, centred.
+    let cases = [
+        // The right 40 %: blue only, 128 px wide at x 96..224.
+        (
+            "(0.6, 0, 0, 0)",
+            vec![(110, [0, 0, 255]), (210, [0, 0, 255])],
+        ),
+        // The middle 20 % (both sides cut): red, then blue, 64 px wide at x 128..192.
+        (
+            "(0.4, 0, 0.4, 0)",
+            vec![(140, [255, 0, 0]), (180, [0, 0, 255])],
+        ),
+    ];
+    for (crop, want) in cases {
+        let script = format!(
+            "project(fps=30, size=(320,180))\nu = load(\"halves.mp4\")\ntimeline(gap(1s))\nover = place(u | trim(0, 1s) | transform(crop={crop}), track=\"V2\")"
+        );
+        let mut e = engine(&dir);
+        eval(&mut e, &script);
+        let t = export(&mut e, "preview", "original.mp4");
+        assert!(!t.contains("from proxies"), "{t}");
+        assert!(inspect(&mut e, "proxy", Some("u")).ok);
+        let t = export(&mut e, "preview", "proxy.mp4");
+        assert!(t.contains("from proxies (1 inputs)"), "{t}");
+        for (x, rgb) in want {
+            for file in ["original.mp4", "proxy.mp4"] {
+                let got = rgb_at(&e, &dir.join(file), 15, x, 90);
+                near(got, rgb, &format!("crop={crop}, {file}, x={x}"));
+            }
+        }
+        let (a, b) = (
+            rgb_at(&e, &dir.join("original.mp4"), 15, 60, 90),
+            rgb_at(&e, &dir.join("proxy.mp4"), 15, 60, 90),
+        );
+        near(a, [0, 0, 0], "black outside the overlay");
+        near(b, [0, 0, 0], "black outside the overlay, from the proxy");
+        let _ = std::fs::remove_dir_all(dir.join(".cache"));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
