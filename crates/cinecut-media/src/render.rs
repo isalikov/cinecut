@@ -16,9 +16,10 @@
 
 use crate::backend::Backend;
 use crate::error::MediaError;
+use crate::painted::{self, At, NoPainters, PaintedFiles, Painters};
 use crate::probe;
 use crate::process::{self, CancelToken, Limits};
-use cinecut_core::plan::{RenderPlan, SegmentSource, SourcePicture};
+use cinecut_core::plan::{PlannedOverlay, RenderPlan, Segment, SegmentSource, SourcePicture};
 use cinecut_core::project::{Curve, Ease, Key, PosKey};
 use cinecut_core::time::{Speed, Time};
 use cinecut_perception::audio::{AudioAnalysis, AudioAnalyzer, AudioParams};
@@ -168,7 +169,7 @@ fn seek_point(at: Time) -> (Time, Time) {
 /// (an exact ratio). Timestamps stay relative to `at`, not to the first decoded frame, so the
 /// `fps` stage (`start_time=0`) picks the source frame nearest to `at + k · speed / fps`
 /// wherever `at` falls between source frames — the same frames a longer clip shows there.
-fn setpts(speed: Speed, off: Time) -> String {
+pub(crate) fn setpts(speed: Speed, off: Time) -> String {
     let base = if off.0 == 0 {
         "PTS".to_string()
     } else {
@@ -210,16 +211,23 @@ pub(crate) const SDR709: &str =
 /// Baked looks of a render: one 3D `.cube` per distinct look (`Look::key`).
 pub type LookFiles = std::collections::BTreeMap<String, PathBuf>;
 
-/// Bake every look the plans use (clips and the whole frame) into `dir`: the grade, then the
-/// LUT file read again and blended by its mix, as one 33³ LUT (`perception::look::bake`).
+/// Bake every look the plans use (clips, the whole frame, and footage decoded for its effects)
+/// into `dir`: the grade, then the LUT file read again and blended by its mix, as one 33³ LUT
+/// (`perception::look::bake`).
 pub fn bake_looks(plans: &[RenderPlan], dir: &Path) -> Result<LookFiles, MediaError> {
     let mut files = LookFiles::new();
     let looks = plans.iter().flat_map(|p| {
+        // A drawn source's look is the painter's.
+        let painted = (p.segments.iter().filter_map(|s| s.paint.as_deref()))
+            .chain(p.overlays.iter().filter_map(|o| o.paint.as_deref()))
+            .filter(|paint| !paint.inputs.is_empty())
+            .filter_map(|paint| paint.look.as_ref());
         p.segments
             .iter()
             .filter_map(|s| s.look.as_ref())
             .chain(p.overlays.iter().filter_map(|o| o.look.as_ref()))
             .chain(p.look.as_ref())
+            .chain(painted)
     });
     for look in looks {
         let key = look.key();
@@ -247,7 +255,7 @@ pub fn bake_looks(plans: &[RenderPlan], dir: &Path) -> Result<LookFiles, MediaEr
 /// The filters that apply a baked look, ending with a comma (empty without a look): to
 /// 16-bit RGB with the BT.709 matrix, `lut3d`, back to limited-range BT.709 YUV. `alpha` keeps
 /// an alpha plane through the LUT.
-fn look_filter(
+pub(crate) fn look_filter(
     look: Option<&cinecut_core::look::Look>,
     files: &LookFiles,
     alpha: bool,
@@ -384,6 +392,129 @@ fn volume_keys(keys: &[Key], offset: f64) -> String {
     )
 }
 
+/// The input of a segment's source, seeked before the first frame it needs, and how far
+/// before its in point the seek lands.
+pub(crate) fn segment_input(
+    plan: &RenderPlan,
+    seg: &Segment,
+    src_in: Time,
+    path: &str,
+) -> (Vec<OsString>, Time) {
+    let (seek, off) = seek_point(src_in);
+    let seg_len = seg
+        .speed
+        .src(plan.fps.frames_to_time(seg.skip + seg.frames));
+    let mut args: Vec<OsString> = ["-protocol_whitelist", "file", "-ss"]
+        .iter()
+        .map(OsString::from)
+        .collect();
+    args.push(seek.decimal_secs().into());
+    args.push("-t".into());
+    args.push(
+        seg_len
+            .saturating_add(off)
+            .saturating_add(Time::from_millis(500))
+            .decimal_secs()
+            .into(),
+    );
+    args.push("-i".into());
+    args.push(Backend::input(Path::new(path)));
+    (args, off)
+}
+
+/// A segment's picture from input `k`: resampled to the timeline rate, stretched, fitted and
+/// letterboxed, converted, graded (`look`, from `look_filter`), padded by repeating its last
+/// frame and cut to its frames.
+pub(crate) fn segment_picture(
+    k: usize,
+    plan: &RenderPlan,
+    seg: &Segment,
+    picture: &SourcePicture,
+    off: Time,
+    (w, h): (u32, u32),
+    look: &str,
+) -> String {
+    let fps = plan.fps.ratio();
+    format!(
+        "[{k}:v:0]{},fps={fps}:start_time=0,{}scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bicubic{},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,{}{look}setsar=1,format=yuv420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim={}end_frame={},setpts=PTS-STARTPTS",
+        setpts(seg.speed, off),
+        stretch(picture),
+        convert(picture),
+        tonemap(picture),
+        if seg.skip > 0 {
+            format!("start_frame={}:", seg.skip)
+        } else {
+            String::new()
+        },
+        seg.skip + seg.frames
+    )
+}
+
+/// The frame of an overlay item its picture is decoded from: its start when a fade reaches
+/// into the shown part (fades are on the full length) or seeking is not frame-exact (speed,
+/// rate conversion), otherwise the first frame shown.
+pub(crate) fn overlay_skip(o: &PlannedOverlay) -> i64 {
+    let mut skip = if o.fade_in_frames > o.head || !o.seekable {
+        0
+    } else {
+        o.head
+    };
+    if o.fade_out_frames > 0 {
+        skip = skip.min(o.total_frames - o.fade_out_frames).max(0);
+    }
+    skip
+}
+
+/// The input of an overlay's source from item frame `skip`, for `needed` frames, and how far
+/// before that frame the seek lands.
+pub(crate) fn overlay_input(
+    plan: &RenderPlan,
+    o: &PlannedOverlay,
+    skip: i64,
+    needed: i64,
+) -> (Vec<OsString>, Time) {
+    let mut args: Vec<OsString> = ["-protocol_whitelist", "file", "-ss"]
+        .iter()
+        .map(OsString::from)
+        .collect();
+    let (seek, off) = seek_point(
+        o.src_in
+            .saturating_add(o.speed.src(plan.fps.frames_to_time(skip))),
+    );
+    args.push(seek.decimal_secs().into());
+    args.push("-t".into());
+    args.push(
+        o.speed
+            .src(plan.fps.frames_to_time(needed))
+            .saturating_add(off)
+            .saturating_add(Time::from_millis(500))
+            .decimal_secs()
+            .into(),
+    );
+    args.push("-i".into());
+    args.push(Backend::input(Path::new(&o.path)));
+    (args, off)
+}
+
+/// The input of a painted picture (an intermediate file).
+fn painted_input(file: &Path) -> Vec<OsString> {
+    vec![
+        "-protocol_whitelist".into(),
+        "file".into(),
+        "-i".into(),
+        Backend::input(file),
+    ]
+}
+
+/// What a picture run reads besides the plan: one image per title, the baked looks, and the
+/// painted pictures.
+#[derive(Clone, Copy)]
+struct Pictures<'a> {
+    titles: &'a [TitleImage],
+    looks: &'a LookFiles,
+    painted: &'a PaintedFiles,
+}
+
 /// Inputs and filter graph of a plan: the picture when `video`, the sound when `sound` (a
 /// picture run builds no sound at all: with its sound sent to a null output, FFmpeg 9 hung
 /// in about one run in twelve under load); `master` applies the plan's master stage when it
@@ -395,9 +526,9 @@ fn build(
     sound: bool,
     master: bool,
     (w, h): (u32, u32),
-    titles: &[TitleImage],
-    looks: &LookFiles,
+    pictures: Pictures,
 ) -> Result<(Vec<OsString>, Vec<String>), MediaError> {
+    let Pictures { titles, looks, .. } = pictures;
     if video && titles.len() != plan.titles.len() {
         return Err(MediaError::Unsupported(format!(
             "{} title images for {} titles",
@@ -432,49 +563,43 @@ fn build(
                 picture,
                 ..
             } => {
-                // Without video, a source without audio needs no input at all.
-                let (seek, off) = seek_point(*src_in);
-                let k = if video || *has_audio {
-                    let seg_len = seg.speed.src(plan.fps.frames_to_time(seg.skip + n));
-                    args.extend(
-                        ["-protocol_whitelist", "file", "-ss"]
-                            .iter()
-                            .map(OsString::from),
-                    );
-                    args.push(seek.decimal_secs().into());
-                    args.push("-t".into());
-                    args.push(
-                        seg_len
-                            .saturating_add(off)
-                            .saturating_add(Time::from_millis(500))
-                            .decimal_secs()
-                            .into(),
-                    );
-                    args.push("-i".into());
-                    args.push(Backend::input(Path::new(path)));
-                    input += 1;
-                    input - 1
-                } else {
-                    usize::MAX
+                let painted = match (&seg.paint, video) {
+                    (Some(_), true) => {
+                        Some(pictures.painted.get(&At::Segment(i)).ok_or_else(|| {
+                            MediaError::Unsupported(format!(
+                                "the painted picture of segment {i} was not made"
+                            ))
+                        })?)
+                    }
+                    _ => None,
                 };
-                let v = format!(
-                    "[{k}:v:0]{},fps={fps}:start_time=0,{}scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bicubic{},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,{}{}setsar=1,format=yuv420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim={}end_frame={},setpts=PTS-STARTPTS",
-                    setpts(seg.speed, off),
-                    stretch(picture),
-                    convert(picture),
-                    tonemap(picture),
-                    if video {
-                        look_filter(seg.look.as_ref(), looks, false)?
-                    } else {
-                        String::new()
-                    },
-                    if seg.skip > 0 {
-                        format!("start_frame={}:", seg.skip)
-                    } else {
-                        String::new()
-                    },
-                    seg.skip + n
-                );
+                // Without video, a source without audio needs no input at all; a painted
+                // picture replaces the source's, which then serves the sound only.
+                let need = match painted {
+                    None => video || *has_audio,
+                    Some(_) => sound && *has_audio,
+                };
+                let (k, off) = if need {
+                    let (a, off) = segment_input(plan, seg, *src_in, path);
+                    args.extend(a);
+                    input += 1;
+                    (input - 1, off)
+                } else {
+                    (usize::MAX, seek_point(*src_in).1)
+                };
+                let look = if video {
+                    look_filter(seg.look.as_ref(), looks, false)?
+                } else {
+                    String::new()
+                };
+                let v = match painted {
+                    Some(file) => {
+                        args.extend(painted_input(file));
+                        input += 1;
+                        painted::segment_chain(input - 1, plan, seg, &look)
+                    }
+                    None => segment_picture(k, plan, seg, picture, off, (w, h), &look),
+                };
                 let a = if *has_audio {
                     let (ss, end) = (seg.skip_samples, seg.skip_samples + s);
                     format!(
@@ -676,39 +801,28 @@ fn build(
                 o.clip
             )));
         };
-        // Decode from the item start when a fade reaches into the shown part (fades are on
-        // the full length) or seeking is not frame-exact (speed, rate conversion), otherwise
-        // from the first frame needed.
-        let mut skip = if o.fade_in_frames > o.head || !o.seekable {
-            0
-        } else {
-            o.head
+        let painted = match &o.paint {
+            Some(_) => Some(pictures.painted.get(&At::Overlay(j)).ok_or_else(|| {
+                MediaError::Unsupported(format!(
+                    "the painted picture of overlay '{}' was not made",
+                    o.clip
+                ))
+            })?),
+            None => None,
         };
-        if o.fade_out_frames > 0 {
-            skip = skip.min(o.total_frames - o.fade_out_frames).max(0);
-        }
+        let skip = overlay_skip(o);
         let needed = o.head - skip + o.frames;
-        args.extend(
-            ["-protocol_whitelist", "file", "-ss"]
-                .iter()
-                .map(OsString::from),
-        );
-        let (seek, off) = seek_point(
-            o.src_in
-                .saturating_add(o.speed.src(plan.fps.frames_to_time(skip))),
-        );
-        args.push(seek.decimal_secs().into());
-        args.push("-t".into());
-        args.push(
-            o.speed
-                .src(plan.fps.frames_to_time(needed))
-                .saturating_add(off)
-                .saturating_add(Time::from_millis(500))
-                .decimal_secs()
-                .into(),
-        );
-        args.push("-i".into());
-        args.push(Backend::input(Path::new(&o.path)));
+        let off = match painted {
+            Some(file) => {
+                args.extend(painted_input(file));
+                Time::ZERO
+            }
+            None => {
+                let (a, off) = overlay_input(plan, o, skip, needed);
+                args.extend(a);
+                off
+            }
+        };
         let k = input;
         input += 1;
         let (cx, cy, cw, ch) = r.crop;
@@ -742,14 +856,32 @@ fn build(
             Some(g) if !o.keys.scale.is_empty() => format!("format=yuva420p,{g},"),
             _ => String::new(),
         };
-        let mut c = format!(
-            "[{k}:v:0]{},fps={fps}:start_time=0,{}crop={cw}:{ch}:{cx}:{cy},{early}{scale}:flags=bicubic{},{}{}setsar=1,format=yuva420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim=end_frame={needed}",
-            setpts(o.speed, off),
-            stretch(&o.picture),
-            convert(&o.picture),
-            tonemap(&o.picture),
-            look_filter(o.look.as_ref(), looks, true)?,
-        );
+        let mut c = match painted {
+            None => format!(
+                "[{k}:v:0]{},fps={fps}:start_time=0,{}crop={cw}:{ch}:{cx}:{cy},{early}{scale}:flags=bicubic{},{}{}setsar=1,format=yuva420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim=end_frame={needed}",
+                setpts(o.speed, off),
+                stretch(&o.picture),
+                convert(&o.picture),
+                tonemap(&o.picture),
+                look_filter(o.look.as_ref(), looks, true)?,
+            ),
+            // The painted picture has the frame's size and is converted; only a drawing
+            // without effects keeps its crop (in the picture's pixels) and look here.
+            Some(_) => {
+                let crop = match o.transform.rect((w, h), (w, h)) {
+                    Some(q) if o.transform.crop != [0.0; 4] => {
+                        let (x, y, cw, ch) = q.crop;
+                        format!("crop={cw}:{ch}:{x}:{y},")
+                    }
+                    _ => String::new(),
+                };
+                format!(
+                    "[{k}:v:0]{},fps={fps}:start_time=0,{crop}{early}{scale}:flags=bicubic,{}setsar=1,format=yuva420p,{SDR709},trim=end_frame={needed}",
+                    painted::clock(plan),
+                    look_filter(o.look.as_ref(), looks, true)?,
+                )
+            }
+        };
         if o.fade_in_frames > 0 && skip == 0 {
             c.push_str(&format!(",fade=t=in:s=0:n={}:alpha=1", o.fade_in_frames));
         }
@@ -895,7 +1027,14 @@ pub fn compile(
 ) -> Result<Vec<OsString>, MediaError> {
     let fps = plan.fps.ratio();
     let sr = plan.sample_rate;
-    let mut args = graph_args(plan, true, profile, titles, &LookFiles::new())?;
+    let mut args = graph_args(
+        plan,
+        true,
+        profile,
+        titles,
+        &LookFiles::new(),
+        &PaintedFiles::new(),
+    )?;
     args.extend(
         ["-map", "[vtag]", "-map", "[aout]"]
             .iter()
@@ -920,6 +1059,7 @@ fn graph_args(
     profile: Profile,
     titles: &[TitleImage],
     looks: &LookFiles,
+    painted: &PaintedFiles,
 ) -> Result<Vec<OsString>, MediaError> {
     let (inputs, mut graph) = build(
         plan,
@@ -927,8 +1067,11 @@ fn graph_args(
         sound,
         true,
         output_size(plan, profile),
-        titles,
-        looks,
+        Pictures {
+            titles,
+            looks,
+            painted,
+        },
     )?;
     // The frames carry their colour properties into the encoder: SDR BT.709, limited range.
     graph.push(format!("[vout]{SDR709}[vtag]"));
@@ -992,8 +1135,30 @@ pub fn compile_part_picture(
     titles: &[TitleImage],
     looks: &LookFiles,
 ) -> Result<Vec<OsString>, MediaError> {
+    compile_part_picture_painted(
+        plan,
+        profile,
+        encoder,
+        video,
+        titles,
+        looks,
+        &PaintedFiles::new(),
+    )
+}
+
+/// `compile_part_picture` for a plan with painted pictures, read from `painted` (made by
+/// `render_parts_painted`).
+pub fn compile_part_picture_painted(
+    plan: &RenderPlan,
+    profile: Profile,
+    encoder: &str,
+    video: &Path,
+    titles: &[TitleImage],
+    looks: &LookFiles,
+    painted: &PaintedFiles,
+) -> Result<Vec<OsString>, MediaError> {
     let fps = plan.fps.ratio();
-    let mut args = graph_args(plan, false, profile, titles, looks)?;
+    let mut args = graph_args(plan, false, profile, titles, looks, painted)?;
     args.extend(["-map", "[vtag]"].iter().map(OsString::from));
     args.extend(video_args(encoder, profile, &fps));
     args.extend(["-an", "-f", "mp4"].iter().map(OsString::from));
@@ -1011,8 +1176,11 @@ pub fn compile_part_sound(plan: &RenderPlan, audio: &Path) -> Result<Vec<OsStrin
         true,
         true,
         (plan.width, plan.height),
-        &[],
-        &LookFiles::new(),
+        Pictures {
+            titles: &[],
+            looks: &LookFiles::new(),
+            painted: &PaintedFiles::new(),
+        },
     )?;
     let mut args: Vec<OsString> = ["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
         .iter()
@@ -1041,8 +1209,11 @@ pub fn compile_mix(plan: &RenderPlan) -> Result<Vec<OsString>, MediaError> {
         true,
         false,
         (plan.width, plan.height),
-        &[],
-        &LookFiles::new(),
+        Pictures {
+            titles: &[],
+            looks: &LookFiles::new(),
+            painted: &PaintedFiles::new(),
+        },
     )?;
     let mut args: Vec<OsString> = ["-nostdin", "-hide_banner", "-loglevel", "error"]
         .iter()
@@ -1270,10 +1441,18 @@ impl PartCache {
     }
 
     /// The key of a run: its arguments with the output path left out, files written for this
-    /// render (title images, baked looks, under `temp`) replaced by their content, and input
-    /// files identified by size and modification time as well as path.
-    fn key(&self, backend: &Backend, args: &[OsString], out: &Path, temp: &[&Path]) -> String {
-        let mut swaps: Vec<(String, String)> = Vec::new();
+    /// render (title images, baked looks, under `temp`) replaced by their content, files in
+    /// `named` by the name given (painted pictures, by their own keys), and other input files
+    /// identified by size and modification time as well as path.
+    pub(crate) fn key(
+        &self,
+        backend: &Backend,
+        args: &[OsString],
+        out: &Path,
+        temp: &[&Path],
+        named: &[(String, String)],
+    ) -> String {
+        let mut swaps: Vec<(String, String)> = named.to_vec();
         for dir in temp {
             let Ok(entries) = std::fs::read_dir(dir) else {
                 continue;
@@ -1368,6 +1547,37 @@ impl PartCache {
     }
 }
 
+/// Make one painted picture into `file`, or take it from the cache. With a cache it is written
+/// under a pending name and renamed when complete; a failed run leaves nothing behind.
+fn make_painted(
+    backend: &Backend,
+    job: &painted::Job,
+    file: &Path,
+    cache: Option<&PartCache>,
+    painters: &dyn Painters,
+    cancel: &CancelToken,
+) -> Result<(), MediaError> {
+    let Some(c) = cache else {
+        return painted::make(backend, job, file, painters, cancel).inspect_err(|_| {
+            let _ = std::fs::remove_file(file);
+        });
+    };
+    if c.take(file) {
+        return Ok(());
+    }
+    let tmp = c.pending(file);
+    match painted::make(backend, job, &tmp, painters, cancel) {
+        Ok(()) => std::fs::rename(&tmp, file).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            MediaError::Io(e.to_string())
+        }),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
 /// Render `whole` in `parts` (plans of consecutive ranges that cover it, from
 /// `plan::parts`; one part for an ordinary render), join them and verify the result against
 /// `whole`, then move it into place. Picture and sound run separately: the picture of each part
@@ -1386,6 +1596,34 @@ pub fn render_parts(
     cache: Option<&PartCache>,
     cancel: &CancelToken,
 ) -> Result<RenderReport, MediaError> {
+    render_parts_painted(
+        backend,
+        whole,
+        parts,
+        profile,
+        out,
+        cache,
+        &NoPainters,
+        cancel,
+    )
+}
+
+/// `render_parts` for plans with painted pictures (drawn sources, effects), which `painters`
+/// draw. Before a part's picture run, each painted picture it reads is made (`painted`) into
+/// a lossless intermediate file, which the part deletes when it is done; with a cache they are
+/// kept there under keys of what decides their pixels, and a part taken from the cache needs
+/// none of them. Plans without paints render as with `render_parts`.
+#[allow(clippy::too_many_arguments, reason = "render_parts plus the painters")]
+pub fn render_parts_painted(
+    backend: &Backend,
+    whole: &RenderPlan,
+    parts: &[RenderPlan],
+    profile: Profile,
+    out: &Path,
+    cache: Option<&PartCache>,
+    painters: &dyn Painters,
+    cancel: &CancelToken,
+) -> Result<RenderReport, MediaError> {
     let encoder = preflight(backend, parts)?;
     let dir = crate::tmp::TempDir::beside(out, "parts")?;
     // Baked looks live in the system's temporary directory: their paths go into the filter
@@ -1402,9 +1640,31 @@ pub fn render_parts(
         let titles = title_images(part, size, &titles_dir)?;
         let video = dir.path().join(format!("part{i}.mp4"));
         let audio = dir.path().join(format!("part{i}.wav"));
+        // Painted pictures: where each is (or will be), and the names the part's key uses for
+        // them instead of their files.
+        let jobs = painted::jobs(part, size, &looks)?;
+        let mut files = PaintedFiles::new();
+        let mut named = Vec::new();
+        let mut made = Vec::new();
+        for (n, job) in jobs.iter().enumerate() {
+            let (file, key) = match cache {
+                Some(c) => {
+                    let key = painted::key(c, backend, job, painters, &[look_dir.path()]);
+                    (c.dir.join(format!("{key}.mkv")), Some(key))
+                }
+                None => (dir.path().join(format!("paint{i}-{n}.mkv")), None),
+            };
+            if let Some(k) = &key {
+                named.push((file.display().to_string(), format!("#paint-{k}")));
+            }
+            files.insert(job.at, file.clone());
+            made.push((job, file));
+        }
         let runs = [
             (
-                compile_part_picture(part, profile, &encoder, &video, &titles, &looks)?,
+                compile_part_picture_painted(
+                    part, profile, &encoder, &video, &titles, &looks, &files,
+                )?,
                 video,
             ),
             (compile_part_sound(part, &audio)?, audio),
@@ -1415,7 +1675,8 @@ pub fn render_parts(
             let target = match cache {
                 Some(c) => {
                     let ext = if n == 0 { "mp4" } else { "wav" };
-                    let key = c.key(backend, &args, &file, &[&titles_dir, look_dir.path()]);
+                    let temp = [titles_dir.as_path(), look_dir.path()];
+                    let key = c.key(backend, &args, &file, &temp, &named);
                     let hit = c.dir.join(format!("{key}.{ext}"));
                     if c.take(&hit) {
                         if n == 0 {
@@ -1435,8 +1696,13 @@ pub fn render_parts(
                 }
                 None => None,
             };
-            if let Some((tmp, _)) = &target {
-                *args.last_mut().expect("output argument") = tmp.as_os_str().to_os_string();
+            if n == 0 {
+                for (job, file) in &made {
+                    make_painted(backend, job, file, cache, painters, cancel)?;
+                }
+            }
+            if let (Some((tmp, _)), Some(last)) = (&target, args.last_mut()) {
+                *last = tmp.as_os_str().to_os_string();
             }
             let ran = process::run(
                 &backend.ffmpeg,
@@ -1453,6 +1719,12 @@ pub fn render_parts(
                     &format!("render of part {} of {}", i + 1, parts.len()),
                 )
             });
+            // Without a cache a part's painted pictures go as soon as it is done.
+            if n == 0 && cache.is_none() {
+                for (_, file) in &made {
+                    let _ = std::fs::remove_file(file);
+                }
+            }
             let written = match (ran, target) {
                 (Ok(()), Some((tmp, hit))) => {
                     std::fs::rename(&tmp, &hit).map_err(|e| MediaError::Io(e.to_string()))?;
@@ -1473,9 +1745,6 @@ pub fn render_parts(
                 sounds.push_str(&line);
             }
         }
-    }
-    if let Some(c) = cache {
-        c.trim();
     }
     let (vlist, alist) = (
         dir.path().join("pictures.txt"),
@@ -1518,6 +1787,10 @@ pub fn render_parts(
         cancel,
     )
     .and_then(|(_, fin)| process::check(&fin, "joining the parts"));
+    // Only now: the join reads this render's parts (and painted pictures) from the cache.
+    if let Some(c) = cache {
+        c.trim();
+    }
     if let Err(e) = joined {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);

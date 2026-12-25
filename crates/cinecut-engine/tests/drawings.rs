@@ -232,14 +232,18 @@ fn inspect_shows_a_drawing_as_what_it_is() {
         "{}",
         words.text
     );
+    // Its pictures are drawn directly (tests/painted.rs); it has no sound to show.
     for target in ["d1", "card"] {
         let req = WatchReq {
             target: target.into(),
+            mode: Some("audio".into()),
             ..WatchReq::default()
         };
         let r = e.watch(&req, &CancelToken::new());
         assert!(
-            !r.ok && r.text.contains("is a drawing") && r.text.contains("target=timeline"),
+            !r.ok
+                && r.text
+                    .contains(&format!("'{target}' is a drawing and has no sound")),
             "{}",
             r.text
         );

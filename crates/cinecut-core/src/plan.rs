@@ -533,6 +533,25 @@ impl RenderPlan {
     pub fn inputs(&self) -> usize {
         self.segments.len() + self.audio_layers.len() + self.overlays.len() + self.titles.len()
     }
+
+    /// The pictures drawn before the render: the paints of its segments, then of its overlays.
+    pub fn paints(&self) -> impl Iterator<Item = &Paint> {
+        (self.segments.iter().filter_map(|s| s.paint.as_deref()))
+            .chain(self.overlays.iter().filter_map(|o| o.paint.as_deref()))
+    }
+
+    /// [`RenderPlan::paints`], to change.
+    pub fn paints_mut(&mut self) -> impl Iterator<Item = &mut Paint> {
+        (self
+            .segments
+            .iter_mut()
+            .filter_map(|s| s.paint.as_deref_mut()))
+        .chain(
+            self.overlays
+                .iter_mut()
+                .filter_map(|o| o.paint.as_deref_mut()),
+        )
+    }
 }
 
 /// Parts of a render for the part cache: boundaries at hard cuts on V1 chosen by the content

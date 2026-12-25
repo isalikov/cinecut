@@ -13,7 +13,7 @@ const USAGE: &str = "cinecut — agent-native headless video editing engine
 
 USAGE:
   cinecut doctor                                   check FFmpeg version, encoders, filters, cache
-  cinecut spec [topic]                             Cine-Pipe reference (topics: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays)
+  cinecut spec [topic]                             Cine-Pipe reference (topics: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays, editing, color, effects)
   cinecut init <project.cinecut> [--fps 30] [--size 1920x1080] [--name NAME]
   cinecut probe <media>...                         media inventory
   cinecut scan <media|dir>...                      inventory + shot/black/freeze/audio analysis (cached)
@@ -334,6 +334,9 @@ fn ident_for(path: &Path, taken: &[String]) -> String {
     if id.is_empty() || id.starts_with(|c: char| c.is_ascii_digit()) {
         id = format!("m_{id}");
     }
+    // Names are limited to 64 bytes; long camera and phone stems are cut (the name is
+    // ASCII here) so that `_src` and a number such as `_2` still fit.
+    id.truncate(56);
     if !cinecut_lang::is_assignable(&id) {
         id.push_str("_src");
     }
@@ -671,5 +674,16 @@ mod tests {
         assert_eq!(name("/m/My Clip-1.mp4", &[]), "my_clip_1");
         assert_eq!(name("/m/2024.mp4", &[]), "m_2024");
         assert_eq!(name("/m/talk.mp4", &["talk"]), "talk_2");
+        let long = "PXL_20240612_183045123.TS.LS.exported.from.phone.gallery.v2.final";
+        let cut = "pxl_20240612_183045123_ts_ls_exported_from_phone_gallery";
+        assert_eq!(cut.len(), 56);
+        assert_eq!(name(&format!("/m/{long}.mp4"), &[]), cut);
+        let second = name(&format!("/m/{long}.mov"), &[cut]);
+        assert_eq!(second, format!("{cut}_2"));
+        let digits = format!("/m/{}.mp4", "7".repeat(100));
+        assert_eq!(name(&digits, &[]), format!("m_{}", "7".repeat(54)));
+        for id in [cut.to_string(), second, name(&digits, &[])] {
+            assert!(cinecut_lang::is_assignable(&id), "{id}");
+        }
     }
 }

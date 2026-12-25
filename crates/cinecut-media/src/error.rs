@@ -22,6 +22,13 @@ pub enum MediaError {
     Io(String),
     TooLarge(String),
     Unsupported(String),
+    /// A painter failed (or panicked) on a frame of a clip (the clip frame; for a bare pipe,
+    /// which knows no clip, the frame of the pipe).
+    Painter {
+        clip: String,
+        frame: i64,
+        message: String,
+    },
 }
 
 impl fmt::Display for MediaError {
@@ -51,6 +58,17 @@ impl fmt::Display for MediaError {
             MediaError::Io(m) => write!(f, "I/O error: {m}"),
             MediaError::TooLarge(m) => write!(f, "too large: {m}"),
             MediaError::Unsupported(m) => write!(f, "unsupported: {m}"),
+            MediaError::Painter {
+                clip,
+                frame,
+                message,
+            } => {
+                if clip.is_empty() {
+                    write!(f, "painting frame {frame}: {message}")
+                } else {
+                    write!(f, "painting frame {frame} of clip '{clip}': {message}")
+                }
+            }
         }
     }
 }

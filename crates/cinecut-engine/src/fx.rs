@@ -18,8 +18,8 @@ use cinecut_core::plan::Paint;
 use cinecut_core::project::fnv1a64;
 use cinecut_core::text::FontFile;
 use cinecut_core::time::Time;
-use cinecut_effects::{Library, limits};
-use cinecut_lang::fx::{Bound, Effect, Files, FxError, LayerOp, Place, font_ref, image_ref};
+use cinecut_effects::{Composer, Library, Planes, Rect, limits};
+use cinecut_lang::fx::{Bound, Effect, Files, FxError, Place, font_ref, image_ref};
 use cinecut_media::probe;
 use serde_json::json;
 use std::collections::HashMap;
@@ -248,7 +248,7 @@ impl Shelf {
 
     /// Everything that would fail when drawing frame `at` of `bound`, without drawing, with the
     /// files it uses loaded first (`cinecut_effects::check`): the pictures and fonts it may use
-    /// (`Bound::files`) and the LUTs of that frame.
+    /// (`Bound::files`) and the LUTs of its definition (`Bound::luts`).
     pub fn check_frame(
         &mut self,
         fs: &FsPolicy,
@@ -256,29 +256,10 @@ impl Shelf {
         bound: &Bound,
         at: Time,
     ) -> Result<(), FxError> {
-        let fault = |m: String| FxError::new(Place::default(), m);
         let (images, fonts) = bound.files();
-        let mut lib = self.load(fs, base, &images, &fonts, &[]).map_err(fault)?;
-        // LUTs are constants of the definition, not values: the frame's layers name them.
-        let mut luts: Vec<LutFile> = Vec::new();
-        for layer in bound.frame(at, &*lib)? {
-            for op in layer.ops {
-                if let LayerOp::Lut(l) = op {
-                    let f = LutFile {
-                        path: l.path,
-                        fingerprint: l.fingerprint,
-                    };
-                    if !luts.contains(&f) {
-                        luts.push(f);
-                    }
-                }
-            }
-        }
-        if !luts.is_empty() {
-            // Released first, so that the same library takes the LUTs.
-            drop(lib);
-            lib = self.load(fs, base, &images, &fonts, &luts).map_err(fault)?;
-        }
+        let lib = self
+            .load(fs, base, &images, &fonts, bound.luts())
+            .map_err(|m| FxError::new(Place::default(), m))?;
         cinecut_effects::check(bound, &lib, at)
     }
 }
@@ -299,6 +280,71 @@ impl Prepared {
     /// for a paint that was not prepared.
     pub fn key(&self, paint: &Paint) -> Option<&str> {
         self.keys.get(&paint.key()).map(String::as_str)
+    }
+}
+
+/// The painters of a render over cinecut-effects: a `Composer` per paint and size, over the
+/// library its paints were prepared with.
+pub struct FxPainters {
+    prepared: Prepared,
+}
+
+impl FxPainters {
+    pub fn new(prepared: Prepared) -> FxPainters {
+        FxPainters { prepared }
+    }
+
+    /// The key of the pictures of `paint` (`Prepared::key`); one that was not prepared gets a
+    /// key no picture has.
+    pub fn key(&self, paint: &Paint) -> String {
+        match self.prepared.key(paint) {
+            Some(k) => format!("fx-{k}"),
+            None => format!("unprepared-{}", fnv1a64(paint.key().as_bytes())),
+        }
+    }
+}
+
+impl cinecut_media::Painters for FxPainters {
+    fn painter(
+        &self,
+        paint: &Paint,
+        size: (u32, u32),
+        alpha: bool,
+    ) -> Result<Box<dyn cinecut_media::Painter + '_>, String> {
+        let library = Arc::clone(&self.prepared.library);
+        let composer = Composer::new(paint, library, size, alpha).map_err(|e| e.to_string())?;
+        Ok(Box::new(FxPainter(composer)))
+    }
+
+    fn key(&self, paint: &Paint) -> String {
+        FxPainters::key(self, paint)
+    }
+}
+
+struct FxPainter(Composer);
+
+impl cinecut_media::Painter for FxPainter {
+    fn paint(
+        &self,
+        n: i64,
+        picture: Option<cinecut_media::Picture>,
+        out: &mut [u8],
+    ) -> Result<(), String> {
+        let picture = picture.map(|p| cinecut_effects::Picture {
+            planes: Planes {
+                w: p.w,
+                h: p.h,
+                data: p.yuv,
+                alpha: p.alpha,
+            },
+            inside: Rect {
+                x: p.inside.x,
+                y: p.inside.y,
+                w: p.inside.w,
+                h: p.inside.h,
+            },
+        });
+        self.0.paint(n, picture, out).map_err(|e| e.to_string())
     }
 }
 

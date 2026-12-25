@@ -100,8 +100,21 @@ impl Engine {
     }
 
     /// Point a preview plan's sources at their proxies (already converted: no picture
-    /// conversion left). Returns how many inputs read a proxy.
+    /// conversion left), those of its paints too: their inputs get the proxy's size and a
+    /// fingerprint that says it is a proxy, so that a picture painted from a proxy has a key of
+    /// its own and never stands in for one painted from the original. Returns how many inputs
+    /// read a proxy.
     pub(crate) fn use_proxies(&self, p: &Project, plan: &mut RenderPlan) -> usize {
+        for paint in plan.paints_mut() {
+            for input in &mut paint.inputs {
+                if let Some(proxy) = p.assets.get(&input.asset).and_then(|a| self.proxy_of(a)) {
+                    input.path = proxy.to_string_lossy().into_owned();
+                    input.picture = SourcePicture::default();
+                    input.size = proxy_size(input.size);
+                    input.fingerprint = format!("proxy-{}:{}", input.size.1, input.fingerprint);
+                }
+            }
+        }
         let mut n = 0;
         for seg in &mut plan.segments {
             if let SegmentSource::Media {
@@ -126,5 +139,70 @@ impl Engine {
             }
         }
         n
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::fs::FsPolicy;
+    use crate::{Config, Engine};
+    use cinecut_core::Project;
+    use cinecut_core::effect::{EffectDef, EffectUse};
+    use cinecut_core::project::{Asset, Clip, Item, drawn_media};
+    use cinecut_core::time::Time;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn a_picture_painted_from_a_proxy_has_a_key_of_its_own() {
+        let dir = std::env::temp_dir().join(format!("cinecut-proxy-key-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let e = Engine::new(Config {
+            fs: FsPolicy::new(std::slice::from_ref(&dir)).expect("policy"),
+            cache_dir: dir.join(".cache"),
+            project: None,
+            base_dir: dir.clone(),
+        })
+        .expect("engine");
+        let mut p = Project::new("proxies");
+        (p.settings.width, p.settings.height) = (3840, 2160);
+        let footage = Asset {
+            id: "uhd".into(),
+            path: dir.join("uhd.mov").to_string_lossy().into_owned(),
+            fingerprint: "fp-uhd".into(),
+            media: drawn_media(&p.settings, Time::from_secs(10)),
+            drawing: None,
+        };
+        p.assets.insert("uhd".into(), footage.clone());
+        p.effects.insert(
+            "soft".into(),
+            EffectDef::new("effect soft() {\n  picture | opacity(0.5)\n}"),
+        );
+        let mut c = Clip::new("c", "uhd", Time::ZERO, Time::from_secs(1));
+        c.fx = vec![EffectUse::new("soft", BTreeMap::new())];
+        p.clips.insert("c".into(), c);
+        p.main_track_mut().items = vec![Item::Clip { clip: "c".into() }];
+        let plan = cinecut_core::plan::plan(&p, None).expect("a plan");
+        let key = |plan: &cinecut_core::plan::RenderPlan| plan.paints().map(|x| x.key()).next();
+
+        // No proxy: nothing changes.
+        let mut same = plan.clone();
+        assert_eq!(e.use_proxies(&p, &mut same), 0);
+        assert_eq!(same, plan);
+
+        let proxy = e.proxy_file(&footage.fingerprint);
+        std::fs::create_dir_all(proxy.parent().expect("a folder")).expect("cache");
+        std::fs::write(&proxy, b"a proxy").expect("proxy");
+        let mut from_proxy = plan.clone();
+        assert_eq!(e.use_proxies(&p, &mut from_proxy), 1);
+        let input = &from_proxy.paints().next().expect("a paint").inputs[0];
+        assert_eq!(input.path, proxy.to_string_lossy());
+        assert_eq!(input.size, (1280, 720));
+        assert_eq!(input.fingerprint, "proxy-720:fp-uhd");
+        assert_ne!(
+            key(&from_proxy),
+            key(&plan),
+            "a picture painted from a proxy never stands in for one from the original"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

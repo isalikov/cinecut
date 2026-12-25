@@ -36,7 +36,7 @@ Arithmetic: `+ -` on times; `*` `/` between a time and a number; `time / time` g
 - a `clip` — stored as a clip with a **stable id** = the name; re-assigning the name updates the clip in place, and the timeline (which refers to ids) follows;
 - a time/number/string — a named value that persists in the project.
 
-Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, clips, annotations and values share one namespace.
+Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, clips, annotations and values share one namespace; effects have names of their own.
 
 ## Functions (statements)
 
@@ -65,6 +65,10 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 | `del("name")` | delete a clip (and its uses on every track), title, value, annotation, or an unused asset |
 | `annotate(asset, from, to, "text", tags=[], confidence=, method="agent", model=, evidence=[t...])` | persistent observation; `annotate(clip, "text")` uses the clip's source range |
 | `grade(exposure=, contrast=, saturation=, temp=, tint=)` / `lut("file.cube", mix=)` | grade / LUT of the whole frame (after overlays, before titles); see [Colour](#colour) |
+| `draw(svg, dur=, name=value...)` | a clip without sound over a drawing (inline SVG or an `.svg` file); see [Drawings and effects](#drawings-and-effects) |
+| `effect NAME(param=default, ...) { ... }` / `NAME(args, dur=)` | define an effect / make a clip of an effect that does not show `picture` |
+| `import("file.cine")` | read effect definitions from a pack |
+| `image("file.png")`, `font("file.ttf", face=)` | a picture or a font, as a value for `draw()` and effects |
 | `lint_policy(min_clip=, ignore=["CODE"...])` | configure lint |
 | `dur(x)`, `dur()`, `shots(asset)` | queries (reported as notes) |
 | `beat(x, n)` | the n-th beat (from 1): of an asset in source time, of a placed clip (a bed on A2..A9, a V1 clip) in timeline time, counting the beats inside the clip; needs the audio analysis |
@@ -85,6 +89,8 @@ Built-in names (`trim`, `timeline`, `shots`, …) cannot be assigned. Assets, cl
 | `transform(scale=, pos=(x,y), opacity=, crop=(l,t,r,b))` | clip/asset | size, position, opacity and crop of a clip on an overlay track (scale/pos/opacity also take keyframes); `transform()` removes it |
 | `grade(exposure=, contrast=, saturation=, temp=, tint=)` | clip/asset | colour grade of the clip's picture; only the values given change, `grade()` resets; see [Colour](#colour) |
 | `lut("file.cube", mix=)` | clip/asset | a `.cube` LUT after the grade, blended by `mix`; `lut(mix=)` changes the mix, `lut()` removes it |
+| `NAME(args)` | clip/asset | put the effect `NAME` on the clip's picture (after its look and crop, in the order written); see [Drawings and effects](#drawings-and-effects) |
+| `remove_effects()` / `remove_effects("NAME")` | clip | take all effects off / one |
 
 An operation applied to an asset (other than `trim`/`shot`/`phrase`) first takes the whole asset as a clip.
 
@@ -341,6 +347,178 @@ c = c | grade() | lut()                     # reset
 - On V1 clips and overlays (the overlay keeps its transparency); `grade(...)`/`lut(...)` without a clip grade the whole frame after the overlays and before titles and subtitles, which keep their colours. `split()` keeps the look on both halves.
 - Renders bake the grade, the LUT and its mix into one 33³ 3D LUT applied by FFmpeg's `lut3d` (tetrahedral interpolation, 16-bit RGB with the BT.709 matrix around it), so the arithmetic is Cinecut's and the same on every FFmpeg build. `BAD_GRADE` for values out of range.
 
+## Drawings and effects
+
+Cinecut draws pictures from SVG and computes effects written in Cine-Pipe, frame by frame, the same in previews and exports (`resvg`; no browser, no system fonts). A drawing is a clip without sound. An effect is a stack of layers that a clip shows instead of its own picture.
+
+```python
+project(fps=25, size=(1280,720))
+talk = load("talk.mp4")
+effect viewfinder(label="REC", color="white") {
+  k = ease_out(t, 0s, 0.35s)                    # a local value, computed for every frame
+  picture | grade(saturation=0)                 # layer 1: the clip's own picture
+  draw("""<svg viewBox="0 0 {w} {h}">
+    <rect x="{w * 0.05}" y="{h * 0.07}" width="{w * 0.9}" height="{h * 0.86}" fill="none" stroke="{color}" stroke-width="3" opacity="{k}"/>
+    <circle cx="{w * 0.09}" cy="{h * 0.15}" r="{h * 0.02}" fill="red" opacity="{if(blink(t, 1s), 1, 0)}"/>
+    <text x="{w * 0.12}" y="{h * 0.17}" font-size="{h * 0.05}" fill="{color}">{label} {timecode(t)}</text>
+  </svg>""")                                    # layer 2, over layer 1
+}
+aside = talk | trim(2s, 5s) | viewfinder(label="CAM 2")
+card = draw("cards/chapter.svg", dur=3s, title="Day two", logo=image("logo.png"))
+timeline(card, aside)
+```
+
+`cards/chapter.svg`, a template: `{…}` holds an expression, here of the values given to `draw()` and of time.
+
+```svg
+<!-- cards/chapter.svg -->
+<svg viewBox="0 0 {w} {h}">
+  <rect width="{w}" height="{h}" fill="#101820"/>
+  <image href="{logo}" x="{w * 0.08}" y="{h * 0.12}" width="{h * 0.12}" height="{h * 0.08}"/>
+  <text x="{w * 0.08}" y="{h * 0.6}" font-size="{h * 0.1}" font-family="{font("fonts/Brand.ttf")}" fill="white" opacity="{ramp(t, 0s, 0.5s)}">{title}</text>
+  <rect x="{w * 0.08}" y="{h * 0.65}" width="{w * 0.84 * ease_out(p)}" height="{h * 0.006}" fill="#f5c400"/>
+</svg>
+```
+
+### Drawings
+
+- `draw(svg, dur=, name=value…)` makes a clip without sound over a new drawn asset (ids `d1`, `d2`, …). `svg` is inline SVG (text that starts with `<`; write it in `"""…"""`, where nothing is escaped) or the path of an `.svg` file. `dur=` is required (at least one frame). The names given are the template's values; each must be used.
+- The clip goes wherever a clip goes: V1 (over black), `place()` on V2..V9 (with its transparency), `sequence`, `split`, `trim`, `transform`, fades, `grade`, effects. A drawing with the same text, values and length is used again, so running a script twice adds nothing; drawings no clip uses are removed at the end of a run.
+- The template sees its values and `w`, `h` (the project's frame size: draw in these units, previews scale them), `t` (seconds since the clip's start), `p` (0 at the first frame, 1 at the last), `dur`, `frame`, `fps`.
+- What an SVG may contain: shapes and paths, `text` and `tspan`, gradients, patterns, `mask`, `clipPath`, `use`, `style`, filters (blur, drop shadow, colour matrix, …), `image`. Fonts: the bundled Inter (`font-weight` 400, 500, 600, 700) or a file given with `font()`; no system fonts. Pictures come in as values (`href="{logo}"` with `logo=image("logo.png")`) or as `{image("logo.png")}`; an SVG reads no files or URLs itself. There is no `animate`: values follow time through `{…}`. No scripts, links or HTML. An element or attribute that cannot be drawn is an error that names it, never a silent gap. Limits (text size, elements, filter area, blur radius, …) are named in the message that meets them.
+
+### Effects
+
+```python
+effect tint(color="#1060ff", amount=0.3) {
+  picture
+  fill(color) | opacity(amount)
+}
+effect counter(to=100, size=0.2) {
+  draw("""<svg viewBox="0 0 {w} {h}"><text x="{w / 2}" y="{h * 0.6}" font-size="{h * size}" font-weight="700" fill="white" text-anchor="middle">{round(to * ease_out(p))}</text></svg>""")
+}
+blue = talk | trim(5s, 7s) | tint() | viewfinder()   # effects combine on the clip, in order
+count = counter(to=250, dur=2s)                     # without picture: a clip of its own
+timeline(card, aside, blue, count)
+blue = blue | remove_effects("viewfinder")          # remove_effects() takes all off
+```
+
+- `effect NAME(param=default, …) { … }` defines an effect; each line of the body is one of
+  - `name = expression`: a local value, computed for every frame;
+  - `picture`: the clip's picture, with its grade, LUT and crop and the effects before this one (it may appear several times);
+  - `draw(svg, name=value…)`: a drawing as a layer; it sees the effect's parameters and locals, and the values given to it hide those of the same name;
+  - `fill(color)`: the whole frame in one colour (`"#rrggbb"`, `"#rrggbbaa"` or white/black/yellow/red/green/blue/gray).
+- Layers are drawn bottom first, each over the ones before. Each takes operations: `| opacity(0..1)`, `| grade(exposure=, contrast=, saturation=, temp=, tint=)` (the ranges of [Colour](#colour)), `| lut("file.cube", mix=)`. Where no layer covers the frame the result is transparent: black on V1, the tracks below on V2..V9.
+- Parameters: one with a default takes values of the default's kind (number, text, `true`/`false`, list, `image(…)`, `font(…)`; a time is a number of seconds); one without a default is required. Every parameter and local must be used. Defaults are computed once, so they cannot use `t`, `p`, `frame` or measure text.
+- `clip | NAME(args)` is for effects that show `picture`; values go by position, in the order of the parameters, or by name; up to 8 effects per clip, applied in the order written to the clip's picture after its `grade`, `lut` and `transform(crop=)`; the rest of `transform` (scale, position, opacity) and fades come after. Not on a sequence (put it on its clips) or on sound. `NAME(args, dur=)` makes a clip of an effect without `picture`. `clip | remove_effects()` takes them all off, `remove_effects("NAME")` one.
+- The clock is the clip's: `t` runs from its start. `split` keeps it running over both parts; `trim`, `trim_in`, `trim_out`, `speed`, `slip` and `roll` start it again.
+- A second `effect NAME` replaces the first everywhere; a use that no longer fits stops the run with an error at the definition. The text of a definition and of its drawings is stored in the project, so a changed or lost file never changes an old edit; pictures, fonts and LUTs stay files with fingerprints.
+- A definition does not use other effects, and not itself: effects are combined on the clip (`clip | a() | b(x=1)`). An effect's name is not a function or an operation of Cine-Pipe, nor a name or function of the language inside effects (`t`, `frame`, `lower`, `opacity`, …). Effects and clips have separate names.
+- `inspect q=effects` lists the definitions with their parameters and uses; `id=NAME` shows the source.
+
+### Packs and files
+
+```python
+import("packs/news.cine")
+ann = place(strap(name="Ann Lee", role="Director", dur=4s), at=start(aside) + 0.5s)
+```
+
+```python
+# packs/news.cine
+# Lower thirds for the news: effect definitions and comments only.
+effect strap(name, role="") {
+  k = ease_out(t, 0s, 0.4s)
+  draw("cards/strap.svg", who=upper(name))
+}
+```
+
+```svg
+<!-- packs/cards/strap.svg -->
+<svg viewBox="0 0 {w} {h}">
+  <g opacity="{k}" transform="translate({-40 * (1 - k)}, 0)">
+    <rect x="{w * 0.05}" y="{h * 0.74}" width="{w * 0.42}" height="{h * 0.13}" fill="black" fill-opacity="0.75"/>
+    <text x="{w * 0.07}" y="{h * 0.8}" font-size="{h * 0.045}" font-weight="700" fill="white">{who}</text>
+    {if role != ""}<text x="{w * 0.07}" y="{h * 0.85}" font-size="{h * 0.03}" fill="#f5c400">{role}</text>{end}
+  </g>
+</svg>
+```
+
+- `import("file.cine")` reads a pack: effect definitions and comments, nothing else (anything else is an error with the file's line). Imports do not nest.
+- Paths in a pack, and in the SVG files it names, are relative to the pack's folder; in a script they are relative to the project folder. Drawing and pack files are UTF-8, at most 256 KiB.
+- `image("file.png")` (PNG or JPEG) and `font("file.ttf", face=)` (`.ttf`, `.otf`, `.ttc`; `face="Medium"` or a number from 0) are values for `draw()` and effects; they cannot be stored in a name.
+
+### The language inside effects
+
+The same expressions as Cine-Pipe, computed for every frame:
+
+- Values: numbers (a time is a number of seconds: `2s` is 2, `500ms` is 0.5, `10f` is 10 frames at the project's rate, `50%` is 0.5), texts, `true`/`false`, lists `[…]`, `image(…)`, `font(…)`.
+- Names: `t`, `dur`, `p`, `frame`, `fps`, `w`, `h`, `pi`, the parameters and the locals.
+- Operators: `+ - * /` (`"text" + x` joins), `== !=` (one kind), `< <= > >=` (numbers), `and or not`, `if(cond, a, b)`. There is no `%`: `mod(a, b)`.
+
+| function | gives |
+|---|---|
+| `min(a, b, …)`, `max(…)`, `abs`, `sign`, `floor`, `ceil`, `sqrt`, `exp`, `sin`, `cos` (radians), `pow(x, y)`, `atan2(y, x)` | numbers |
+| `round(x, digits=0)`, `mod(a, b)` (the sign of `b`), `clamp(x, lo=0, hi=1)`, `lerp(a, b, k)` | numbers |
+| `ramp(x, from, to)` | progress of `x` from `from` to `to`, 0..1 |
+| `ease(x)`, `ease_in(x)`, `ease_out(x)`, or `(x, from, to)` | the curves of keyframes over a progress 0..1 |
+| `keys([(0s, 0), (1s, 1, "ease_out")], x=t)` | the value at `x` between keys (numbers or lists of numbers); a key's ease (`linear`, `ease`, `ease_in`, `ease_out`, `hold`) shapes the way to the next |
+| `blink(x, period, on=0.5)` | `true` for the first `on` part of every period |
+| `random(seed, …)` | 0..1 from a hash: the same seeds give the same number on every frame and platform |
+| `noise(x, seed=0)` | smooth noise, −1..1 |
+| `timecode(x)` | `HH:MM:SS:FF` at the project's rate |
+| `fixed(x, digits)`, `pad(n, width)` | `fixed(2.5, 2)` is `2.50`, `pad(7, 3)` is `007` |
+| `upper`, `lower`, `len` (text or list), `words`, `chars`, `lines`, `slice(x, from, to)`, `join(list, sep="")`, `item(list, i)`, `range(n)`, `range(a, b)` | texts and lists; positions from 0, negative ones count from the end |
+| `text_width(text, size, weight=400, font=)`, `wrap(text, width, size, weight=, font=)` | the width in pixels of the frame, and the lines that fit, for Inter (400, 500, 600, 700) or a font file |
+| `mix("#ffffff", "#000000", k)` | the colour between two colours |
+
+Templates (the SVG of `draw()`):
+
+- `{expr}` inserts a value: numbers with up to 4 decimals, `true`/`false` as 1/0, texts with `& < > " '` escaped for XML, images and fonts as their references.
+- `{for x in list}…{end}`, `{for i, x in list}…{end}` (i from 0), `{if cond}…{else}…{end}`; `{{` and `}}` are literal braces (CSS in `<style>` needs them).
+
+```python
+effect bars(values=[3, 5, 2], color="#f5c400") {
+  draw("""<svg viewBox="0 0 {w} {h}">{for i, v in values}<rect x="{w * (0.1 + 0.15 * i)}" y="{h * (0.9 - 0.08 * v * ease_out(p))}" width="{w * 0.1}" height="{h * 0.08 * v * ease_out(p) + 1}" fill="{color}"/>{end}</svg>""")
+}
+chart = bars(values=[4, 7, 5, 9], dur=3s)
+```
+
+Limits: 200,000 evaluation steps per frame, lists of 2,000 items, texts of 64 KiB, 8 effects per clip, 500 definitions per project.
+
+### Checks and errors
+
+At the end of a run every drawing and effect use that is new or changed is computed and checked at its first, middle and last frame, so nothing that cannot be drawn is stored. An error points at the call in the script and names the frame and the place inside the definition, the pack (`packs/news.cine line 4:9`) or the SVG file. Errors met most:
+
+```text
+c = draw("<svg/>")
+ERR line 1:5: draw() needs dur=, the length of the clip, e.g. dur=3s
+x = talk | counter(to=5)
+ERR line 1:12: effect counter draws without a picture: use it as a clip of its own, counter(…, dur=3s)
+y = viewfinder(dur=2s)
+ERR line 1:5: effect viewfinder treats a picture: put it on a clip, clip | viewfinder(…)
+z = talk | viewfinder(lable="x")
+ERR line 1:23: viewfinder(): viewfinder has no parameter 'lable' (did you mean 'label'?); it takes label, color
+effect glow(amount=1) {
+  picture | opacity(amout)
+}
+ERR line 2:21: unknown name 'amout' (did you mean 'amount'?)
+c = draw("""<svg><text>{titel}</text></svg>""", dur=1s, title="x")
+ERR line 1:25: unknown name 'titel' (did you mean 'title'?)
+c = draw("""<svg><animate/></svg>""", dur=1s)
+ERR line 1:5: the drawing d5 (inline SVG), frame 0: line 1:18: <animate> is not drawn: drawings do not animate by themselves: let values follow time with {…}, e.g. opacity="{ramp(t, 0s, 1s)}" or transform="rotate({360 * p})"
+effect flash() {
+  picture | grade(saturation=p * 8)
+}
+f = talk | trim(0s, 2s) | flash()
+ERR line 4:27: flash on clip 'f', frame 25: line 2:19: grade: saturation 4.0816 is outside 0..4
+c = draw("""<svg><image href="{image(\"logo.png\")}"/></svg>""", dur=1s)
+ERR line 1:38: a backslash before a quote in {…}: write a plain quote, {image("logo.png")}; nothing is escaped in a """…""" text or a drawing file
+effect both() {
+  picture | tint()
+}
+ERR line 2:13: 'tint' is an effect: a definition cannot use effects, also not itself; combine them on the clip: clip | both() | tint()
+```
+
 ## Loudness target
 
 ```python
@@ -366,12 +544,14 @@ line 2:9: unknown operation '| trimm' (did you mean 'trim'?); operations: trim, 
 
 ```
 program  := (stmt NEWLINE)*
-stmt     := IDENT '=' expr | expr
+stmt     := IDENT '=' expr | expr | effect
+effect   := 'effect' IDENT args '{' line (NEWLINE line)* '}'    (lines of the language inside effects)
+line     := IDENT '=' expr | expr
 expr     := sum ('|' IDENT args?)*
 sum      := term (('+'|'-') term)*
 term     := unary (('*'|'/') unary)*
 unary    := ('-' | '+') unary | atom
-atom     := NUMBER UNIT? | CLOCK | STRING | 'true' | 'false' | IDENT args? | list | '(' expr (',' expr)* ','? ')'
+atom     := NUMBER UNIT? | CLOCK | STRING | '"""' TEXT '"""' | 'true' | 'false' | IDENT args? | list | '(' expr (',' expr)* ','? ')'
 list     := '[' (expr (',' expr)* ','?)? ']'
 args     := '(' (arg (',' arg)* ','?)? ')'
 arg      := (IDENT '=')? expr

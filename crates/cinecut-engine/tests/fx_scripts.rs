@@ -1,12 +1,21 @@
 //! Scripts with drawings and effects through the engine: evaluating one again with
 //! `replace=true` changes nothing (the drawings are used again, the content id stays), and undo
-//! and redo bring back each state exactly. The frames are checked by the engine's own host. No
-//! media needed: the effects lie over drawings.
+//! and redo bring back each state exactly; the frames are checked by the engine's own host. No
+//! media needed for these: the effects lie over drawings.
+//!
+//! Every example of the documentation runs here too: the code blocks of the section "Drawings
+//! and effects" of docs/LANGUAGE.md and the indented blocks of `inspect q=spec topic=effects`,
+//! each set on a project of its own (with footage, so FFmpeg is needed). A block whose first
+//! line is `# path.cine` or `<!-- path.svg -->` is a file: all of them are written first. The
+//! other blocks run in order: one with lines `ERR …` holds scripts that must fail with exactly
+//! that first line, any other block is a script that must succeed.
 
 #![allow(
     clippy::unwrap_used,
     reason = "integration-test helpers fail loudly by design"
 )]
+
+mod common;
 
 use cinecut_engine::fs::FsPolicy;
 use cinecut_engine::{Config, Engine, EvalOpts};
@@ -125,4 +134,183 @@ fn undo_and_redo_bring_back_scripts_with_effects() {
     drop(e);
     let e = engine(&dir);
     assert_eq!(e.project().content_id(), second_id);
+}
+
+// ---- the examples of the documentation ----
+
+/// RGBA, opaque red, 3x2.
+const RED_3X2: [u8; 74] = [
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 3, 0, 0, 0, 2, 8, 6, 0,
+    0, 0, 157, 116, 102, 26, 0, 0, 0, 17, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 240, 31,
+    134, 25, 144, 57, 0, 155, 126, 11, 245, 114, 176, 185, 60, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66,
+    96, 130,
+];
+
+/// The fenced code blocks of the section `## {title}` of a Markdown text (its `###` parts
+/// included), each as its lines.
+fn markdown_blocks(text: &str, title: &str) -> Vec<Vec<String>> {
+    let start = text
+        .find(&format!("\n## {title}\n"))
+        .unwrap_or_else(|| panic!("no section '{title}'"));
+    let body = &text[start + 1..];
+    let end = body[3..].find("\n## ").map_or(body.len(), |i| i + 3);
+    let mut blocks = Vec::new();
+    let mut open: Option<Vec<String>> = None;
+    for line in body[..end].lines() {
+        match (&mut open, line.starts_with("```")) {
+            (None, true) => open = Some(Vec::new()),
+            (Some(_), true) => blocks.extend(open.take()),
+            (Some(b), false) => b.push(line.to_string()),
+            (None, false) => {}
+        }
+    }
+    assert!(open.is_none(), "a code block of '{title}' is not closed");
+    blocks
+}
+
+/// The runs of lines indented by two spaces in a topic, without the indent.
+fn indented_blocks(text: &str) -> Vec<Vec<String>> {
+    let mut blocks: Vec<Vec<String>> = Vec::new();
+    let mut open = false;
+    for line in text.lines() {
+        match line.strip_prefix("  ") {
+            Some(code) => {
+                if !open {
+                    blocks.push(Vec::new());
+                    open = true;
+                }
+                blocks.last_mut().unwrap().push(code.to_string());
+            }
+            None => open = false,
+        }
+    }
+    blocks
+}
+
+/// A project with footage (`talk.mp4`, `cam.mp4`), a picture (`logo.png`) and a font
+/// (`fonts/Brand.ttf`), or `None` without FFmpeg.
+fn example_dir(tag: &str) -> Option<PathBuf> {
+    if !common::ffmpeg_available() {
+        return None;
+    }
+    let d = workdir(tag);
+    let talk = d.join("talk.mp4");
+    let out = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+        .arg("testsrc2=size=320x180:rate=25:duration=8")
+        .args([
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=8",
+        ])
+        .args([
+            "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+        ])
+        .args(["-c:a", "aac", "-shortest"])
+        .arg(&talk)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    std::fs::copy(&talk, d.join("cam.mp4")).unwrap();
+    std::fs::write(d.join("logo.png"), RED_3X2).unwrap();
+    std::fs::create_dir_all(d.join("fonts")).unwrap();
+    let font = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts/Inter-SemiBold.ttf");
+    std::fs::copy(font, d.join("fonts/Brand.ttf")).unwrap();
+    Some(d)
+}
+
+/// The file a block is, if its first line names one.
+fn file_of(block: &[String]) -> Option<String> {
+    let first = block.first()?.trim();
+    let path = first
+        .strip_prefix("# ")
+        .filter(|p| p.ends_with(".cine"))
+        .or_else(|| {
+            first
+                .strip_prefix("<!-- ")
+                .and_then(|r| r.strip_suffix(" -->"))
+                .filter(|p| p.ends_with(".svg"))
+        })?;
+    Some(path.to_string())
+}
+
+/// Writes the file blocks, then runs the others in order on the project in `dir`; returns how
+/// many scripts ran.
+fn run_examples(dir: &Path, blocks: &[Vec<String>], doc: &str) -> usize {
+    for block in blocks {
+        if let Some(path) = file_of(block) {
+            let target = dir.join(&path);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(target, block.join("\n") + "\n").unwrap();
+        }
+    }
+    let mut e = engine(dir);
+    let mut scripts = 0;
+    let mut wrong = Vec::new();
+    for block in blocks {
+        if file_of(block).is_some() {
+            continue;
+        }
+        if block.iter().any(|l| l.starts_with("ERR ")) {
+            let mut script = Vec::new();
+            for line in block {
+                let Some(want) = line.strip_prefix("ERR ") else {
+                    script.push(line.as_str());
+                    continue;
+                };
+                let src = script.join("\n");
+                let r = e.eval(&src, &EvalOpts::default(), &CancelToken::new());
+                let got = r.text.lines().next().unwrap_or_default();
+                if r.ok || got != format!("ERR {want}") {
+                    wrong.push(format!("{src}\n  want: ERR {want}\n  got:  {got}"));
+                }
+                script.clear();
+                scripts += 1;
+            }
+            assert!(
+                script.is_empty(),
+                "{doc}: lines after the last ERR: {script:?}"
+            );
+            continue;
+        }
+        let src = block.join("\n");
+        let r = e.eval(&src, &EvalOpts::default(), &CancelToken::new());
+        if !r.ok {
+            wrong.push(format!("{src}\n  fails: {}", r.text));
+        }
+        scripts += 1;
+    }
+    assert!(
+        wrong.is_empty(),
+        "{doc}: examples that do not run as written:\n\n{}",
+        wrong.join("\n\n")
+    );
+    scripts
+}
+
+#[test]
+fn every_example_of_the_language_reference_runs() {
+    let Some(dir) = example_dir("language") else {
+        return;
+    };
+    let text = include_str!("../../../docs/LANGUAGE.md");
+    let blocks = markdown_blocks(text, "Drawings and effects");
+    let scripts = run_examples(&dir, &blocks, "LANGUAGE.md");
+    assert!(scripts >= 5, "only {scripts} examples");
+}
+
+#[test]
+fn every_example_of_the_effects_topic_runs() {
+    let Some(dir) = example_dir("topic") else {
+        return;
+    };
+    let topic = cinecut_lang::topic("effects").expect("the topic effects");
+    let blocks = indented_blocks(topic);
+    let scripts = run_examples(&dir, &blocks, "topic effects");
+    assert!(scripts >= 3, "only {scripts} examples");
 }

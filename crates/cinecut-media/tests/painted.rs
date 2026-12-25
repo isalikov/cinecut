@@ -1,0 +1,927 @@
+//! Painted pictures through real FFmpeg (P12.3/P12.4): the clip's own picture decoded with the
+//! filters of a render without effects, painted on several threads, kept losslessly and read
+//! by the render's graph instead of the source.
+//!
+//! - A painter that copies its picture changes nothing: bit-exact on V1 (letterboxed, sped,
+//!   graded, cut between source frames, through a dissolve, in ranges) and on overlays that fill
+//!   the frame; smaller overlays are scaled twice (fitted, then to their size) and stay within
+//!   2 in luma and 8 in chroma (measured for P12.1).
+//! - A painter that writes the clip frame it is asked for shows exactly those frames in whole
+//!   renders, ranges and renders in parts.
+//! - Errors of painters, FFmpeg killed on either side and a cancel leave no process and no file.
+//! - The part cache keeps painted pictures under their own keys and a cached part paints nothing.
+
+use cinecut_core::Project;
+use cinecut_core::effect::{Drawing, DrawingSource, EffectDef, EffectUse};
+use cinecut_core::look::{Grade, Look};
+use cinecut_core::plan::{Paint, RenderPlan, plan};
+use cinecut_core::project::{Asset, Clip, Item, Transform, TransitionKind};
+use cinecut_core::time::{Rate, Speed, Time};
+use cinecut_media::painted::{self, NoPainters, Painter, Painters, Picture, Rect, frame_len};
+use cinecut_media::render::{self, PartCache, Profile};
+use cinecut_media::{Backend, CancelToken, MediaError};
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const W: u32 = 320;
+const H: u32 = 180;
+
+fn backend() -> Option<Backend> {
+    match Backend::detect() {
+        Ok(b) => Some(b),
+        Err(e) if std::env::var_os("CINECUT_REQUIRE_FFMPEG").is_some() => {
+            panic!("CINECUT_REQUIRE_FFMPEG is set but FFmpeg is not usable: {e}")
+        }
+        Err(e) => {
+            eprintln!("SKIPPED: {e} (set CINECUT_REQUIRE_FFMPEG=1 to fail instead)");
+            None
+        }
+    }
+}
+
+fn ffmpeg(args: &[&str]) {
+    let out = Command::new("ffmpeg")
+        .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"])
+        .args(args)
+        .output()
+        .expect("ffmpeg runs");
+    assert!(
+        out.status.success(),
+        "ffmpeg {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A fresh folder with `red.mp4` (320x180, 30 fps, 3 s, the source frame number as 8 blocks in
+/// the top half, a 440 Hz sine; untagged, so taken as BT.601), `hd.mp4` (the same picture tagged
+/// BT.709, as camera footage is) and `pal.mp4` (640x480, 4:3, 25 fps, 3 s, a test pattern).
+fn workdir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("cinecut-painted-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("out")).expect("a work folder");
+    let dir = dir.canonicalize().expect("canonical");
+    let code = "color=c=red:s=320x180:r=30:d=3,format=yuv444p,geq=lum='if(lt(Y,H/2),255*mod(floor(N/pow(2,floor(X*8/W))),2),lum(X,Y))':cb='if(lt(Y,H/2),128,cb(X,Y))':cr='if(lt(Y,H/2),128,cr(X,Y))'";
+    let red = dir.join("red.mp4");
+    ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        code,
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=f=440:sample_rate=48000:d=3",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "16",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-shortest",
+        &red.to_string_lossy(),
+    ]);
+    let hd = dir.join("hd.mp4");
+    ffmpeg(&[
+        "-i",
+        &red.to_string_lossy(),
+        "-an",
+        "-vf",
+        "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "16",
+        "-pix_fmt",
+        "yuv420p",
+        &hd.to_string_lossy(),
+    ]);
+    let pal = dir.join("pal.mp4");
+    ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=s=640x480:r=25:d=3",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-pix_fmt",
+        "yuv420p",
+        &pal.to_string_lossy(),
+    ]);
+    dir
+}
+
+fn footage(b: &Backend, id: &str, path: &Path) -> Asset {
+    Asset {
+        id: id.into(),
+        path: path.to_string_lossy().into_owned(),
+        fingerprint: cinecut_media::probe::fingerprint(path).expect("fingerprint"),
+        media: cinecut_media::probe::probe(b, path, &CancelToken::new()).expect("probe"),
+        drawing: None,
+    }
+}
+
+fn project(b: &Backend, dir: &Path) -> Project {
+    let mut p = Project::new("painted");
+    p.settings.width = W;
+    p.settings.height = H;
+    p.settings.fps = Rate::fps(30);
+    p.assets
+        .insert("red".into(), footage(b, "red", &dir.join("red.mp4")));
+    p.assets
+        .insert("pal".into(), footage(b, "pal", &dir.join("pal.mp4")));
+    p.assets
+        .insert("hd".into(), footage(b, "hd", &dir.join("hd.mp4")));
+    p.effects
+        .insert("vf".into(), EffectDef::new("effect vf() {\n  picture\n}"));
+    let drawing = Drawing {
+        source: DrawingSource::Svg {
+            text: "<svg viewBox=\"0 0 {w} {h}\"/>".into(),
+            file: None,
+            images: BTreeMap::new(),
+            fonts: BTreeMap::new(),
+        },
+        args: BTreeMap::new(),
+    };
+    let d = Asset::drawn("card", drawing, Time::from_secs(3), &p.settings);
+    p.assets.insert("card".into(), d);
+    p
+}
+
+fn fx() -> Vec<EffectUse> {
+    vec![EffectUse::new("vf", BTreeMap::new())]
+}
+
+fn ms(n: i64) -> Time {
+    Time::from_millis(n)
+}
+
+fn add(p: &mut Project, c: Clip) {
+    p.clips.insert(c.id.clone(), c);
+}
+
+/// What the test painters do.
+#[derive(Clone)]
+enum Mode {
+    /// Copy the picture.
+    Identity,
+    /// Write the clip frame number (see `code`).
+    Code,
+    /// Fail at this clip frame.
+    FailAt(i64),
+    /// Panic at this clip frame.
+    PanicAt(i64),
+    /// Kill the processes whose command line matches this pattern at this clip frame.
+    KillAt(i64, String),
+    /// Cancel at this clip frame.
+    CancelAt(i64, CancelToken),
+}
+
+struct Test {
+    mode: Mode,
+    version: &'static str,
+    calls: AtomicUsize,
+    /// The `inside` each clip's painter saw.
+    insides: Mutex<BTreeMap<String, Rect>>,
+    /// The first picture of each clip.
+    first: Mutex<BTreeMap<String, Vec<u8>>>,
+}
+
+impl Test {
+    fn new(mode: Mode) -> Test {
+        Test {
+            mode,
+            version: "test-1",
+            calls: AtomicUsize::new(0),
+            insides: Mutex::new(BTreeMap::new()),
+            first: Mutex::new(BTreeMap::new()),
+        }
+    }
+}
+
+struct One<'a> {
+    t: &'a Test,
+    clip: String,
+    size: (u32, u32),
+    alpha: bool,
+}
+
+impl Painters for Test {
+    fn painter(
+        &self,
+        paint: &Paint,
+        size: (u32, u32),
+        alpha: bool,
+    ) -> Result<Box<dyn Painter + '_>, String> {
+        Ok(Box::new(One {
+            t: self,
+            clip: paint.clip.clone(),
+            size,
+            alpha,
+        }))
+    }
+
+    fn key(&self, paint: &Paint) -> String {
+        format!("{}-{}", self.version, paint.key())
+    }
+}
+
+impl Painter for One<'_> {
+    fn paint(&self, n: i64, picture: Option<Picture>, out: &mut [u8]) -> Result<(), String> {
+        self.t.calls.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(out.len(), frame_len(self.size, self.alpha));
+        if let Some(p) = &picture {
+            assert_eq!((p.w, p.h, p.alpha), (self.size.0, self.size.1, self.alpha));
+            let mut insides = self.t.insides.lock().expect("insides");
+            insides.insert(self.clip.clone(), p.inside);
+            if n == 0 {
+                let mut first = self.t.first.lock().expect("first");
+                first.insert(self.clip.clone(), p.yuv.to_vec());
+            }
+        }
+        match &self.t.mode {
+            Mode::FailAt(k) if n == *k => return Err("no such layer".into()),
+            Mode::PanicAt(k) if n == *k => panic!("a painter panics"),
+            Mode::KillAt(k, pattern) if n == *k => {
+                let _ = Command::new("pkill").args(["-9", "-f", pattern]).status();
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Mode::CancelAt(k, tok) if n == *k => tok.cancel(),
+            _ => {}
+        }
+        match (&self.t.mode, picture) {
+            (Mode::Code, _) => code(&self.clip, n, self.size, self.alpha, out),
+            (_, Some(p)) => out.copy_from_slice(p.yuv),
+            (_, None) => code(&self.clip, n, self.size, self.alpha, out),
+        }
+        Ok(())
+    }
+}
+
+/// U of the clip's code picture, which names the clip.
+fn tint(clip: &str) -> u8 {
+    match clip {
+        "x" => 60,
+        "card" => 100,
+        _ => 200,
+    }
+}
+
+/// A picture that names clip frame `n` of `clip`. V1: the frame number as 8 blocks (bit 0 on
+/// the left, 235 for one, 16 for nought) and U = the clip's tint in the top half, grey below.
+/// Overlays: the same in the bottom half, opaque there; the top half transparent but for a ramp
+/// of alpha along its first eighth.
+fn code(clip: &str, n: i64, (w, h): (u32, u32), alpha: bool, out: &mut [u8]) {
+    let (w, h) = (w as usize, h as usize);
+    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+    let (y, rest) = out.split_at_mut(w * h);
+    let (u, rest) = rest.split_at_mut(cw * ch);
+    let (v, a) = rest.split_at_mut(cw * ch);
+    let blocks = |r: usize| (alpha && r >= h / 2) || (!alpha && r < h / 2);
+    for r in 0..h {
+        for x in 0..w {
+            let bit = (n >> (x * 8 / w)) & 1 == 1;
+            y[r * w + x] = match (blocks(r), bit) {
+                (true, true) => 235,
+                (true, false) => 16,
+                _ => 126,
+            };
+        }
+    }
+    for r in 0..ch {
+        let t = if (r >= ch / 2) == alpha {
+            tint(clip)
+        } else {
+            128
+        };
+        u[r * cw..(r + 1) * cw].fill(t);
+    }
+    v.fill(128);
+    if alpha {
+        for r in 0..h {
+            for x in 0..w {
+                a[r * w + x] = if r >= h / 2 {
+                    255
+                } else if r < h / 8 {
+                    (x * 255 / (w - 1)) as u8
+                } else {
+                    0
+                };
+            }
+        }
+    }
+}
+
+/// The raw yuv420p frames of the picture run of `plan` (its graph, without the lossy encoder).
+fn graph_frames(b: &Backend, plan: &RenderPlan, dir: &Path, painters: &dyn Painters) -> Vec<u8> {
+    let tag = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let work = dir.join(format!("graph-{tag}"));
+    std::fs::create_dir_all(&work).expect("graph folder");
+    let looks = render::bake_looks(std::slice::from_ref(plan), &work).expect("looks");
+    let files = painted::make_pictures(
+        b,
+        plan,
+        Profile::Final,
+        &looks,
+        &work,
+        painters,
+        &CancelToken::new(),
+    )
+    .expect("painted pictures");
+    let args = render::compile_part_picture_painted(
+        plan,
+        Profile::Final,
+        "libx264",
+        &work.join("unused.mp4"),
+        &[],
+        &looks,
+        &files,
+    )
+    .expect("arguments");
+    let at = args
+        .windows(2)
+        .position(|w| w[0] == "-map" && w[1] == "[vtag]")
+        .expect("the picture is mapped");
+    let mut args: Vec<OsString> = args[..at + 2].to_vec();
+    args.extend(["-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"].map(OsString::from));
+    let out = Command::new(&b.ffmpeg)
+        .args(&args)
+        .output()
+        .expect("ffmpeg");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&work);
+    let frame = frame_len((W, H), false);
+    assert_eq!(out.stdout.len(), plan.total_frames as usize * frame);
+    out.stdout
+}
+
+/// Largest differences in Y and in U, V between two runs of frames.
+fn max_diff(a: &[u8], b: &[u8]) -> (u8, u8) {
+    let frame = frame_len((W, H), false);
+    let luma = (W * H) as usize;
+    let (mut y, mut c) = (0, 0);
+    for (fa, fb) in a.chunks(frame).zip(b.chunks(frame)) {
+        for (i, (p, q)) in fa.iter().zip(fb).enumerate() {
+            let d = p.abs_diff(*q);
+            if i < luma {
+                y = y.max(d);
+            } else {
+                c = c.max(d);
+            }
+        }
+    }
+    (y, c)
+}
+
+fn without_fx(p: &Project) -> Project {
+    let mut q = p.clone();
+    for c in q.clips.values_mut() {
+        c.fx.clear();
+    }
+    q
+}
+
+#[test]
+fn copying_the_picture_on_v1_changes_nothing() {
+    let Some(b) = backend() else { return };
+    let dir = workdir("v1");
+    let mut p = project(&b, &dir);
+    // Cut between source frames, graded; a dissolve; 4:3 at 25 fps, letterboxed, at 1.5x.
+    let mut x = Clip::new("x", "red", ms(510), ms(1510));
+    x.fx = fx();
+    x.look = Some(Box::new(Look {
+        grade: Grade {
+            exposure: 0.3,
+            saturation: 1.4,
+            ..Grade::default()
+        },
+        lut: None,
+    }));
+    let mut y = Clip::new("y", "pal", ms(200), ms(1700));
+    y.fx = fx();
+    y.speed = Speed::new(3, 2).expect("a speed");
+    add(&mut p, x);
+    add(&mut p, y);
+    p.main_track_mut().items = vec![
+        Item::Clip { clip: "x".into() },
+        Item::Transition {
+            kind: TransitionKind::Dissolve,
+            duration: ms(200),
+        },
+        Item::Clip { clip: "y".into() },
+    ];
+    let plain = without_fx(&p);
+    for range in [None, Some((10, 40)), Some((35, 50))] {
+        let painted = plan(&p, range).expect("a plan");
+        assert!(painted.segments.iter().all(|s| s.paint.is_some()));
+        let t = Test::new(Mode::Identity);
+        let got = graph_frames(&b, &painted, &dir, &t);
+        let want = graph_frames(&b, &plan(&plain, range).expect("a plan"), &dir, &NoPainters);
+        assert!(got == want, "{range:?}: {:?}", max_diff(&got, &want));
+        // The sound does not depend on the picture.
+        let audio = dir.join("sound.wav");
+        assert_eq!(
+            render::compile_part_sound(&painted, &audio).expect("sound"),
+            render::compile_part_sound(&plan(&plain, range).expect("plan"), &audio).expect("sound")
+        );
+        if range.is_none() {
+            // Where the picture lies: all of it, and the 4:3 source between bars.
+            let insides = t.insides.lock().expect("insides").clone();
+            assert_eq!(
+                insides["x"],
+                Rect {
+                    x: 0,
+                    y: 0,
+                    w: W,
+                    h: H
+                }
+            );
+            assert_eq!(
+                insides["y"],
+                Rect {
+                    x: 40,
+                    y: 0,
+                    w: 240,
+                    h: H
+                }
+            );
+            let first = t.first.lock().expect("first");
+            let yp = &first["y"][..(W * H) as usize];
+            for r in 0..H as usize {
+                let row = &yp[r * W as usize..(r + 1) * W as usize];
+                assert!(
+                    row[..40].iter().chain(&row[280..]).all(|&v| v == 16),
+                    "bars"
+                );
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// How each overlay of `copying_the_picture_of_an_overlay_changes_nothing_or_little` compares.
+enum Expect {
+    Exact,
+    /// Within Y 2 and chroma 8 (one scaling in both).
+    Close,
+    /// Resampled twice: converted or fitted to the frame for the effect, then scaled to the
+    /// overlay's size. Only the place is checked: the frames match best where they lie, not one
+    /// pixel beside it.
+    Placed,
+}
+
+#[test]
+fn copying_the_picture_of_an_overlay_changes_nothing_or_little() {
+    let Some(b) = backend() else { return };
+    let dir = workdir("overlays");
+    let mut base = project(&b, &dir);
+    add(&mut base, Clip::new("bg", "red", ms(1000), ms(2500)));
+    base.main_track_mut().items = vec![Item::Clip { clip: "bg".into() }];
+    // Footage of the frame's size filling it (fading in, graded), BT.709 footage of the frame's
+    // size smaller (placed, see-through); then footage that the effect's decode converts or fits
+    // and the graph scales again: BT.601 and 4:3 cropped, smaller.
+    let mut full = Clip::new("full", "red", ms(500), ms(1500));
+    full.fx = fx();
+    full.fade_in = ms(200);
+    full.look = Some(Box::new(Look {
+        grade: Grade {
+            contrast: 1.2,
+            ..Grade::default()
+        },
+        lut: None,
+    }));
+    let placed = Transform {
+        scale: 0.5,
+        x: 0.3,
+        y: 0.6,
+        opacity: 0.8,
+        crop: [0.0; 4],
+    };
+    let mut small = Clip::new("small", "hd", ms(0), ms(1000));
+    small.fx = fx();
+    small.transform = Some(placed);
+    let mut converted = Clip::new("converted", "red", ms(0), ms(1000));
+    converted.fx = fx();
+    converted.transform = Some(placed);
+    let mut cropped = Clip::new("cropped", "pal", ms(0), ms(1000));
+    cropped.fx = fx();
+    cropped.transform = Some(Transform {
+        crop: [0.1, 0.05, 0.1, 0.05],
+        ..placed
+    });
+    let cases = [
+        (full, Expect::Exact),
+        (small, Expect::Close),
+        (converted, Expect::Placed),
+        (cropped, Expect::Placed),
+    ];
+    for (clip, expect) in cases {
+        let mut p = base.clone();
+        let id = clip.id.clone();
+        add(&mut p, clip);
+        p.overlay_track_mut("V2").items.push(Item::Placed {
+            clip: id.clone(),
+            at: ms(200),
+        });
+        for range in [None, Some((12, 40))] {
+            let painted = plan(&p, range).expect("a plan");
+            assert!(painted.overlays[0].paint.is_some());
+            let got = graph_frames(&b, &painted, &dir, &Test::new(Mode::Identity));
+            let want = graph_frames(
+                &b,
+                &plan(&without_fx(&p), range).expect("a plan"),
+                &dir,
+                &NoPainters,
+            );
+            let (dy, dc) = max_diff(&got, &want);
+            match expect {
+                Expect::Exact => assert!(got == want, "{id} {range:?}: Y {dy}, chroma {dc}"),
+                Expect::Close => assert!(dy <= 2 && dc <= 8, "{id} {range:?}: Y {dy}, chroma {dc}"),
+                Expect::Placed => {
+                    let shifts = shifted_luma(&got, &want);
+                    let here = shifts[4];
+                    assert!(
+                        shifts.iter().enumerate().all(|(i, &d)| i == 4 || d > here),
+                        "{id} {range:?}: mean |dY| by shift {shifts:?}"
+                    );
+                    eprintln!("{id} {range:?}: Y {dy}, chroma {dc}, mean |dY| {here:.2}");
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Mean |dY| of the frames of `a` shifted by -1, 0 and 1 pixel in y, then x (row-major, centre at
+/// 4) against `b`, two pixels in from the edges.
+fn shifted_luma(a: &[u8], b: &[u8]) -> [f64; 9] {
+    let (w, h) = (W as usize, H as usize);
+    let frame = frame_len((W, H), false);
+    let mut out = [0.0; 9];
+    for (i, o) in out.iter_mut().enumerate() {
+        let (dy, dx) = (i as isize / 3 - 1, i as isize % 3 - 1);
+        let (mut sum, mut n) = (0u64, 0u64);
+        for (fa, fb) in a.chunks(frame).zip(b.chunks(frame)) {
+            for y in 2..h - 2 {
+                for x in 2..w - 2 {
+                    let ya = (y as isize + dy) as usize;
+                    let xa = (x as isize + dx) as usize;
+                    sum += u64::from(fa[ya * w + xa].abs_diff(fb[y * w + x]));
+                    n += 1;
+                }
+            }
+        }
+        *o = sum as f64 / n as f64;
+    }
+    out
+}
+
+/// V1: `x` (footage with an effect, 30 frames) dissolving over 6 frames into `card` (a drawing
+/// at double speed, 30 frames): x at 0..30, card at 24..54. V2: `p` (footage with an effect,
+/// fading in and out over 6 frames) at 9..39.
+fn coded(b: &Backend, dir: &Path) -> Project {
+    let mut p = project(b, dir);
+    let mut x = Clip::new("x", "red", ms(510), ms(1510));
+    x.fx = fx();
+    let mut card = Clip::new("card", "card", ms(0), ms(2000));
+    card.speed = Speed::new(2, 1).expect("a speed");
+    let mut o = Clip::new("p", "red", ms(1000), ms(2000));
+    o.fx = fx();
+    o.fade_in = ms(200);
+    o.fade_out = ms(200);
+    for c in [x, card, o] {
+        add(&mut p, c);
+    }
+    p.main_track_mut().items = vec![
+        Item::Clip { clip: "x".into() },
+        Item::Transition {
+            kind: TransitionKind::Dissolve,
+            duration: ms(200),
+        },
+        Item::Clip {
+            clip: "card".into(),
+        },
+    ];
+    p.overlay_track_mut("V2").items.push(Item::Placed {
+        clip: "p".into(),
+        at: ms(300),
+    });
+    p
+}
+
+/// Reads the frames of a rendered file: per frame, the V1 code and tint, and the overlay's
+/// code and tint (bottom half).
+fn read(file: &Path) -> Vec<(u32, u8, u32, u8)> {
+    let out = Command::new("ffmpeg")
+        .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
+        .arg(file)
+        .args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"])
+        .output()
+        .expect("ffmpeg");
+    assert!(out.status.success());
+    let (w, h) = (W as usize, H as usize);
+    let cw = w / 2;
+    out.stdout
+        .chunks(frame_len((W, H), false))
+        .map(|f| {
+            let bits = |row: usize| {
+                (0..8).fold(0, |n, b| {
+                    let x = w * (2 * b + 1) / 16;
+                    n | (u32::from(f[row * w + x] > 128) << b)
+                })
+            };
+            let u = |row: usize| f[w * h + row * cw + cw / 2];
+            (bits(h / 4), u(h / 8), bits(3 * h / 4), u(3 * h / 8))
+        })
+        .collect()
+}
+
+/// What timeline frame `t` shows: V1 clip frame and tint (`None` inside the dissolve), overlay
+/// item frame (`None` where it fades or is absent).
+fn expected(t: i64) -> (Option<(u32, u8)>, Option<u32>) {
+    let v1 = match t {
+        0..24 => Some((t as u32, tint("x"))),
+        30..54 => Some(((t - 24) as u32, tint("card"))),
+        _ => None,
+    };
+    let o = (15..33).contains(&t).then(|| (t - 9) as u32);
+    (v1, o)
+}
+
+fn check(frames: &[(u32, u8, u32, u8)], from: i64) {
+    for (i, &(v, vt, o, ot)) in frames.iter().enumerate() {
+        let t = from + i as i64;
+        let (v1, over) = expected(t);
+        if let Some((n, tint)) = v1 {
+            assert_eq!(v, n, "V1 at timeline frame {t}");
+            assert!(vt.abs_diff(tint) < 12, "V1 tint at {t}: {vt}");
+        }
+        if let Some(n) = over {
+            assert_eq!(o, n, "overlay at timeline frame {t}");
+            assert!(ot.abs_diff(200) < 12, "overlay tint at {t}: {ot}");
+        }
+        if !(9..39).contains(&t) {
+            assert!(ot.abs_diff(200) > 40, "no overlay at {t}");
+        }
+    }
+}
+
+#[test]
+fn painted_frames_are_the_clip_frames_in_wholes_ranges_and_parts() {
+    let Some(b) = backend() else { return };
+    let dir = workdir("frames");
+    let p = coded(&b, &dir);
+    let whole = plan(&p, None).expect("a plan");
+    assert_eq!(whole.total_frames, 54);
+    let t = Test::new(Mode::Code);
+    let cancel = CancelToken::new();
+    let out = dir.join("out/whole.mp4");
+    let r = render::render_parts_painted(
+        &b,
+        &whole,
+        std::slice::from_ref(&whole),
+        Profile::Final,
+        &out,
+        None,
+        &t,
+        &cancel,
+    )
+    .expect("a render");
+    assert!(r.ok(), "{:?}", r.problems);
+    check(&read(&out), 0);
+    // Each painted frame once: 30 + 30 on V1, 30 on the overlay.
+    assert_eq!(t.calls.load(Ordering::Relaxed), 90);
+
+    let range = plan(&p, Some((20, 45))).expect("a plan");
+    let out = dir.join("out/range.mp4");
+    let r = render::render_parts_painted(
+        &b,
+        &range,
+        std::slice::from_ref(&range),
+        Profile::Final,
+        &out,
+        None,
+        &t,
+        &cancel,
+    )
+    .expect("a range");
+    assert!(r.ok(), "{:?}", r.problems);
+    assert_eq!(read(&out).len(), 25);
+    check(&read(&out), 20);
+
+    // Parts cut inside the overlay's fade in, inside the dissolve and inside the overlay.
+    let cuts = [(0, 12), (12, 27), (27, 54)];
+    let plans: Vec<RenderPlan> = cuts
+        .iter()
+        .map(|&c| plan(&p, Some(c)).expect("a part"))
+        .collect();
+    let out = dir.join("out/parts.mp4");
+    let r =
+        render::render_parts_painted(&b, &whole, &plans, Profile::Final, &out, None, &t, &cancel)
+            .expect("parts");
+    assert!(r.ok(), "{:?}", r.problems);
+    assert_eq!(r.parts, cuts.len());
+    check(&read(&out), 0);
+    // Nothing is left beside the outputs.
+    let mut left: Vec<String> = std::fs::read_dir(dir.join("out"))
+        .expect("out")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["parts.mp4", "range.mp4", "whole.mp4"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// True while a process whose command line matches `pattern` is alive.
+fn running(pattern: &str) -> bool {
+    Command::new("pgrep")
+        .args(["-f", pattern])
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+fn assert_gone(pattern: &str) {
+    for _ in 0..50 {
+        if !running(pattern) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("a process matching '{pattern}' survived");
+}
+
+#[test]
+fn failures_leave_no_process_and_no_file() {
+    let Some(b) = backend() else { return };
+    let dir = workdir("failures");
+    let mut p = project(&b, &dir);
+    let mut x = Clip::new("x", "red", ms(0), ms(2000));
+    x.fx = fx();
+    add(&mut p, x);
+    p.main_track_mut().items = vec![Item::Clip { clip: "x".into() }];
+    let whole = plan(&p, None).expect("a plan");
+    let out = dir.join("out/film.mp4");
+    let source = regex(&dir.join("red.mp4"));
+    let ours = regex(&dir);
+    let cancel = CancelToken::new();
+    type Expect = Box<dyn Fn(&MediaError) -> bool>;
+    let cases: Vec<(Mode, Expect)> = vec![
+        (
+            Mode::FailAt(10),
+            Box::new(|e| {
+                *e == MediaError::Painter {
+                    clip: "x".into(),
+                    frame: 10,
+                    message: "no such layer".into(),
+                }
+            }),
+        ),
+        (
+            Mode::PanicAt(7),
+            Box::new(
+                |e| matches!(e, MediaError::Painter { frame: 7, message, .. } if message.contains("a painter panics")),
+            ),
+        ),
+        (
+            Mode::KillAt(10, format!("{source}.*rawvideo")),
+            Box::new(
+                |e| matches!(e, MediaError::Failed { what, .. } if what == "decoding frames for painting"),
+            ),
+        ),
+        (
+            Mode::KillAt(10, format!("pipe:0.*{ours}")),
+            Box::new(
+                |e| matches!(e, MediaError::Failed { what, .. } if what == "encoding painted frames"),
+            ),
+        ),
+        (
+            Mode::CancelAt(10, cancel.clone()),
+            Box::new(|e| *e == MediaError::Cancelled),
+        ),
+    ];
+    for (mode, ok) in cases {
+        let t = Test::new(mode.clone());
+        let r = render::render_parts_painted(
+            &b,
+            &whole,
+            std::slice::from_ref(&whole),
+            Profile::Final,
+            &out,
+            None,
+            &t,
+            &cancel,
+        );
+        let e = r.expect_err("a failure");
+        assert!(ok(&e), "{e:?}");
+        assert_gone(&ours);
+        let left: Vec<_> = std::fs::read_dir(dir.join("out")).expect("out").collect();
+        assert!(left.is_empty(), "left: {left:?}");
+    }
+    // Without painters a painted plan is an error too.
+    let r = render::render(&b, &whole, Profile::Final, &out, &CancelToken::new());
+    assert!(matches!(r, Err(MediaError::Painter { .. })), "{r:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `path` as a pattern for `pgrep -f`.
+fn regex(path: &Path) -> String {
+    let mut s = String::new();
+    for c in path.to_string_lossy().chars() {
+        if ".[]()*+?^$|\\{}".contains(c) {
+            s.push('\\');
+        }
+        s.push(c);
+    }
+    s
+}
+
+#[test]
+fn the_cache_keeps_painted_pictures_and_its_limit() {
+    let Some(b) = backend() else { return };
+    let dir = workdir("cache");
+    let p = coded(&b, &dir);
+    let whole = plan(&p, None).expect("a plan");
+    let cache = PartCache::new(dir.join("cache"), 1 << 30);
+    let cancel = CancelToken::new();
+    let render = |t: &Test, cache: &PartCache, name: &str| {
+        render::render_parts_painted(
+            &b,
+            &whole,
+            std::slice::from_ref(&whole),
+            Profile::Preview,
+            &dir.join("out").join(name),
+            Some(cache),
+            t,
+            &cancel,
+        )
+        .expect("a render")
+    };
+    let first = Test::new(Mode::Code);
+    let r = render(&first, &cache, "a.mp4");
+    assert_eq!(r.reused, (0, 0));
+    assert_eq!(first.calls.load(Ordering::Relaxed), 90);
+    let kept = |ext: &str| {
+        std::fs::read_dir(&cache.dir)
+            .expect("cache")
+            .filter(|e| {
+                e.as_ref()
+                    .is_ok_and(|e| e.path().extension().is_some_and(|x| x == ext))
+            })
+            .count()
+    };
+    assert_eq!(kept("mkv"), 3, "one per painted picture");
+    // The same render again: the part comes from the cache, nothing is painted.
+    let again = Test::new(Mode::Code);
+    let r = render(&again, &cache, "b.mp4");
+    assert_eq!(r.reused, (1, 1));
+    assert_eq!(again.calls.load(Ordering::Relaxed), 0);
+    // A part that is not cached reuses the painted pictures.
+    std::fs::remove_file(cache_file(&cache.dir, "mp4")).expect("the cached picture");
+    let third = Test::new(Mode::Code);
+    let r = render(&third, &cache, "c.mp4");
+    assert_eq!(r.reused, (0, 1));
+    assert_eq!(third.calls.load(Ordering::Relaxed), 0);
+    // Painters that draw differently paint again, and the part follows.
+    let other = Test {
+        version: "test-2",
+        ..Test::new(Mode::Code)
+    };
+    let r = render(&other, &cache, "d.mp4");
+    assert_eq!(r.reused, (0, 1));
+    assert_eq!(other.calls.load(Ordering::Relaxed), 90);
+    assert_eq!(kept("mkv"), 6);
+    // A cache of one byte keeps nothing, and the render is still whole.
+    let tiny = PartCache::new(dir.join("tiny"), 1);
+    let r = render(&Test::new(Mode::Code), &tiny, "e.mp4");
+    assert!(r.ok(), "{:?}", r.problems);
+    let left = std::fs::read_dir(&tiny.dir).expect("tiny").count();
+    assert_eq!(left, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The one cached file with extension `ext`.
+fn cache_file(dir: &Path, ext: &str) -> PathBuf {
+    std::fs::read_dir(dir)
+        .expect("cache")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|x| x == ext))
+        .expect("a cached file")
+}

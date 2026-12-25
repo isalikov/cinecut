@@ -1,9 +1,10 @@
-//! Drawings and effects end to end through the engine (P12.3, P12.4): scripts reach files only
-//! through the engine's host, a project with drawings is reopened as it was, and a render that
-//! cannot draw leaves no file.
-//!
-//! The tests marked `ignore` render drawings; they wait for the painters in the render paths
-//! (engine point 4, after `cinecut_media::Painters` lands). Run them with `--ignored`.
+//! Drawings and effects end to end through the engine (P12.3, P12.4) on real FFmpeg output:
+//! scripts reach files only through the engine's host; drawings on V1 and V2 land where they
+//! are drawn; ranges, split parts, parts and previews show the same pictures; a reopened
+//! project renders the same; `watch` draws a drawing directly; effects with LUTs are checked
+//! and rendered with them; previews from proxies never stand in for finals; a render that
+//! cannot draw or is cancelled leaves no file; the cache keeps painted previews within its
+//! limit.
 
 #![allow(
     clippy::unwrap_used,
@@ -152,22 +153,101 @@ fn scripts_draw_through_the_engines_host() {
 }
 
 #[test]
-fn effects_that_use_luts_are_checked_with_their_luts() {
+fn effects_that_use_luts_are_checked_and_rendered_with_their_luts() {
     let dir = plain_dir("luts");
-    let cube = "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
-    std::fs::write(dir.join("warm.cube"), cube).unwrap();
+    // Inverts colours: red fastest, then green, then blue.
+    let cube = "LUT_3D_SIZE 2\n1 1 1\n0 1 1\n1 0 1\n0 0 1\n1 1 0\n0 1 0\n1 0 0\n0 0 0\n";
+    std::fs::write(dir.join("negative.cube"), cube).unwrap();
     let mut e = engine(&dir, None);
     ok(
         &mut e,
         r#"project(fps=30, size=(320,180))
-effect warm(k=0.5) {
-  picture | lut("warm.cube", mix=k)
+effect negative(k=1) {
+  picture | lut("negative.cube", mix=k)
 }
-card = draw("cards/card.svg", dur=2s, title="Тепло", logo=image("logo.png")) | warm(k=0.25)
+card = draw("cards/card.svg", dur=1s, title="Тепло", logo=image("logo.png")) | negative()
 timeline(card)"#,
     );
     let lint = inspect(&mut e, "lint", None);
     assert!(!lint.text.contains("ERROR"), "{}", lint.text);
+    if !common::ffmpeg_available() {
+        return;
+    }
+    export(&mut e, "final", "negative.mp4", None);
+    let f = dir.join("negative.mp4");
+    near(pixel(&e, &f, 15, 40, 90), [0, 0, 0], 8, "white drawn black");
+    near(
+        pixel(&e, &f, 15, 295, 10),
+        [0, 255, 255],
+        40,
+        "red drawn cyan",
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// RGB of a PNG at `w` x `h`, decoded by FFmpeg.
+fn png_rgb(dir: &Path, png: &[u8], w: u32, h: u32) -> Image {
+    let file = dir.join("watched.png");
+    std::fs::write(&file, png).unwrap();
+    let out = Command::new("ffmpeg")
+        .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
+        .arg(&file)
+        .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
+        .output()
+        .unwrap();
+    Image::from_rgb(w, h, out.stdout).unwrap()
+}
+
+#[test]
+fn watch_draws_a_drawing_directly_on_grey() {
+    let dir = plain_dir("watch");
+    let mut e = engine(&dir, None);
+    ok(&mut e, DRAWN);
+    let id = e.project().assets.keys().next().cloned().unwrap();
+    for target in ["card", id.as_str()] {
+        let req = cinecut_engine::WatchReq {
+            target: target.into(),
+            mode: Some("frames".into()),
+            times: Some(vec![json!("0.5s")]),
+            format: Some("png".into()),
+            ..cinecut_engine::WatchReq::default()
+        };
+        let r = e.watch(&req, &CancelToken::new());
+        assert!(r.ok, "{}", r.text);
+        assert!(r.text.contains("drawn on grey"), "{}", r.text);
+        assert!(r.text.contains("frame 15"), "{}", r.text);
+        assert_eq!((r.images[0].width, r.images[0].height), (320, 180));
+        if !common::ffmpeg_available() {
+            continue;
+        }
+        let img = png_rgb(&dir, &r.images[0].data, 320, 180);
+        near(img.get(40, 90), [255, 255, 255], 4, "the white half");
+        near(
+            img.get(240, 90),
+            [128, 128, 128],
+            4,
+            "grey where it is transparent",
+        );
+        let green = (170..320)
+            .flat_map(|x| (110..160).map(move |y| (x, y)))
+            .filter(|&(x, y)| {
+                let [r, g, b] = img.get(x, y);
+                g > 150 && r < 100 && b < 100
+            })
+            .count();
+        assert!(green > 100, "the Cyrillic text: {green} green pixels");
+    }
+    let sound = cinecut_engine::WatchReq {
+        target: "card".into(),
+        mode: Some("audio".into()),
+        ..cinecut_engine::WatchReq::default()
+    };
+    let r = e.watch(&sound, &CancelToken::new());
+    assert!(
+        !r.ok && r.text.contains("is a drawing and has no sound"),
+        "{}",
+        r.text
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -291,7 +371,6 @@ timeline(red | trim(0, 1s), dissolve(0.5s), card, blue | trim(0, 1s))
 corner = place(draw("""<svg viewBox="0 0 {w} {h}"><rect x="0" y="{h - 45}" width="80" height="45" fill="#0000ff"/></svg>""", dur=1s), at=0.25s)"##;
 
 #[test]
-#[ignore = "waits for painters in the render paths (engine point 4)"]
 fn drawings_on_v1_and_v2_are_rendered_where_they_are_drawn() {
     if !common::ffmpeg_available() {
         return;
@@ -325,8 +404,8 @@ fn drawings_on_v1_and_v2_are_rendered_where_they_are_drawn() {
         green > 100,
         "the text \"День\" is drawn: {green} green pixels"
     );
-    // Mid-dissolve (frame 22): red footage and the card's white half mixed.
-    let [r, g, _] = pixel(&e, &f, 22, 40, 150);
+    // Mid-dissolve (frame 22): red footage (its lower half) and the card's white half mixed.
+    let [r, g, _] = pixel(&e, &f, 22, 120, 120);
     assert!(
         r > 150 && g > 60 && g < 220,
         "a dissolve into the drawing: {r} {g}"
@@ -349,7 +428,6 @@ fn drawings_on_v1_and_v2_are_rendered_where_they_are_drawn() {
 }
 
 #[test]
-#[ignore = "waits for painters in the render paths (engine point 4)"]
 fn ranges_split_parts_and_previews_show_the_same_drawings() {
     if !common::ffmpeg_available() {
         return;
@@ -379,7 +457,8 @@ fn ranges_split_parts_and_previews_show_the_same_drawings() {
         assert!(d < 1.0, "split frame {k}: {d:.2}");
     }
     // In parts, with the input limit lowered: the same frames.
-    e.set_render_input_limit(2);
+    // The dissolve under the corner needs 3 inputs at once.
+    e.set_render_input_limit(3);
     export(&mut e, "final", "parts.mp4", None);
     for (k, (a, b)) in whole
         .iter()
@@ -402,7 +481,6 @@ fn ranges_split_parts_and_previews_show_the_same_drawings() {
 }
 
 #[test]
-#[ignore = "waits for painters in the render paths (engine point 4)"]
 fn a_reopened_project_renders_the_same_drawings() {
     if !common::ffmpeg_available() {
         return;
@@ -423,7 +501,6 @@ fn a_reopened_project_renders_the_same_drawings() {
 }
 
 #[test]
-#[ignore = "waits for painters in the render paths (engine point 4)"]
 fn cancelling_a_render_with_drawings_leaves_no_file() {
     if !common::ffmpeg_available() {
         return;
@@ -454,7 +531,7 @@ timeline(card)"#,
         &cancel,
     );
     t.join().unwrap();
-    assert!(!r.ok, "{}", r.text);
+    assert!(!r.ok && r.text.contains("cancel"), "{}", r.text);
     assert_eq!(
         leftovers(&dir, &[]),
         before,
@@ -464,7 +541,6 @@ timeline(card)"#,
 }
 
 #[test]
-#[ignore = "waits for painters in the render paths (engine point 4)"]
 fn a_changed_picture_is_drawn_as_it_is_now_in_previews() {
     if !common::ffmpeg_available() {
         return;
@@ -511,14 +587,13 @@ fn bytes_under(dir: &Path) -> u64 {
 }
 
 #[test]
-#[ignore = "waits for painters in the render paths (engine point 4)"]
 fn the_cache_keeps_painted_previews_within_its_limit() {
     if !common::ffmpeg_available() {
         return;
     }
     let dir = media_dir("cache");
-    let parts = dir.join(".cache/parts");
     let mut e = engine(&dir, None);
+    let parts = e.cache().root().join("parts");
     ok(&mut e, FILM);
     export(&mut e, "preview", "p0.mp4", None);
     let one = bytes_under(&parts);
@@ -539,6 +614,54 @@ fn the_cache_keeps_painted_previews_within_its_limit() {
             held > 0 && held <= cap,
             "preview {k}: {held} bytes, cap {cap}"
         );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn previews_from_proxies_never_stand_in_for_finals() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    // The frame is the size of a preview (320x180 fits 640x640), so previews and finals paint
+    // at the same size.
+    let dir = media_dir("proxies");
+    let script = r#"project(fps=30, size=(320,180))
+red = load("red.mp4")
+effect soft(k=0.5) {
+  picture | opacity(1 - k / 2)
+}
+timeline(red | trim(0, 1s) | soft(k=0.4))"#;
+    let mut e = engine(&dir, None);
+    ok(&mut e, script);
+    let r = inspect(&mut e, "proxy", Some("red"));
+    assert!(r.ok, "{}", r.text);
+    let preview = export(&mut e, "preview", "preview.mp4", None);
+    assert!(
+        preview.text.contains(" from proxies (1 inputs)"),
+        "{}",
+        preview.text
+    );
+    let report = export(&mut e, "final", "final.mp4", None);
+    assert!(!report.text.contains(" from proxies"), "{}", report.text);
+
+    // The same final with an empty cache and no proxy.
+    let clean = dir.join("clean");
+    std::fs::create_dir_all(&clean).unwrap();
+    for f in ["red.mp4", "logo.png"] {
+        std::fs::copy(dir.join(f), clean.join(f)).unwrap();
+    }
+    let mut fresh = engine(&clean, None);
+    ok(&mut fresh, script);
+    export(&mut fresh, "final", "final.mp4", None);
+    let (a, b) = (
+        frames(&dir.join("final.mp4")),
+        frames(&clean.join("final.mp4")),
+    );
+    assert_eq!(a.len(), 30);
+    assert_eq!(a.len(), b.len());
+    for (k, (x, y)) in a.iter().zip(&b).enumerate() {
+        assert_eq!(x.px, y.px, "frame {k}");
     }
     let _ = std::fs::remove_dir_all(dir);
 }

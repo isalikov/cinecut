@@ -1157,12 +1157,13 @@ impl Engine {
         let cache = (profile == Profile::Preview).then(|| {
             render::PartCache::new(self.cache.root().join("parts"), self.part_cache_bytes)
         });
-        let backend = self.need_backend()?;
+        let backend = self.need_backend()?.clone();
+        let backend = &backend;
         let target = snapshot.settings.loudness;
         // A run that runs out of threads or memory (many heavy inputs) is planned again with
         // half as many inputs per run.
         let mut limit = self.render_inputs;
-        let (mut plan, mut parts, mut report) = loop {
+        let (mut plan, mut parts, painters, mut report) = loop {
             let (mut plan, mut parts) =
                 self.plans(&snapshot, range, cache.is_some(), limit, cancel)?;
             // Loudness target: one gain from the measured mix of the whole timeline (so range
@@ -1187,11 +1188,21 @@ impl Engine {
                     self.use_proxies(&snapshot, p);
                 }
             }
-            match render::render_parts(backend, &plan, &parts, profile, out, cache.as_ref(), cancel)
-            {
+            // Drawings and effects: their files loaded as they are now, before any FFmpeg run.
+            let painters = self.painters(&parts)?;
+            match render::render_parts_painted(
+                backend,
+                &plan,
+                &parts,
+                profile,
+                out,
+                cache.as_ref(),
+                &painters,
+                cancel,
+            ) {
                 Ok(mut r) => {
                     r.proxies = proxies;
-                    break (plan, parts, r);
+                    break (plan, parts, painters, r);
                 }
                 Err(e) if out_of_resources(&e.to_string()) && limit > 8 => limit /= 2,
                 Err(e) => return Err(e.to_string()),
@@ -1225,13 +1236,14 @@ impl Engine {
                     for p in &mut parts {
                         p.master = plan.master;
                     }
-                    report = render::render_parts(
+                    report = render::render_parts_painted(
                         backend,
                         &plan,
                         &parts,
                         profile,
                         out,
                         cache.as_ref(),
+                        &painters,
                         cancel,
                     )
                     .map_err(|e| e.to_string())?;
@@ -1265,6 +1277,14 @@ impl Engine {
             }
         }
         Ok(report)
+    }
+
+    /// The painters of a render's parts: the files of their paints loaded into the shelf's
+    /// library as they are now, and the pictures keyed by them.
+    fn painters(&mut self, parts: &[plan::RenderPlan]) -> Result<fx::FxPainters, String> {
+        let paints = parts.iter().flat_map(|p| p.paints());
+        let prepared = self.shelf.prepare(&self.fs, &self.base_dir, paints)?;
+        Ok(fx::FxPainters::new(prepared))
     }
 
     /// Loudness of the whole timeline's sound mix before the master stage, measured once per

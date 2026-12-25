@@ -1151,6 +1151,8 @@ fn a_paint_names_the_files_it_draws_with() {
         let r = plan(p, None).expect("a plan");
         let s = r.segments.iter().filter_map(|s| s.paint.as_deref());
         let o = r.overlays.iter().filter_map(|o| o.paint.as_deref());
+        let listed: Vec<&Paint> = r.paints().collect();
+        assert_eq!(listed, s.clone().chain(o.clone()).collect::<Vec<_>>());
         s.chain(o).map(|x| (x.clip.clone(), x.clone())).collect()
     };
     let all = paints(&p);

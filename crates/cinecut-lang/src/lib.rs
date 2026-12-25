@@ -64,8 +64,8 @@ c = a | shot(3)   3rd shot (needs watch mode="shots")
 c = a | phrase("lazy dog", n=2)   spoken words (needs a transcript)
 | mute | loudness(-21) | volume(-6db) | volume(keys=[(0s,-20db),(2s,0db)]) | fade_in(0.5s) | fade_out(1s) | speed(2) | trim_in(+0.5s) | trim_out(-1s) | grade(exposure=1) | lut("x.cube")
 timeline(c1, gap(1s), c2, dissolve(0.5s), c3)   set V1 (asset = whole file); append(c3) insert(c, after=|before=|at=N) remove(c|N) split(c, at=1s) roll(a, b, 5f) slip(c, 5f)
-s = sequence(a, b)   nested, used as a V1 clip
-pip = place(c | transform(scale=0.4, pos=(0.75,0.25), crop=(l,t,r,b)), at=1s, track="V2")   on V2..V9; scale/pos/opacity take keys too
+s = sequence(a, b)   a nested V1 clip
+pip = place(c | transform(scale=0.4, pos=(0.75,0.25)), at=1s, track="V2")   on V2..V9; scale/pos/opacity take keys too
 bed = music(song, at=2s, duck=-12db)   music on A2..A9
 t = title("Hi", at=2s, dur=3s, fade=0.3s)   text on T1
 subtitles("x.srt") or subtitles(from=a)   burned-in cues; export kind=subtitles
@@ -73,7 +73,7 @@ annotate(a, from, to, "text", tags=[...])   annotate(c, "text")
 marker(12s, "drop")   later: at=marker("drop")
 project("Name", fps=30, size=(1920,1080), loudness=-14)   del("name")
 dur(x) shots(a) beat(bed, 4); t0 = 12.4s persists
-Re-assigning a name updates it. V1 is magnetic: clips butt together, gap() inserts black+silence, dissolve(d)/dip/wipe/slide overlap neighbours by d; V2+, A2+, T1 are positioned; at=start(c)+1s follows clip c (also end(c)). Topics: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays, editing, color."#;
+Re-assigning a name updates it. V1 is magnetic: clips butt together, gap() inserts black+silence, dissolve(d)/dip/wipe/slide overlap neighbours by d; V2+, A2+, T1 are positioned; at=start(c)+1s follows clip c (also end(c)). Topics: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays, editing, color, effects (draw, effect)."#;
 
 /// Progressive documentation topics.
 pub fn topic(name: &str) -> Option<&'static str> {
@@ -90,6 +90,7 @@ pub fn topic(name: &str) -> Option<&'static str> {
         "overlays" | "overlay" | "place" | "transform" | "pip" => TOPIC_OVERLAYS,
         "editing" | "edit" | "split" => TOPIC_EDITING,
         "color" | "colour" | "grade" | "lut" | "hdr" => TOPIC_COLOR,
+        "effects" | "effect" | "draw" | "drawing" | "drawings" | "fx" => TOPIC_EFFECTS,
         _ => return None,
     })
 }
@@ -107,6 +108,7 @@ pub const TOPICS: &[&str] = &[
     "overlays",
     "editing",
     "color",
+    "effects",
 ];
 
 const TOPIC_TIME: &str = r#"Time semantics
@@ -120,6 +122,48 @@ Speed: c | speed(2) plays twice as fast, speed(0.5) at half speed (0.1..10; BAD_
 - A clip lasts round(source length / speed * fps) frames, ties to even; timeline frame k shows the source frame nearest to src_in + k*speed/fps (at 0.5x a source at the timeline rate shows each frame twice). trim/phrase still select source time; fades and dissolves are timeline durations; dur(c) is the timeline length.
 - Sound is time-stretched with its pitch kept (FFmpeg atempo, in steps of 0.5..2) and cut to the exact sample count; works on V1, overlay and A2 clips.
 - A range render that starts inside a sped or rate-converted clip decodes it from its start, so it shows exactly the frames of the full render."#;
+
+const TOPIC_EFFECTS: &str = r##"Drawings and effects: pictures from SVG, and effects written in Cine-Pipe that a clip shows instead of its picture; computed by Cinecut frame by frame (resvg, no browser, no system fonts), the same in previews and exports.
+  talk = load("talk.mp4")
+  card = draw("""<svg viewBox="0 0 {w} {h}"><rect width="{w}" height="{h}" fill="#101820"/><text x="{w / 2}" y="{h / 2}" font-size="{h / 10}" fill="white" text-anchor="middle" opacity="{ramp(t, 0s, 0.5s)}">{title}</text></svg>""", dur=3s, title="Day two")
+  effect tag(label="LIVE", color="#e03030") {
+    k = ease_out(t, 0s, 0.3s)
+    picture
+    draw("""<svg viewBox="0 0 {w} {h}"><g opacity="{k}"><rect x="{w * 0.04}" y="{h * 0.05}" width="{w * 0.14}" height="{h * 0.08}" rx="{h * 0.01}" fill="{color}"/><text x="{w * 0.11}" y="{h * 0.105}" font-size="{h * 0.045}" font-weight="700" fill="white" text-anchor="middle">{label}</text></g></svg>""")
+  }
+  live = talk | trim(2s, 6s) | tag(label="ON AIR")
+  timeline(card, live)
+draw(svg, dur=, name=value...): a clip without sound over a drawing. svg: inline SVG (starts with "<"; write it in """...""", where nothing is escaped) or the path of an .svg file. dur= is required; each name given must be used in the template. On V1 over black; place() puts it on V2..V9 with its transparency. Re-running a script reuses the same drawings (assets d1, d2...).
+effect NAME(param=default, ...) { lines }, one per line:
+- name = expression   a local value, computed for every frame
+- picture   the clip's picture, after its grade, lut, crop and the effects before this one
+- draw(svg, name=value...)   a drawing as a layer; it sees the parameters and locals
+- fill(color)   the whole frame: "#rrggbb", "#rrggbbaa", white black yellow red green blue gray
+Layers are drawn bottom first, each over the ones before, and take | opacity(0..1) | grade(exposure=, contrast=, saturation=, temp=, tint=) | lut("x.cube", mix=). Where none covers, transparent: black on V1.
+- clip | NAME(args): only for effects with picture; args by position or name; up to 8 per clip, in order, after the clip's grade, lut and crop; its scale, pos, opacity and fades come after. NAME(args, dur=3s): an effect without picture as a clip. clip | remove_effects() / remove_effects("NAME"). Not on sequences (put it on their clips).
+- A parameter with a default takes that kind (number, text, true/false, list, image(), font()); without one it is required. Every parameter and local must be used. Defaults cannot use t, p, frame.
+- t: seconds since the clip's start; dur: its length; p: 0 at the first frame, 1 at the last; frame; fps; w, h: the project's frame (draw in these units). Times are seconds: 2s = 2, 500ms = 0.5, 10f = 10 frames.
+- split keeps the clock over both parts; trim, trim_in, trim_out, speed, slip, roll restart it. A second effect NAME replaces the first everywhere. A definition cannot use effects: combine them on the clip, clip | a() | b(x=1). Names: not a Cine-Pipe function, not a name or function below; effects and clips have separate names.
+Expressions: + - * / ("text" + x joins), == != < <= > >=, and or not, if(c, a, b), mod(a, b) (no %), lists [...].
+Functions: min max abs sign floor ceil sqrt exp sin cos pow(x, y) atan2(y, x) round(x, digits) clamp(x, lo=0, hi=1) lerp(a, b, k); ramp(x, from, to) progress 0..1; ease, ease_in, ease_out (x 0..1, or x, from, to); keys([(0s, 0), (1s, 1, "ease_out")], x=t); blink(x, period, on=0.5) true/false; random(seed, ...) 0..1, the same for the same seeds; noise(x, seed) smooth -1..1; timecode(x) HH:MM:SS:FF; fixed(x, digits); pad(n, width); upper lower len words chars lines slice(x, from, to) join(list, sep) item(list, i) range(n) range(a, b) (positions from 0); text_width(text, size, weight=, font=) and wrap(text, width, size, weight=, font=) in pixels of the frame; mix(color, color, k).
+Templates (SVG): {expr} inserts numbers (up to 4 decimals), true/false as 1/0, texts XML-escaped; {for x in list}...{end}, {for i, x in list}...{end}, {if c}...{else}...{end}; {{ and }} are literal braces.
+SVG: shapes, paths, text, tspan, gradients, patterns, mask, clipPath, filters, use, style, image. Fonts: the bundled Inter (font-weight 400 500 600 700) or font-family="{font("fonts/My.ttf")}"; no system fonts. Pictures: href="{logo}" with logo=image("logo.png") (PNG, JPEG); an SVG reads no files or URLs itself. No animate (follow time with {...}), scripts or links. What cannot be drawn is an error that names it.
+Packs: import("packs/x.cine") reads effect definitions and comments, nothing else; imports do not nest. Paths in a pack (and its SVG files) are relative to the pack, in a script to the project folder.
+  # packs/lower.cine
+  effect strap(name, role="") {
+    k = ease_out(t, 0s, 0.4s)
+    draw("""<svg viewBox="0 0 {w} {h}"><g opacity="{k}"><rect x="{w * 0.05}" y="{h * 0.74}" width="{w * 0.42}" height="{h * 0.13}" fill="black" fill-opacity="0.75"/><text x="{w * 0.07}" y="{h * 0.8}" font-size="{h * 0.045}" font-weight="700" fill="white">{upper(name)}</text>{if role != ""}<text x="{w * 0.07}" y="{h * 0.85}" font-size="{h * 0.03}" fill="#f5c400">{role}</text>{end}</g></svg>""")
+  }
+In the script:
+  import("packs/lower.cine")
+  ann = place(strap(name="Ann Lee", role="Director", dur=4s), at=start(live) + 0.5s)
+Each run checks every new or changed drawing and effect use at its first, middle and last frame; an error points at the call and names the frame and the place inside (line:col of the script, pack or SVG file). Nothing invalid is stored. watch target="timeline" shows the result; inspect q=effects lists definitions and uses (id=NAME: the source). Errors met most:
+  x = talk | strap(name="A")
+  ERR line 1:12: effect strap draws without a picture: use it as a clip of its own, strap(…, dur=3s)
+  y = tag(dur=2s)
+  ERR line 1:5: effect tag treats a picture: put it on a clip, clip | tag(…)
+  z = talk | tag(lable="x")
+  ERR line 1:16: tag(): tag has no parameter 'lable' (did you mean 'label'?); it takes label, color"##;
 
 const TOPIC_COLOR: &str = r#"Colour (renders are SDR BT.709, limited range)
 - Sources are converted: other sizes and aspects are fitted and letterboxed (non-square pixels stretched first), other frame rates resampled, BT.601 and full-range video converted, HDR (PQ/HLG) tone-mapped where FFmpeg has zscale (HDR_TONEMAPPED), refused where it has not (HDR_UNSUPPORTED).

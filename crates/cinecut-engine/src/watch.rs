@@ -3,11 +3,13 @@
 //! Every frame carries a burned-in caption (tile number, asset/clip id, exact time) and the
 //! text reply repeats the same mapping, so an agent can paste times straight into `trim()`.
 //! Timeline views are taken from a real preview render of the current state, so they show
-//! the composition (fit/letterbox, fades, gaps) rather than the sources.
+//! the composition (fit/letterbox, fades, gaps) rather than the sources. Drawings (a drawn
+//! asset or clip) are drawn directly, as renders draw them, on neutral grey where they are
+//! transparent.
 
 use crate::{Engine, ImageOut, Reply};
-use cinecut_core::plan::{SourcePicture, source_picture};
-use cinecut_core::project::{PlacedKind, Project};
+use cinecut_core::plan::{Paint, SourcePicture, paint_of, source_picture};
+use cinecut_core::project::{Clip, PlacedKind, Project};
 use cinecut_core::time::{Rate, Time};
 use cinecut_media::CancelToken;
 use cinecut_media::decode::{self, fit_size};
@@ -21,6 +23,8 @@ use std::path::{Path, PathBuf};
 pub const MAX_SHEET_FRAMES: u32 = 48;
 pub const MAX_FRAMES_IMAGES: usize = 8;
 const SHEET_MAX_W: u32 = 1600;
+/// What shows through where a drawing is transparent.
+const BACKDROP: u8 = 128;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct WatchReq {
@@ -68,6 +72,17 @@ enum Subject {
         /// How renders convert its pictures; frames are shown the same way.
         picture: SourcePicture,
         origin: Time,
+        len: Time,
+    },
+    /// A drawing (a drawn asset, or a clip of one), drawn directly: frames of the clip.
+    Drawn {
+        /// The drawn asset.
+        id: String,
+        /// The clip, or the asset.
+        label: String,
+        /// What the drawing is (`Drawing::label`).
+        what: String,
+        paint: Box<Paint>,
         len: Time,
     },
     Timeline,
@@ -121,14 +136,27 @@ impl Engine {
                     len: to.saturating_sub(from),
                 })
             };
-        let drawn = (p.assets.get(target))
-            .or_else(|| (p.clips.get(target)).and_then(|c| p.assets.get(&c.asset)))
-            .and_then(|a| a.drawing.as_deref());
-        if let Some(d) = drawn {
-            return Err(format!(
-                "'{target}' is a drawing ({}) with no file to read; watch target=timeline shows it rendered",
-                d.label()
-            ));
+        // A drawing: a clip of it, or a clip over the whole drawn asset.
+        let drawn = match (p.assets.get(target), p.clips.get(target)) {
+            (Some(a), _) if a.is_drawn() => {
+                Some((a, Clip::new("", &a.id, Time::ZERO, a.media.duration)))
+            }
+            (None, Some(c)) => (p.assets.get(&c.asset))
+                .filter(|a| a.is_drawn())
+                .map(|a| (a, c.clone())),
+            _ => None,
+        };
+        if let Some((a, clip)) = drawn {
+            let paint = paint_of(p, &clip)
+                .ok_or_else(|| format!("'{target}' is a drawing that cannot be drawn"))?;
+            let what = a.drawing.as_deref().map(|d| d.label()).unwrap_or_default();
+            return Ok(Subject::Drawn {
+                id: a.id.clone(),
+                label: target.to_string(),
+                what,
+                len: p.settings.fps.frames_to_time(paint.clip_frames),
+                paint,
+            });
         }
         if p.assets.contains_key(target) {
             let len = p.assets[target].media.duration;
@@ -159,6 +187,7 @@ impl Engine {
         // for clips), timeline time for the timeline.
         let (len, rate) = match &subject {
             Subject::Source { len, rate, .. } => (*len, *rate),
+            Subject::Drawn { len, .. } => (*len, fps),
             Subject::Timeline => (self.project().duration(), fps),
         };
         if len.0 <= 0 {
@@ -328,7 +357,7 @@ impl Engine {
                     format!("note: '{id}' is decoded at full size; inspect q=proxy id={id} makes a 720p proxy that watch, analysis and previews read instead")
                 })
             }),
-            Subject::Timeline => None,
+            Subject::Drawn { .. } | Subject::Timeline => None,
         };
         // 2. Resolve the file to decode and the label of every pick.
         let (file, dw, dh, origin, source, title) = match subject {
@@ -398,6 +427,32 @@ impl Engine {
                     Some((fingerprint.clone(), picture.clone())),
                     title,
                 )
+            }
+            Subject::Drawn {
+                id, label, what, ..
+            } => {
+                for p in picks.iter_mut() {
+                    let frame = fps.time_to_frames_floor(p.t);
+                    p.label = format!("{label} +{}", p.t.clock_short());
+                    if p.sub.is_none() {
+                        p.sub = Some(format!("drawing {id} frame {frame}"));
+                    }
+                    let mut m = json!({ "drawing": id, "t": p.t.clock_short(), "t_s": p.t.as_secs_f64(), "frame": frame });
+                    if label != id {
+                        m["clip"] = json!(label);
+                    }
+                    merge(&mut p.meta, m);
+                }
+                let (fw, fh) = (
+                    self.project().settings.width,
+                    self.project().settings.height,
+                );
+                let title = format!(
+                    "{label} (drawing: {what}) {}-{} {mode}{header_extra}, drawn on grey",
+                    from.clock_short(),
+                    to.clock_short()
+                );
+                (PathBuf::new(), fw, fh, Time::ZERO, None, title)
             }
             Subject::Timeline => {
                 // Only the frames asked for are rendered: one range render when the picks are
@@ -565,6 +620,19 @@ impl Engine {
                 frames[k] = Some(img);
             }
         }
+        if let Subject::Drawn { paint, .. } = subject {
+            let ns: Vec<i64> = picks
+                .iter()
+                .map(|p| fps.time_to_frames_floor(p.t))
+                .collect();
+            for (k, img) in self
+                .draw_frames(paint, &ns, (w, h))?
+                .into_iter()
+                .enumerate()
+            {
+                frames[k] = Some(img);
+            }
+        }
         let missing: Vec<usize> = (0..frames.len()).filter(|i| frames[*i].is_none()).collect();
         if !missing.is_empty() {
             let backend = self.backend().ok_or("media backend unavailable")?.clone();
@@ -635,6 +703,52 @@ impl Engine {
         })
     }
 
+    /// Clip frames `ns` of a drawing at `size`, drawn as renders draw them (through the
+    /// planes of a render, with alpha), on neutral grey where they are transparent.
+    fn draw_frames(
+        &mut self,
+        paint: &Paint,
+        ns: &[i64],
+        (w, h): (u32, u32),
+    ) -> Result<Vec<Image>, String> {
+        let library = (self.shelf.prepare(&self.fs, &self.base_dir, [paint])?).library;
+        let composer = cinecut_effects::Composer::new(paint, library, (w, h), true)
+            .map_err(|e| e.to_string())?;
+        let mut planes = vec![0u8; composer.frame_len()];
+        let mut canvas = cinecut_effects::Canvas::new(w, h);
+        let mut out = Vec::with_capacity(ns.len());
+        for &n in ns {
+            composer
+                .paint(n, None, &mut planes)
+                .map_err(|e| format!("frame {n}: {e}"))?;
+            let p = cinecut_effects::Planes {
+                w,
+                h,
+                data: &planes,
+                alpha: true,
+            };
+            cinecut_effects::yuv::to_rgba(&p, cinecut_effects::Rect::full(w, h), &mut canvas)?;
+            // Premultiplied: what is left of the backdrop shows through.
+            let rgb: Vec<u8> = canvas
+                .px
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|c| {
+                    let rest = u16::from(255 - c[3]) * u16::from(BACKDROP);
+                    let back = ((rest + 127) / 255) as u8;
+                    [
+                        c[0].saturating_add(back),
+                        c[1].saturating_add(back),
+                        c[2].saturating_add(back),
+                    ]
+                })
+                .collect();
+            out.push(Image::from_rgb(w, h, rgb).ok_or("a drawn frame of the wrong size")?);
+        }
+        Ok(out)
+    }
+
     fn watch_audio(
         &mut self,
         req: &WatchReq,
@@ -645,6 +759,9 @@ impl Engine {
         cancel: &CancelToken,
     ) -> Result<Reply, String> {
         let (analysis, origin, title, note) = match subject {
+            Subject::Drawn { label, .. } => {
+                return Err(format!("'{label}' is a drawing and has no sound"));
+            }
             Subject::Source {
                 id,
                 label,
@@ -760,7 +877,7 @@ impl Engine {
         }
         let asset = match subject {
             Subject::Source { id, .. } => Some(id.as_str()),
-            Subject::Timeline => None,
+            Subject::Drawn { .. } | Subject::Timeline => None,
         };
         t.push('\n');
         t.push_str(&self.watch_transcript(asset, shown(a0), shown(a1)));

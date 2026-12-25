@@ -371,6 +371,514 @@ pub fn check(fin: &Finished, what: &str) -> Result<(), MediaError> {
     }
 }
 
+/// Paints frame `n` of a pipe (0, 1, ... in the order the encoder gets them) into `out`, from the
+/// decoded frame when there is a decoder. The old content of `out` is undefined. Called from
+/// several threads at once, in any order.
+pub type PaintFn<'a> = dyn Fn(u64, Option<&[u8]>, &mut [u8]) -> Result<(), String> + Sync + 'a;
+
+/// The frames a pipe moves.
+#[derive(Debug, Clone, Copy)]
+pub struct Frames {
+    /// How many: the decoder must give exactly this many, the encoder gets exactly this many.
+    pub count: u64,
+    /// Bytes of a decoded frame (unused without a decoder).
+    pub bytes_in: usize,
+    /// Bytes of a painted frame.
+    pub bytes_out: usize,
+    /// Threads that paint; no more than the cores are used. Memory: `threads + 2` buffers of
+    /// each kind.
+    pub threads: usize,
+}
+
+/// The last lines each process of a pipe wrote on stderr.
+#[derive(Debug, Clone, Default)]
+pub struct Piped {
+    pub decoder_tail: String,
+    pub encoder_tail: String,
+}
+
+/// Runs FFmpeg as an encoder whose stdin gets `frames.count` frames that `paint` makes from
+/// nothing. The guarantees of [`run_stream`] hold: argument vectors, own process group, one
+/// deadline, cancellation, no orphan and no hang after an error.
+pub fn run_fed(
+    program: &Path,
+    encode: &[OsString],
+    frames: Frames,
+    limits: Limits,
+    cancel: &CancelToken,
+    paint: &PaintFn,
+) -> Result<Piped, MediaError> {
+    pipe(program, None, encode, frames, limits, cancel, paint)
+}
+
+/// Runs two FFmpeg processes: a decoder whose stdout gives raw frames, and an encoder whose stdin
+/// gets each of them painted, in order. Painting runs on several threads. A painter's error (or
+/// panic) stops both processes and is the error, with its frame; a process that failed on its
+/// own is reported as [`check`] does, before the broken pipe it leaves behind.
+pub fn run_piped(
+    program: &Path,
+    decode: &[OsString],
+    encode: &[OsString],
+    frames: Frames,
+    limits: Limits,
+    cancel: &CancelToken,
+    paint: &PaintFn,
+) -> Result<Piped, MediaError> {
+    pipe(program, Some(decode), encode, frames, limits, cancel, paint)
+}
+
+const DECODER: &str = "decoding frames for painting";
+const ENCODER: &str = "encoding painted frames";
+/// How long a process whose end broke a pipe may take to be seen ended.
+const PIPE_GRACE: Duration = Duration::from_millis(250);
+/// How long killed processes may take to be gone.
+const KILL_GRACE: Duration = Duration::from_secs(10);
+
+/// Why a pipe stopped before its end.
+enum Cause {
+    Painter(u64, String),
+    /// A pipe broke or a frame count was wrong: the symptom; a process's status may explain it.
+    Pipe(String),
+    Timeout,
+    Cancelled,
+}
+
+/// What a thread of the pipe reports to the watching thread.
+enum End {
+    /// The reader is done: every frame read, and end-of-file after them.
+    Read,
+    /// The writer is done, after this many frames.
+    Written(u64),
+    Painter(u64, String),
+    Pipe(String),
+}
+
+struct Proc {
+    child: Child,
+    what: &'static str,
+    tail: mpsc::Receiver<String>,
+    /// Its status when it ended before Cinecut killed anything.
+    own: Option<ExitStatus>,
+    done: bool,
+}
+
+fn spawn_proc(
+    program: &Path,
+    args: &[OsString],
+    what: &'static str,
+    stdin: Stdio,
+    stdout: Stdio,
+) -> Result<Proc, MediaError> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(stdin)
+        .stdout(stdout)
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = cmd.spawn().map_err(|e| MediaError::Spawn {
+        program: program.display().to_string(),
+        reason: e.to_string(),
+    })?;
+    let Some(stderr) = child.stderr.take() else {
+        kill_tree(&mut child);
+        let _ = child.wait();
+        return Err(MediaError::Io("missing stderr pipe".into()));
+    };
+    let (tx, tail) = mpsc::channel();
+    thread::spawn(move || {
+        let mut lines = std::collections::VecDeque::new();
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if lines.len() == TAIL_LINES {
+                lines.pop_front();
+            }
+            lines.push_back(line);
+        }
+        let _ = tx.send(lines.into_iter().collect::<Vec<_>>().join("\n"));
+    });
+    Ok(Proc {
+        child,
+        what,
+        tail,
+        own: None,
+        done: false,
+    })
+}
+
+/// The panic's message, when it has one.
+fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
+    let text = p
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| p.downcast_ref::<String>().cloned());
+    match text {
+        Some(t) => format!("the painter panicked: {t}"),
+        None => "the painter panicked".into(),
+    }
+}
+
+/// Reads exactly `buf.len()` bytes; `Ok(false)` at end-of-file before the first byte.
+fn read_frame(r: &mut impl Read, buf: &mut [u8], n: u64) -> Result<bool, String> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match r.read(&mut buf[filled..]) {
+            Ok(0) if filled == 0 => return Ok(false),
+            Ok(0) => return Err(format!("the decoder ended inside frame {n}")),
+            Ok(k) => filled += k,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(format!("reading frame {n}: {e}")),
+        }
+    }
+    Ok(true)
+}
+
+// Why the pipe cannot hang:
+// - A fixed number of buffers of each kind goes round, and every channel can hold all of them,
+//   so a `send` waits only where a buffer or a frame is missing.
+// - The reader hands out frames in order and a painter takes its output buffer before a frame,
+//   so the frame the writer waits for is queued or being painted: the reorder buffer can never
+//   hold every output buffer while that frame waits for one.
+// - A painter's error or panic goes to the writer in its frame's place: the writer ends, which
+//   drops the free output buffers, which ends the painters waiting for one, which ends the
+//   reader. (Reporting it elsewhere left the writer waiting for the missing frame and the
+//   painters for buffers the writer held, past the deadline: measured for P12.1.)
+// - The caller's thread only watches. On an error, the deadline or a cancel it kills both
+//   process groups, which turns every blocked read into end-of-file and every blocked write
+//   into a broken pipe; stderr is drained by threads of its own.
+fn pipe(
+    program: &Path,
+    decode: Option<&[OsString]>,
+    encode: &[OsString],
+    frames: Frames,
+    limits: Limits,
+    cancel: &CancelToken,
+    paint: &PaintFn,
+) -> Result<Piped, MediaError> {
+    if frames.bytes_out == 0 || (decode.is_some() && frames.bytes_in == 0) {
+        return Err(MediaError::Unsupported("a pipe of empty frames".into()));
+    }
+    let start = Instant::now();
+    let deadline = start + limits.timeout;
+    let mut procs: Vec<Proc> = Vec::with_capacity(2);
+    let mut decoded = None;
+    if let Some(args) = decode {
+        let mut p = spawn_proc(program, args, DECODER, Stdio::null(), Stdio::piped())?;
+        decoded = p.child.stdout.take();
+        procs.push(p);
+    }
+    let mut enc = match spawn_proc(program, encode, ENCODER, Stdio::piped(), Stdio::null()) {
+        Ok(p) => p,
+        Err(e) => {
+            for p in &mut procs {
+                kill_tree(&mut p.child);
+                let _ = p.child.wait();
+            }
+            return Err(e);
+        }
+    };
+    let enc_in = enc.child.stdin.take();
+    procs.push(enc);
+    let (Some(mut enc_in), true) = (enc_in, decode.is_none() || decoded.is_some()) else {
+        for p in &mut procs {
+            kill_tree(&mut p.child);
+            let _ = p.child.wait();
+        }
+        return Err(MediaError::Io("missing stdin/stdout pipe".into()));
+    };
+
+    let cores = thread::available_parallelism().map_or(2, |n| n.get());
+    let workers = frames.threads.clamp(1, cores);
+    let buffers = workers + 2;
+    let mut cause = None;
+    let mut killed = None;
+    thread::scope(|s| {
+        let (in_free_tx, in_free_rx) = mpsc::sync_channel::<Vec<u8>>(buffers);
+        let (out_free_tx, out_free_rx) = mpsc::sync_channel::<Vec<u8>>(buffers);
+        let (work_tx, work_rx) = mpsc::sync_channel::<(u64, Vec<u8>)>(buffers);
+        let (done_tx, done_rx) = mpsc::sync_channel::<(u64, Result<Vec<u8>, String>)>(buffers);
+        let (end_tx, end_rx) = mpsc::channel::<End>();
+        let bytes_in = if decoded.is_some() {
+            frames.bytes_in
+        } else {
+            0
+        };
+        for _ in 0..buffers {
+            let _ = in_free_tx.send(vec![0; bytes_in]);
+            let _ = out_free_tx.send(vec![0; frames.bytes_out]);
+        }
+        let work_rx = Arc::new(std::sync::Mutex::new(work_rx));
+        let out_free_rx = Arc::new(std::sync::Mutex::new(out_free_rx));
+
+        // Reader: whole frames in order, exactly `count`, then end-of-file.
+        let end = end_tx.clone();
+        s.spawn(move || {
+            let mut n = 0u64;
+            let r = loop {
+                if n == frames.count {
+                    let Some(r) = decoded.as_mut() else {
+                        break Ok(());
+                    };
+                    let mut more = [0u8; 1];
+                    break match read_frame(r, &mut more, n) {
+                        Ok(false) => Ok(()),
+                        Ok(true) | Err(_) => Err(format!(
+                            "the decoder gave more than {} frames",
+                            frames.count
+                        )),
+                    };
+                }
+                let Ok(mut buf) = in_free_rx.recv() else {
+                    break Ok(());
+                };
+                if let Some(r) = decoded.as_mut() {
+                    match read_frame(r, &mut buf, n) {
+                        Ok(true) => {}
+                        Ok(false) => break Ok(()),
+                        Err(e) => break Err(e),
+                    }
+                }
+                if work_tx.send((n, buf)).is_err() {
+                    break Ok(());
+                }
+                n += 1;
+            };
+            let _ = end.send(r.map_or_else(End::Pipe, |()| End::Read));
+        });
+
+        for _ in 0..workers {
+            let (work_rx, out_free_rx) = (work_rx.clone(), out_free_rx.clone());
+            let (done_tx, in_free_tx) = (done_tx.clone(), in_free_tx.clone());
+            let with_input = bytes_in > 0;
+            s.spawn(move || {
+                loop {
+                    // The output buffer first: a painter never holds a frame while it waits.
+                    let Ok(rx) = out_free_rx.lock() else { return };
+                    let Ok(mut out) = rx.recv() else { return };
+                    drop(rx);
+                    let Ok(rx) = work_rx.lock() else { return };
+                    let Ok((n, buf)) = rx.recv() else { return };
+                    drop(rx);
+                    let input = with_input.then_some(&buf[..]);
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        paint(n, input, &mut out)
+                    }))
+                    .unwrap_or_else(|p| Err(panic_text(&*p)));
+                    if let Err(e) = r {
+                        let _ = done_tx.send((n, Err(e)));
+                        return;
+                    }
+                    let _ = in_free_tx.send(buf);
+                    if done_tx.send((n, Ok(out))).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+        // Only the threads hold channel ends now, so a thread that ends is noticed.
+        drop((work_rx, out_free_rx, done_tx, in_free_tx));
+
+        // Writer: in order.
+        s.spawn(move || {
+            let mut waiting = std::collections::BTreeMap::new();
+            let mut next = 0u64;
+            let r = 'run: loop {
+                let Ok((n, r)) = done_rx.recv() else {
+                    break End::Written(next);
+                };
+                let buf = match r {
+                    Ok(b) => b,
+                    Err(e) => break End::Painter(n, e),
+                };
+                waiting.insert(n, buf);
+                while let Some(buf) = waiting.remove(&next) {
+                    if let Err(e) = std::io::Write::write_all(&mut enc_in, &buf) {
+                        break 'run End::Pipe(format!("writing frame {next}: {e}"));
+                    }
+                    next += 1;
+                    let _ = out_free_tx.send(buf);
+                }
+            };
+            drop(enc_in); // end-of-file for the encoder
+            let _ = end_tx.send(r);
+        });
+
+        // Both ends, or the first error.
+        let (mut read, mut written) = (false, None);
+        while !(read && written.is_some()) {
+            match end_rx.recv_timeout(POLL) {
+                Ok(End::Read) => read = true,
+                Ok(End::Written(n)) => written = Some(n),
+                Ok(End::Painter(n, e)) => {
+                    cause = Some(Cause::Painter(n, e));
+                    break;
+                }
+                Ok(End::Pipe(e)) => {
+                    cause = Some(Cause::Pipe(e));
+                    break;
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            if cancel.is_cancelled() {
+                cause = Some(Cause::Cancelled);
+                break;
+            } else if Instant::now() >= deadline {
+                cause = Some(Cause::Timeout);
+                break;
+            }
+        }
+        let written = written.unwrap_or(0);
+        if cause.is_none() && written != frames.count {
+            cause = Some(Cause::Pipe(format!(
+                "{written} frames instead of {}",
+                frames.count
+            )));
+        }
+        if let Some(c) = &cause {
+            // A process that ended by itself explains a broken pipe: give it a moment to be
+            // seen ended before the others are killed.
+            if matches!(c, Cause::Pipe(_)) {
+                settle(&mut procs, PIPE_GRACE);
+            }
+            kill(&mut procs);
+            killed = Some(Instant::now());
+        }
+    });
+
+    // Every thread has ended; the processes end on their own or were killed.
+    loop {
+        let mut running = false;
+        for p in procs.iter_mut().filter(|p| !p.done) {
+            match p.child.try_wait() {
+                Ok(Some(s)) => {
+                    p.done = true;
+                    if killed.is_none() {
+                        p.own = Some(s);
+                    }
+                }
+                Ok(None) => running = true,
+                Err(e) => {
+                    kill_tree(&mut p.child);
+                    let _ = p.child.wait();
+                    p.done = true;
+                    cause.get_or_insert(Cause::Pipe(e.to_string()));
+                }
+            }
+        }
+        if !running {
+            break;
+        }
+        match killed {
+            Some(at) if at.elapsed() > KILL_GRACE => break,
+            Some(_) => {}
+            None if cancel.is_cancelled() || Instant::now() >= deadline => {
+                cause = Some(if cancel.is_cancelled() {
+                    Cause::Cancelled
+                } else {
+                    Cause::Timeout
+                });
+                kill(&mut procs);
+                killed = Some(Instant::now());
+            }
+            None => {}
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    let grace = if killed.is_some() {
+        STDERR_GRACE_KILLED
+    } else {
+        STDERR_GRACE
+    };
+    let tails: Vec<String> = procs
+        .iter()
+        .map(|p| p.tail.recv_timeout(grace).unwrap_or_default())
+        .collect();
+    let failed = procs.iter().zip(&tails).find_map(|(p, tail)| {
+        let s = p.own.filter(|s| !s.success())?;
+        Some(MediaError::Failed {
+            what: p.what.to_string(),
+            code: s.code(),
+            stderr: with_signal(tail, s),
+        })
+    });
+    let tail_of = |what: &str| {
+        procs
+            .iter()
+            .zip(&tails)
+            .find(|(p, _)| p.what == what)
+            .map(|(_, t)| t.clone())
+            .unwrap_or_default()
+    };
+    match cause {
+        Some(Cause::Painter(n, message)) => Err(MediaError::Painter {
+            clip: String::new(),
+            frame: i64::try_from(n).unwrap_or(i64::MAX),
+            message,
+        }),
+        Some(Cause::Cancelled) => Err(MediaError::Cancelled),
+        Some(Cause::Timeout) => Err(MediaError::Timeout {
+            secs: limits.timeout.as_secs(),
+            stderr: tails
+                .iter()
+                .rev()
+                .find(|t| !t.is_empty())
+                .cloned()
+                .unwrap_or_default(),
+        }),
+        // A process that failed by itself explains the broken pipe it left behind.
+        Some(Cause::Pipe(e)) => Err(failed.unwrap_or(MediaError::Io(e))),
+        None => match failed {
+            Some(f) => Err(f),
+            None => Ok(Piped {
+                decoder_tail: tail_of(DECODER),
+                encoder_tail: tail_of(ENCODER),
+            }),
+        },
+    }
+}
+
+/// Records the status of processes that end within `grace`, until one has.
+fn settle(procs: &mut [Proc], grace: Duration) {
+    let until = Instant::now() + grace;
+    loop {
+        let mut ended = false;
+        for p in procs.iter_mut().filter(|p| p.own.is_none()) {
+            if let Ok(Some(s)) = p.child.try_wait() {
+                p.own = Some(s);
+                p.done = true;
+                ended = true;
+            }
+        }
+        if ended || Instant::now() >= until {
+            return;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn kill(procs: &mut [Proc]) {
+    for p in procs.iter_mut().filter(|p| !p.done) {
+        kill_tree(&mut p.child);
+    }
+}
+
+/// The stderr tail, with the signal that ended the process when there was one.
+fn with_signal(tail: &str, status: ExitStatus) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(sig) = status.signal() {
+            return format!("{tail}\nended by signal {sig}");
+        }
+    }
+    let _ = status;
+    tail.to_string()
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -574,6 +1082,373 @@ mod tests {
         )
         .unwrap();
         assert_eq!(fin.kept, vec!["1.5", "2"]);
+    }
+
+    /// Frames of 8 bytes: frame k is the byte k repeated. A "decoder" printing `n` of them.
+    fn frames_script(n: usize) -> String {
+        let mut s = String::from("printf '");
+        for k in 0..n {
+            for _ in 0..8 {
+                s.push_str(&format!("\\{:03o}", k % 256));
+            }
+        }
+        s.push('\'');
+        s
+    }
+
+    fn frames(count: u64) -> Frames {
+        Frames {
+            count,
+            bytes_in: 8,
+            bytes_out: 8,
+            threads: 3,
+        }
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("cinecut-pipe-{name}-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&d);
+        d
+    }
+
+    /// Adds one to every byte, slowly enough that frames finish out of order.
+    fn plus_one(n: u64, input: Option<&[u8]>, out: &mut [u8]) -> Result<(), String> {
+        if n.is_multiple_of(3) {
+            thread::sleep(Duration::from_millis(3));
+        }
+        let input = input.ok_or("no input")?;
+        for (o, i) in out.iter_mut().zip(input) {
+            *o = i.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn frames_go_through_in_order() {
+        let dir = scratch("order");
+        let file = dir.join("out.raw");
+        let (p, dec) = sh(&frames_script(40));
+        let (_, enc) = sh(&format!("cat > '{}'", file.display()));
+        let piped = run_piped(
+            &p,
+            &dec,
+            &enc,
+            frames(40),
+            Limits::secs(10),
+            &CancelToken::new(),
+            &plus_one,
+        )
+        .unwrap();
+        assert!(piped.decoder_tail.is_empty());
+        let got = std::fs::read(&file).unwrap();
+        let want: Vec<u8> = (0..40u8).flat_map(|k| [k + 1; 8]).collect();
+        assert_eq!(got, want);
+        // Without a decoder the painter makes the frames.
+        let made = |n: u64, input: Option<&[u8]>, out: &mut [u8]| {
+            assert!(input.is_none());
+            out.fill(n as u8);
+            Ok(())
+        };
+        run_fed(
+            &p,
+            &enc,
+            frames(7),
+            Limits::secs(10),
+            &CancelToken::new(),
+            &made,
+        )
+        .unwrap();
+        let got = std::fs::read(&file).unwrap();
+        assert_eq!(got, (0..7u8).flat_map(|k| [k; 8]).collect::<Vec<_>>());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_painter_error_or_panic_is_the_error_with_its_frame() {
+        // An endless decoder and an encoder that would wait for ever: the error must end both.
+        let (p, dec) = sh("yes cinecut-pipe-painter-marker; :");
+        let (_, enc) = sh("cat > /dev/null; :");
+        let fail = |n: u64, _: Option<&[u8]>, _: &mut [u8]| {
+            if n == 25 {
+                Err("no such layer".to_string())
+            } else {
+                Ok(())
+            }
+        };
+        let t0 = Instant::now();
+        let r = run_piped(
+            &p,
+            &dec,
+            &enc,
+            frames(1_000_000),
+            Limits::secs(20),
+            &CancelToken::new(),
+            &fail,
+        );
+        assert_eq!(
+            r.err(),
+            Some(MediaError::Painter {
+                clip: String::new(),
+                frame: 25,
+                message: "no such layer".into()
+            })
+        );
+        assert!(
+            t0.elapsed() < Duration::from_secs(3),
+            "took {:?}",
+            t0.elapsed()
+        );
+        assert_gone("cinecut-pipe-painter-marker");
+        let panics = |n: u64, _: Option<&[u8]>, _: &mut [u8]| {
+            assert!(n != 9, "frame nine");
+            Ok(())
+        };
+        let r = run_piped(
+            &p,
+            &dec,
+            &enc,
+            frames(1_000_000),
+            Limits::secs(20),
+            &CancelToken::new(),
+            &panics,
+        );
+        match r {
+            Err(MediaError::Painter {
+                frame: 9, message, ..
+            }) => {
+                assert!(message.contains("frame nine"), "{message}")
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_gone("cinecut-pipe-painter-marker");
+        let r = run_fed(
+            &p,
+            &enc,
+            frames(100),
+            Limits::secs(20),
+            &CancelToken::new(),
+            &fail,
+        );
+        assert!(
+            matches!(r, Err(MediaError::Painter { frame: 25, .. })),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn a_process_that_fails_explains_the_broken_pipe() {
+        let ok = |_: u64, _: Option<&[u8]>, _: &mut [u8]| Ok(());
+        // The decoder dies inside a frame.
+        let (p, dec) = sh(&format!("{}; printf abc; exit 3", frames_script(5)));
+        let (_, enc) = sh("cat > /dev/null");
+        let r = run_piped(
+            &p,
+            &dec,
+            &enc,
+            frames(10),
+            Limits::secs(10),
+            &CancelToken::new(),
+            &ok,
+        );
+        assert!(
+            matches!(&r, Err(MediaError::Failed { what, code: Some(3), .. }) if what == DECODER),
+            "{r:?}"
+        );
+        // Killed by a signal, its own process included.
+        let (_, dec) = sh(&format!("{}; printf abc; kill -9 $$", frames_script(5)));
+        let r = run_piped(
+            &p,
+            &dec,
+            &enc,
+            frames(10),
+            Limits::secs(10),
+            &CancelToken::new(),
+            &ok,
+        );
+        match &r {
+            Err(MediaError::Failed {
+                what,
+                code: None,
+                stderr,
+            }) if what == DECODER => {
+                assert!(stderr.contains("signal 9"), "{stderr}");
+            }
+            other => panic!("{other:?}"),
+        }
+        // The encoder fails: its status, not "broken pipe".
+        let (_, dec) = sh("yes cinecut-pipe-encoder-marker; :");
+        let (_, enc) = sh("head -c 20 > /dev/null; echo 'cannot write' >&2; exit 2");
+        let r = run_piped(
+            &p,
+            &dec,
+            &enc,
+            frames(1_000_000),
+            Limits::secs(10),
+            &CancelToken::new(),
+            &ok,
+        );
+        match &r {
+            Err(MediaError::Failed {
+                what,
+                code: Some(2),
+                stderr,
+            }) if what == ENCODER => {
+                assert!(stderr.contains("cannot write"), "{stderr}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_gone("cinecut-pipe-encoder-marker");
+        // An encoder that stops reading but says nothing wrong: the pipe is the error.
+        let (_, enc) = sh("head -c 20 > /dev/null");
+        let r = run_piped(
+            &p,
+            &dec,
+            &enc,
+            frames(1_000_000),
+            Limits::secs(10),
+            &CancelToken::new(),
+            &ok,
+        );
+        assert!(
+            matches!(&r, Err(MediaError::Io(e)) if e.starts_with("writing frame")),
+            "{r:?}"
+        );
+        assert_gone("cinecut-pipe-encoder-marker");
+    }
+
+    #[test]
+    fn the_number_of_frames_is_checked() {
+        let ok = |_: u64, _: Option<&[u8]>, _: &mut [u8]| Ok(());
+        let (p, dec) = sh(&frames_script(3));
+        let (_, enc) = sh("cat > /dev/null");
+        let r = run_piped(
+            &p,
+            &dec,
+            &enc,
+            frames(5),
+            Limits::secs(10),
+            &CancelToken::new(),
+            &ok,
+        );
+        assert_eq!(
+            r.err(),
+            Some(MediaError::Io("3 frames instead of 5".into()))
+        );
+        let (_, dec) = sh(&frames_script(6));
+        let r = run_piped(
+            &p,
+            &dec,
+            &enc,
+            frames(5),
+            Limits::secs(10),
+            &CancelToken::new(),
+            &ok,
+        );
+        assert_eq!(
+            r.err(),
+            Some(MediaError::Io("the decoder gave more than 5 frames".into()))
+        );
+    }
+
+    #[test]
+    fn cancel_and_deadline_end_everything() {
+        let slow = |_: u64, _: Option<&[u8]>, _: &mut [u8]| {
+            thread::sleep(Duration::from_millis(2));
+            Ok(())
+        };
+        let (p, dec) = sh("yes cinecut-pipe-cancel-marker; :");
+        let (_, enc) = sh("cat > /dev/null; :");
+        let tok = CancelToken::new();
+        let canceller = {
+            let tok = tok.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(300));
+                tok.cancel();
+            })
+        };
+        let t0 = Instant::now();
+        let r = run_piped(
+            &p,
+            &dec,
+            &enc,
+            frames(1_000_000),
+            Limits::secs(30),
+            &tok,
+            &slow,
+        );
+        canceller.join().unwrap();
+        assert_eq!(r.err(), Some(MediaError::Cancelled));
+        assert!(
+            t0.elapsed() < Duration::from_secs(2),
+            "took {:?}",
+            t0.elapsed()
+        );
+        assert_gone("cinecut-pipe-cancel-marker");
+
+        let (_, dec) = sh("yes cinecut-pipe-deadline-marker; :");
+        let t0 = Instant::now();
+        let limits = Limits {
+            timeout: Duration::from_millis(300),
+            max_stdout: 0,
+        };
+        let r = run_piped(
+            &p,
+            &dec,
+            &enc,
+            frames(1_000_000),
+            limits,
+            &CancelToken::new(),
+            &slow,
+        );
+        assert!(matches!(r, Err(MediaError::Timeout { .. })), "{r:?}");
+        assert!(
+            t0.elapsed() < Duration::from_secs(2),
+            "took {:?}",
+            t0.elapsed()
+        );
+        assert_gone("cinecut-pipe-deadline-marker");
+        // A decoder that gave every frame but never ends is still bound by the deadline.
+        let (_, dec) = sh(&format!("{}; sleep 29.33; :", frames_script(2)));
+        let ok = |_: u64, _: Option<&[u8]>, _: &mut [u8]| Ok(());
+        let t0 = Instant::now();
+        let r = run_piped(&p, &dec, &enc, frames(2), limits, &CancelToken::new(), &ok);
+        assert!(matches!(r, Err(MediaError::Timeout { .. })), "{r:?}");
+        assert!(
+            t0.elapsed() < Duration::from_secs(2),
+            "took {:?}",
+            t0.elapsed()
+        );
+        assert_gone("sleep 29.33");
+    }
+
+    #[test]
+    fn bad_programs_and_sizes_are_errors() {
+        let ok = |_: u64, _: Option<&[u8]>, _: &mut [u8]| Ok(());
+        let (p, dec) = sh("yes cinecut-pipe-spawn-marker; :");
+        // The same program runs both: a missing one fails before anything starts.
+        let r = run_piped(
+            Path::new("/nonexistent/cinecut-no-such"),
+            &dec,
+            &dec,
+            frames(3),
+            Limits::secs(5),
+            &CancelToken::new(),
+            &ok,
+        );
+        assert!(matches!(r, Err(MediaError::Spawn { .. })), "{r:?}");
+        let r = run_fed(
+            &p,
+            &[],
+            Frames {
+                bytes_out: 0,
+                ..frames(3)
+            },
+            Limits::secs(5),
+            &CancelToken::new(),
+            &ok,
+        );
+        assert!(matches!(r, Err(MediaError::Unsupported(_))), "{r:?}");
+        assert_gone("cinecut-pipe-spawn-marker");
     }
 
     #[test]
