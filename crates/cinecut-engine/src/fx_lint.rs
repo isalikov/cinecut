@@ -20,6 +20,10 @@
 //!   last), at the first such frame, with how many of the frames checked fail; or a clip whose
 //!   drawing and effects cannot be prepared, when validation has not said so. The frames that
 //!   could be read are still judged for texts; no part is called empty then.
+//! - One definition, one finding: the findings of an effect (or a drawing made by one) about the
+//!   same place and the same problem on several clips are one, at the first clip, naming up to
+//!   three more. `EFFECT_EMPTY` of an effect that works on other clips says so. Inline and file
+//!   drawings, one asset each, keep their own findings.
 //! - Answers are kept by the key of the paint's pictures (`Prepared::key`) and the frames they
 //!   cover, bounded. A paint whose files cannot be loaded gives no answers (`MISSING_*` says
 //!   why); a project without drawings and effects costs nothing here.
@@ -34,7 +38,7 @@ use cinecut_effects::{Composer, Facts, FrameError, Library, Shows, sample_frames
 use cinecut_lang::fx::{FxError, Place};
 use cinecut_media::CancelToken;
 use cinecut_perception::video::{FLASH_CELLS, Flashing, flashes};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -138,6 +142,136 @@ struct Shown {
     /// Its frames the timeline shows, from 0.
     frames: i64,
     overlay: bool,
+}
+
+/// A finding of one clip, and what makes it the same finding on another clip.
+struct Found {
+    diag: Diagnostic,
+    /// Findings of one group are about one definition and one problem: they become one.
+    group: Option<String>,
+    /// The part an `EFFECT_EMPTY` is about ("effect tag"), to say where it does work.
+    part: Option<String>,
+}
+
+impl Found {
+    fn new(diag: Diagnostic, group: Option<String>) -> Found {
+        Found {
+            diag,
+            group,
+            part: None,
+        }
+    }
+}
+
+/// What the clips of one lint found, before the findings about one definition are joined.
+#[derive(Default)]
+struct Findings {
+    found: Vec<Found>,
+    /// For each effect or drawn effect ("effect tag", "drawing tag"): the clips where it was
+    /// judged for `EFFECT_EMPTY`, and those where it was empty.
+    judged: BTreeMap<String, BTreeSet<String>>,
+    empty: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl Findings {
+    fn push(&mut self, f: Found) {
+        self.found.push(f);
+    }
+
+    /// One finding per group, at its first clip on the timeline, naming the other clips.
+    fn join(self) -> Vec<Diagnostic> {
+        let Findings {
+            found,
+            judged,
+            empty,
+        } = self;
+        let mut out = Vec::new();
+        let mut groups: BTreeMap<String, Vec<Found>> = BTreeMap::new();
+        for f in found {
+            match &f.group {
+                Some(g) => groups.entry(g.clone()).or_default().push(f),
+                None => out.push(f.diag),
+            }
+        }
+        for (_, mut members) in groups {
+            members.sort_by(|a, b| {
+                (a.diag.range.map(|r| r.0))
+                    .cmp(&b.diag.range.map(|r| r.0))
+                    .then_with(|| a.diag.object.cmp(&b.diag.object))
+            });
+            let mut members = members.into_iter();
+            let Some(first) = members.next() else {
+                continue;
+            };
+            let mut others: Vec<String> = Vec::new();
+            for m in members {
+                if m.diag.object != first.diag.object && !others.contains(&m.diag.object) {
+                    others.push(m.diag.object);
+                }
+            }
+            let mut d = first.diag;
+            if !others.is_empty() {
+                d.message
+                    .push_str(&format!("; also on {}", more_clips(&others)));
+            }
+            if let Some(part) = &first.part {
+                let works = judged.get(part).map_or(0, |j| {
+                    j.iter()
+                        .filter(|c| empty.get(part).is_none_or(|e| !e.contains(*c)))
+                        .count()
+                });
+                if works > 0 {
+                    let these = if others.is_empty() {
+                        "this use"
+                    } else {
+                        "these uses"
+                    };
+                    let (clips, use_) = if works == 1 {
+                        ("clip", "uses")
+                    } else {
+                        ("clips", "use")
+                    };
+                    d.message.push_str(&format!(
+                        "; it works on {works} other {clips} that {use_} it, so look at the arguments of {these}"
+                    ));
+                }
+            }
+            out.push(d);
+        }
+        out
+    }
+}
+
+/// "5 more clips: clip_2, clip_3, clip_4, …": at most three names.
+fn more_clips(names: &[String]) -> String {
+    let n = names.len();
+    let named: Vec<&str> = names.iter().take(3).map(String::as_str).collect();
+    let rest = if n > 3 { ", …" } else { "" };
+    let clips = if n == 1 { "clip" } else { "clips" };
+    format!("{n} more {clips}: {}{rest}", named.join(", "))
+}
+
+/// The definition a part of a paint comes from, when it is one shared by clips: "effect tag",
+/// "drawing tag" for a clip made by an effect; `None` for an inline or file drawing.
+fn definition(paint: &Paint, effect: Option<usize>) -> Option<String> {
+    match effect {
+        Some(i) => paint.fx.get(i).map(|u| format!("effect {}", u.effect)),
+        None => match paint.drawing.as_ref().map(|d| &d.source) {
+            Some(DrawingSource::Effect { name }) => Some(format!("drawing {name}")),
+            _ => None,
+        },
+    }
+}
+
+/// The definitions a paint is made of, when every part is one shared by clips.
+fn definitions(paint: &Paint) -> Option<String> {
+    let drawn = match paint.drawing.as_ref().map(|d| &d.source) {
+        None => String::new(),
+        Some(DrawingSource::Effect { name }) => name.clone(),
+        Some(_) => return None,
+    };
+    let effects: Vec<&str> = paint.fx.iter().map(|u| u.effect.as_str()).collect();
+    Some(format!("{drawn} | {}", effects.join(" | ")))
 }
 
 /// Where the painted frame of a clip lands in the frame at one of its frames.
@@ -254,20 +388,13 @@ fn shown_clips(p: &Project) -> Vec<Shown> {
     out
 }
 
-/// The findings that meet the timeline frames `range` (all of them without one).
-pub(crate) fn in_range(
-    diags: Vec<Diagnostic>,
-    range: Option<(i64, i64)>,
-    fps: Rate,
-) -> Vec<Diagnostic> {
+/// Whether a finding meets the timeline frames `range` (every finding meets none).
+fn meets(d: &Diagnostic, range: Option<(i64, i64)>, fps: Rate) -> bool {
     let Some((from, to)) = range else {
-        return diags;
+        return true;
     };
     let (from, to) = (fps.frames_to_time(from), fps.frames_to_time(to));
-    diags
-        .into_iter()
-        .filter(|d| d.range.is_none_or(|(s, e)| s < to && e > from))
-        .collect()
+    d.range.is_none_or(|(s, e)| s < to && e > from)
 }
 
 /// A project with a drawing or an effect somewhere.
@@ -305,39 +432,47 @@ impl Engine {
         );
         if has_paint(p) {
             let started = Instant::now();
+            let mut found = Findings::default();
             let mut done = Ok(());
             for s in shown_clips(p) {
-                done = self.lint_clip(p, &s, flashes, &mut out);
+                done = self.lint_clip(p, &s, flashes, &out, &mut found);
                 if done.is_err() {
                     break;
                 }
             }
             self.fx_lint.work.time += started.elapsed();
             done?;
+            out.extend(found.join());
         }
         validate::apply_policy(p, &mut out);
         Ok(out)
     }
 
     /// Only the findings of drawing every frame for flashes (`FLASHING`, and `BAD_EFFECT` for a
-    /// frame that cannot be drawn), after the project's policy: for an export.
+    /// frame that cannot be drawn) that meet the timeline frames `range` (all without one), after
+    /// the project's policy: for an export.
     pub(crate) fn lint_flashing(
         &mut self,
         p: &Project,
+        range: Option<(i64, i64)>,
         cancel: &CancelToken,
     ) -> Result<Vec<Diagnostic>, Cancelled> {
         let mut out = Vec::new();
         if has_paint(p) {
             let started = Instant::now();
+            let mut found = Findings::default();
             let mut done = Ok(());
             for s in shown_clips(p) {
-                done = self.lint_clip_flashing(p, &s, cancel, &mut out);
+                done = self.lint_clip_flashing(p, &s, cancel, &mut found);
                 if done.is_err() {
                     break;
                 }
             }
             self.fx_lint.work.time += started.elapsed();
             done?;
+            let fps = p.settings.fps;
+            found.found.retain(|f| meets(&f.diag, range, fps));
+            out = found.join();
         }
         validate::apply_policy(p, &mut out);
         Ok(out)
@@ -375,7 +510,8 @@ impl Engine {
         p: &Project,
         s: &Shown,
         flashes: Option<&CancelToken>,
-        out: &mut Vec<Diagnostic>,
+        said: &[Diagnostic],
+        out: &mut Findings,
     ) -> Result<(), Cancelled> {
         let Some((paint, library, key, shown)) = self.prepared(p, s) else {
             return Ok(());
@@ -408,7 +544,7 @@ impl Engine {
             .chain(&facts.extra)
             .map(|(n, _)| (*n, placing(c, s.overlay, frame, fps, *n)))
             .collect();
-        judge_failure(p, &paint, s, shown, &facts, out);
+        judge_failure(p, &paint, s, shown, &facts, said, out);
         judge_texts(p, &paint, s, &facts, &placings, out);
         judge_parts(p, &paint, s, shown, &facts, out);
         match flashes {
@@ -433,7 +569,7 @@ impl Engine {
         p: &Project,
         s: &Shown,
         cancel: &CancelToken,
-        out: &mut Vec<Diagnostic>,
+        out: &mut Findings,
     ) -> Result<(), Cancelled> {
         let Some((paint, library, key, shown)) = self.prepared(p, s) else {
             return Ok(());
@@ -471,7 +607,7 @@ impl Engine {
         shown: i64,
         composer: &mut Option<Result<Composer, FxError>>,
         cancel: &CancelToken,
-        out: &mut Vec<Diagnostic>,
+        out: &mut Findings,
     ) -> Result<(), Cancelled> {
         let Some(c) = p.clips.get(&s.clip) else {
             return Ok(());
@@ -517,8 +653,10 @@ impl Engine {
             }
         };
         let at = |n: usize| fps.frames_to_time(s.start + n as i64);
+        let parts = definitions(paint);
         for r in runs.iter() {
-            out.push(
+            let group = (parts.as_ref()).map(|d| format!("FLASHING\n{d}\n{}", r.flashes));
+            out.push(Found::new(
                 Diagnostic::new(
                     Severity::Warn,
                     "FLASHING",
@@ -529,7 +667,8 @@ impl Engine {
                     ),
                 )
                 .at(at(r.first), at(r.last + 1)),
-            );
+                group,
+            ));
         }
         Ok(())
     }
@@ -662,23 +801,28 @@ fn flash_runs(
 }
 
 /// `BAD_EFFECT` for frame `e.frame` of a clip, at that moment of the timeline.
-fn cannot_draw(paint: &Paint, s: &Shown, fps: Rate, e: &FrameError, how: String) -> Diagnostic {
+fn cannot_draw(paint: &Paint, s: &Shown, fps: Rate, e: &FrameError, how: String) -> Found {
     let at = fps.frames_to_time(s.start + e.frame);
     let part = if e.error.place.span.line == 0 {
         part_name(paint, e.part)
     } else {
         whom(paint, e.part, &e.error.place)
     };
-    Diagnostic::new(
-        Severity::Error,
-        "BAD_EFFECT",
-        s.clip.clone(),
-        format!(
-            "frame {} of the clip cannot be drawn ({part}): {}; {how}. Eval checks only the first, middle and last frame of a clip: change the expression or the drawing so that every frame can be drawn",
-            e.frame, e.error.message
-        ),
+    let group = definition(paint, e.part)
+        .map(|d| format!("BAD_EFFECT\n{d}\n{}\n{}", e.error.place, e.error.message));
+    Found::new(
+        Diagnostic::new(
+            Severity::Error,
+            "BAD_EFFECT",
+            s.clip.clone(),
+            format!(
+                "frame {} of the clip cannot be drawn ({part}): {}; {how}; change the expression or the drawing so that every frame can be drawn",
+                e.frame, e.error.message
+            ),
+        )
+        .at(at, fps.frames_to_time(s.start + e.frame + 1)),
+        group,
     )
-    .at(at, fps.frames_to_time(s.start + e.frame + 1))
 }
 
 /// `BAD_EFFECT` for frames that cannot be read, or a composer that cannot be built when no
@@ -689,7 +833,8 @@ fn judge_failure(
     s: &Shown,
     shown: i64,
     facts: &ClipFacts,
-    out: &mut Vec<Diagnostic>,
+    said: &[Diagnostic],
+    out: &mut Findings,
 ) {
     let fps = p.settings.fps;
     match &facts.failure {
@@ -707,14 +852,14 @@ fn judge_failure(
         )),
         Some(Failure::Prepare(e)) => {
             let asset = p.clips.get(&s.clip).map(|c| c.asset.as_str());
-            let said = out.iter().any(|d| {
+            let said = said.iter().any(|d| {
                 d.severity == Severity::Error
                     && (d.object == s.clip
                         || Some(d.object.as_str()) == asset
                         || paint.effects.contains_key(&d.object))
             });
             if !said {
-                out.push(
+                out.push(Found::new(
                     Diagnostic::new(
                         Severity::Error,
                         "BAD_EFFECT",
@@ -725,7 +870,8 @@ fn judge_failure(
                         fps.frames_to_time(s.start),
                         fps.frames_to_time(s.start + shown),
                     ),
-                );
+                    None,
+                ));
             }
         }
     }
@@ -776,7 +922,7 @@ fn judge_texts(
     s: &Shown,
     facts: &ClipFacts,
     placings: &HashMap<i64, Option<Placing>>,
-    out: &mut Vec<Diagnostic>,
+    out: &mut Findings,
 ) {
     let fps = p.settings.fps;
     let frame = (p.settings.width, p.settings.height);
@@ -811,6 +957,16 @@ fn judge_texts(
     }
     let at = |n: i64| fps.frames_to_time(s.start + n);
     let short = frame.0.min(frame.1);
+    // Clips share a finding about a text of one definition when the problem is the same; an
+    // overlay shown smaller has its own, since its fix differs.
+    let def = |effect: Option<usize>| definition(paint, effect);
+    let scale = |v: &Seen| {
+        if s.overlay && v.user_scale < 1.0 {
+            format!("{:.2}", v.user_scale)
+        } else {
+            "1".to_string()
+        }
+    };
     for ((effect, ..), (place, seen)) in texts {
         let whom = whom(paint, effect, &place);
         let outside: Vec<&Seen> = seen
@@ -826,7 +982,9 @@ fn judge_texts(
             outside.last(),
         ) {
             let [x, y, w, h] = last.rect;
-            out.push(
+            let group = def(effect)
+                .map(|d| format!("TEXT_OUTSIDE_SAFE_AREA\n{d}\n{place}\n{}", scale(last)));
+            out.push(Found::new(
                 Diagnostic::new(
                     Severity::Warn,
                     "TEXT_OUTSIDE_SAFE_AREA",
@@ -841,7 +999,8 @@ fn judge_texts(
                     ),
                 )
                 .at(at(first.n), at(last.n + 1)),
-            );
+                group,
+            ));
         }
         // The size shown in the most samples (to half a pixel; a tie takes the larger).
         let mut sizes: BTreeMap<i64, Vec<&Seen>> = BTreeMap::new();
@@ -851,7 +1010,7 @@ fn judge_texts(
                 .or_default()
                 .push(v);
         }
-        let Some((_, most)) = sizes.iter().max_by_key(|(_, v)| v.len()) else {
+        let Some((bucket, most)) = sizes.iter().max_by_key(|(_, v)| v.len()) else {
             continue;
         };
         let (Some(first), Some(last)) = (most.first(), most.last()) else {
@@ -859,10 +1018,13 @@ fn judge_texts(
         };
         let px = first.font_px;
         let size = px / f64::from(short);
-        if size >= crate::lint::TEXT_MIN_SIZE {
+        // Within a millionth of the limit passes: a font-size written from the advice below may
+        // land a rounding error short of it.
+        if size * (1.0 + 1e-6) >= crate::lint::TEXT_MIN_SIZE {
             continue;
         }
-        let factor = crate::lint::TEXT_MIN_SIZE / size.max(1e-6);
+        // Rounded up to hundredths, so that a font-size made this much larger is large enough.
+        let factor = ((crate::lint::TEXT_MIN_SIZE / size.max(1e-6) * 100.0) - 1e-6).ceil() / 100.0;
         let larger = if s.overlay && first.user_scale < 1.0 {
             format!(
                 ", or show the overlay larger (scale {:.2})",
@@ -871,20 +1033,23 @@ fn judge_texts(
         } else {
             String::new()
         };
-        out.push(
+        let group = def(effect)
+            .map(|d| format!("TEXT_TOO_SMALL\n{d}\n{place}\n{}\n{bucket}", scale(first)));
+        out.push(Found::new(
             Diagnostic::new(
                 Severity::Warn,
                 "TEXT_TOO_SMALL",
                 s.clip.clone(),
                 format!(
-                    "text \"{}\" ({whom}): font height {:.1}% of the shorter side of the frame ({px:.0} px at {short}p) is below {:.1}%; hard to read on small screens — make its font-size {factor:.1}x larger{larger}",
+                    "text \"{}\" ({whom}): font height {:.1}% of the shorter side of the frame ({px:.0} px at {short}p) is below {:.1}%; hard to read on small screens — make its font-size {factor:.2}x larger{larger}",
                     first.text,
                     size * 100.0,
                     crate::lint::TEXT_MIN_SIZE * 100.0
                 ),
             )
             .at(at(first.n), at(last.n + 1)),
-        );
+            group,
+        ));
     }
 }
 
@@ -913,7 +1078,7 @@ fn judge_parts(
     s: &Shown,
     shown: i64,
     facts: &ClipFacts,
-    out: &mut Vec<Diagnostic>,
+    out: &mut Findings,
 ) {
     let all: Vec<&Facts> = (facts.samples.iter())
         .chain(&facts.extra)
@@ -930,21 +1095,42 @@ fn judge_parts(
     );
     let checked = all.len();
     let frame = format!("{}x{}", paint.frame.0, paint.frame.1);
-    let empty = |code_msg: String| {
-        Diagnostic::new(Severity::Warn, "EFFECT_EMPTY", s.clip.clone(), code_msg)
-            .at(range.0, range.1)
+    // A finding about a shared definition, grouped by its kind of emptiness.
+    let mut empty = |part: Option<String>, kind: &str, msg: String| {
+        let diag = Diagnostic::new(Severity::Warn, "EFFECT_EMPTY", s.clip.clone(), msg)
+            .at(range.0, range.1);
+        if let Some(d) = &part {
+            (out.empty.entry(d.clone()).or_default()).insert(s.clip.clone());
+        }
+        out.push(Found {
+            diag,
+            group: (part.as_ref()).map(|d| format!("EFFECT_EMPTY\n{d}\n{kind}")),
+            part,
+        });
     };
+    let mut judged: Vec<String> = Vec::new();
     // The drawn source.
     let sources: Vec<_> = all.iter().filter_map(|f| f.source.as_ref()).collect();
     let source_empty =
         sources.len() == checked && sources.iter().all(|p| p.shows == Shows::Nothing);
+    if sources.len() == checked
+        && let Some(d) = definition(paint, None)
+    {
+        judged.push(d);
+    }
     if source_empty {
         let place = if paint.crop == [0.0; 4] || paint.fx.is_empty() {
             format!("outside the {frame} frame")
         } else {
             "outside its cropped picture".to_string()
         };
-        let msg = match union(sources.iter().filter_map(|p| p.outside)) {
+        let outside = union(sources.iter().filter_map(|p| p.outside));
+        let kind = if outside.is_some() {
+            "outside"
+        } else {
+            "hidden"
+        };
+        let msg = match outside {
             Some(b) => format!(
                 "the {} shows nothing in all {checked} frames checked: what it draws lies {place}, at {} px of the frame; move it into the frame (check the viewBox and the coordinates)",
                 part_name(paint, None),
@@ -955,19 +1141,25 @@ fn judge_parts(
                 part_name(paint, None)
             ),
         };
-        out.push(empty(msg));
+        empty(definition(paint, None), kind, msg);
     }
     for (i, u) in paint.fx.iter().enumerate() {
         let parts: Vec<_> = all.iter().filter_map(|f| f.effects.get(i)).collect();
         if parts.len() != checked {
             continue;
         }
+        let part = definition(paint, Some(i));
+        judged.extend(part.clone());
         let definition = format!("inspect q=effects id={}", u.effect);
         if parts.iter().all(|e| e.shows == Shows::PictureOnly) {
-            out.push(empty(format!(
-                "effect {} changes nothing: it shows the clip's picture as it is in all {checked} frames checked; remove it from the clip, or check what it draws (opacity, conditions; {definition})",
-                u.effect
-            )));
+            empty(
+                part,
+                "unchanged",
+                format!(
+                    "effect {} changes nothing: it shows the clip's picture as it is in all {checked} frames checked; remove it from the clip, or check what it draws (opacity, conditions; {definition})",
+                    u.effect
+                ),
+            );
             continue;
         }
         // Nothing, although its picture shows something in some frame.
@@ -983,11 +1175,18 @@ fn judge_parts(
                 ),
                 None => String::new(),
             };
-            out.push(empty(format!(
-                "effect {} shows nothing in all {checked} frames checked: it hides the clip's picture and draws nothing visible{lies}; show `picture` in it or draw inside the frame ({definition})",
-                u.effect
-            )));
+            empty(
+                part,
+                "nothing",
+                format!(
+                    "effect {} shows nothing in all {checked} frames checked: it hides the clip's picture and draws nothing visible{lies}; show `picture` in it or draw inside the frame ({definition})",
+                    u.effect
+                ),
+            );
         }
+    }
+    for d in judged {
+        out.judged.entry(d).or_default().insert(s.clip.clone());
     }
 }
 

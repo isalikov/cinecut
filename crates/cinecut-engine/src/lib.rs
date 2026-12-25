@@ -1008,9 +1008,8 @@ impl Engine {
         // Flashes are judged before an export: a warning does not stop it, a frame that cannot
         // be drawn does, before anything is written.
         let snapshot = Arc::clone(self.session.project());
-        let fps = snapshot.settings.fps;
-        let flashing = match self.lint_flashing(&snapshot, cancel) {
-            Ok(d) => fx_lint::in_range(d, range, fps),
+        let flashing = match self.lint_flashing(&snapshot, range, cancel) {
+            Ok(d) => d,
             Err(_) => {
                 return Reply::err(format!(
                     "ERR cancelled\n(no file was written to {})",

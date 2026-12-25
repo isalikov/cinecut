@@ -81,7 +81,7 @@ timeline(card)
             && small[0].contains(
                 "font height 2.2% of the shorter side of the frame (8 px at 360p) is below 3.5%"
             )
-            && small[0].contains("1.6x larger")
+            && small[0].contains("1.58x larger")
             && small[0].contains("[00:00.000..00:02.000]")
             && !small[0].contains("overlay"),
         "{}",
@@ -182,7 +182,7 @@ timeline(card)
         bad[0].starts_with("ERROR BAD_EFFECT card [00:01.160..00:01.200]: frame 29 of the clip cannot be drawn (drawing, line 2:")
             && bad[0].contains("of its SVG)")
             && bad[0].contains("nonsense")
-            && bad[0].contains("2 of the 21 frames checked fail"),
+            && bad[0].ends_with("; 2 of the 21 frames checked fail; change the expression or the drawing so that every frame can be drawn"),
         "{}",
         bad[0]
     );
@@ -250,6 +250,136 @@ timeline(strobe)
     assert_eq!(e.lint_work().grids, 50);
 }
 
+#[test]
+fn the_size_advice_removes_the_warning() {
+    let dir = dir_for("advice");
+    let mut e = engine(&dir);
+    let script = |size: &str| {
+        format!(
+            r##"project(fps=25, size=(640,360))
+card = draw("""<svg viewBox="0 0 {{w}} {{h}}"><text x="60" y="200" font-size="{size}" fill="#fff">almost large enough</text></svg>""", dur=1s)
+timeline(card)
+"##
+        )
+    };
+    // 12.6 px is 3.5% of 360; 12 px is 5% short of it.
+    eval(&mut e, &script("12"));
+    let l = lint(&mut e);
+    let small = with(&l, "TEXT_TOO_SMALL");
+    assert_eq!(small.len(), 1, "{l}");
+    assert!(
+        small[0].ends_with("make its font-size 1.05x larger"),
+        "{}",
+        small[0]
+    );
+    // 12 x 1.05
+    eval(&mut e, &script("12.6"));
+    let l = lint(&mut e);
+    assert!(with(&l, "TEXT_TOO_SMALL").is_empty(), "{l}");
+    // A factor that is not round is rounded up: 12.6 / 12.2 = 1.033 -> 1.04.
+    eval(&mut e, &script("12.2"));
+    let l = lint(&mut e);
+    let small = with(&l, "TEXT_TOO_SMALL");
+    assert!(
+        small.len() == 1 && small[0].ends_with("make its font-size 1.04x larger"),
+        "{l}"
+    );
+    eval(&mut e, &script("12.688"));
+    let l = lint(&mut e);
+    assert!(with(&l, "TEXT_TOO_SMALL").is_empty(), "{l}");
+}
+
+#[test]
+fn one_definition_on_many_clips_is_one_finding() {
+    let dir = dir_for("group");
+    let mut e = engine(&dir);
+    let text = eval(
+        &mut e,
+        r##"project(fps=25, size=(640,360))
+effect tag(name) {
+  draw("""<svg viewBox="0 0 {w} {h}"><rect width="{w}" height="{h}" fill="#123"/><text x="60" y="200" font-size="8" fill="#fff">{name}</text></svg>""")
+}
+timeline(tag("Ann", dur=1s), tag("Bob", dur=1s), tag("Cy", dur=1s), tag("Di", dur=1s), tag("Ed", dur=1s), tag("Flo", dur=1s))
+gus = place(tag("Gus", dur=2s) | transform(scale=0.5), at=0.5s)
+card = draw("""<svg viewBox="0 0 {w} {h}"><text x="60" y="200" font-size="8" fill="#fff">own card</text></svg>""", dur=1s)
+again = draw("""<svg viewBox="0 0 {w} {h}"><text x="60" y="200" font-size="8" fill="#fff">own card</text></svg>""", dur=1s)
+place(card, at=3s)
+place(again, at=4.5s)
+"##,
+    );
+    // Eval shows one line for the six clips of one definition.
+    assert_eq!(with(&text, "TEXT_TOO_SMALL").len(), 4, "{text}");
+    let l = lint(&mut e);
+    let small = with(&l, "TEXT_TOO_SMALL");
+    assert_eq!(small.len(), 4, "{l}");
+    let tags: Vec<&&str> = small
+        .iter()
+        .filter(|l| l.contains("(drawing tag,"))
+        .collect();
+    assert_eq!(tags.len(), 2, "{l}");
+    assert!(
+        tags[0].starts_with(
+            "WARN TEXT_TOO_SMALL clip_1 [00:00.000..00:01.000]: text \"Ann\" (drawing tag, line 2:"
+        ) && tags[0].ends_with(
+            "make its font-size 1.58x larger; also on 5 more clips: clip_2, clip_3, clip_4, …"
+        ),
+        "{}",
+        tags[0]
+    );
+    // The tag shown at half its size has its own finding: its fix differs.
+    assert!(
+        tags[1].contains("text \"Gus\"")
+            && tags[1].ends_with(
+                "make its font-size 3.15x larger, or show the overlay larger (scale 0.50)"
+            ),
+        "{}",
+        tags[1]
+    );
+    // Inline drawings keep a finding each, even with the same text.
+    let own: Vec<&&str> = small
+        .iter()
+        .filter(|l| l.contains("\"own card\""))
+        .collect();
+    assert_eq!(own.len(), 2, "{l}");
+    assert!(own.iter().all(|l| !l.contains("also on")), "{l}");
+}
+
+#[test]
+fn an_effect_empty_on_some_clips_names_them() {
+    let Some((_dir, mut e)) = footage("some") else {
+        return;
+    };
+    let wash = r##"effect wash(amount) {
+  picture
+  fill("#ffffff") | opacity(amount)
+}
+"##;
+    let script = format!(
+        "project(fps=25, size=(320,180))\n{wash}{SAME}a = load(\"red25.mp4\")\ntimeline(a | trim(0s, 1s) | wash(0), a | trim(1s, 2s) | wash(0.5), a | trim(2s, 3s) | wash(0), a | trim(0s, 1s) | same(), a | trim(1s, 2s) | same())\n"
+    );
+    eval(&mut e, &script);
+    let l = lint(&mut e);
+    let empty = with(&l, "EFFECT_EMPTY");
+    assert_eq!(empty.len(), 2, "{l}");
+    // Where it works on another clip, the clips where it does not are named.
+    assert!(
+        empty[0].starts_with("WARN EFFECT_EMPTY clip_1 [00:00.000..00:01.000]: effect wash changes nothing")
+            && empty[0].ends_with("; also on 1 more clip: clip_3; it works on 1 other clip that uses it, so look at the arguments of these uses"),
+        "{}",
+        empty[0]
+    );
+    // Empty on every clip that uses it: one finding about the definition.
+    assert!(
+        empty[1].starts_with(
+            "WARN EFFECT_EMPTY clip_4 [00:03.000..00:04.000]: effect same changes nothing"
+        ) && empty[1].ends_with(
+            "(opacity, conditions; inspect q=effects id=same); also on 1 more clip: clip_5"
+        ),
+        "{}",
+        empty[1]
+    );
+}
+
 /// Footage under drawings and effects: FFmpeg is needed.
 fn footage(tag: &str) -> Option<(PathBuf, Engine)> {
     if !common::ffmpeg_available() {
@@ -287,7 +417,7 @@ s = place(strap | transform(scale={scale}), at=0.5s)
             && small[0]
                 .contains("font height 2.7% of the shorter side of the frame (10 px at 360p)")
             && small[0].contains(
-                "make its font-size 1.3x larger, or show the overlay larger (scale 0.40)"
+                "make its font-size 1.32x larger, or show the overlay larger (scale 0.40)"
             )
             && small[0].contains("[00:00.480..00:02.480]"),
         "{}",
