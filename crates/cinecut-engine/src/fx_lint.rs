@@ -12,10 +12,12 @@
 //!   its picture does, or one that only shows its picture unchanged, in every sample and in every
 //!   frame where the layers change (up to [`EXTRA_FRAMES`]).
 //! - `FLASHING`, only for an explicit lint and an export: small frames drawn over a neutral grey
-//!   picture, judged by `perception::video::flashes`, in blocks of [`BLOCK`] frames between which
-//!   the call can be cancelled (a cancelled run keeps no answer). Clips whose layers change fewer
-//!   than eight times in every second are not drawn at all; neither are overlays too small to
-//!   flash.
+//!   picture, judged by `perception::video::flashes`. The clips are drawn together on up to
+//!   [`THREADS`] threads, which take blocks of [`BLOCK`] frames in turn and look at the cancel
+//!   token before each (a cancelled run keeps no answer); at most twice as many clips as threads
+//!   are open at once. A grid does not depend on where a block starts, so the answers are those
+//!   of one thread. Clips whose layers change fewer than eight times in every second are not
+//!   drawn at all; neither are overlays too small to flash.
 //! - `BAD_EFFECT` (an error): a frame that cannot be drawn (eval checks only the first, middle and
 //!   last), at the first such frame, with how many of the frames checked fail; or a clip whose
 //!   drawing and effects cannot be prepared, when validation has not said so. The frames that
@@ -37,9 +39,10 @@ use cinecut_core::validate::{self, Diagnostic, Severity};
 use cinecut_effects::{Composer, Facts, FrameError, Library, Shows, sample_frames};
 use cinecut_lang::fx::{FxError, Place};
 use cinecut_media::CancelToken;
-use cinecut_perception::video::{FLASH_CELLS, Flashing, flashes};
+use cinecut_perception::video::{FLASH_CELLS, Flashing, Grid, flashes};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Answers of each kind kept between calls.
@@ -48,8 +51,40 @@ const KEPT: usize = 256;
 const SMALL: u32 = 160;
 /// Frames where the layers change, checked besides the samples before a part is called empty.
 pub const EXTRA_FRAMES: usize = 400;
-/// Frames drawn for flashes between two looks at the cancel token.
-pub const BLOCK: i64 = 250;
+/// Frames drawn for flashes as one piece of work, between two looks at the cancel token.
+pub const BLOCK: i64 = 64;
+/// Threads that draw frames for flashes: the cores, at most as many as the painters use.
+pub const THREADS: usize = 6;
+
+/// A shown clip's paint with its files loaded, the key of its pictures and the frames shown.
+type Prepared = (Box<Paint>, Arc<Library>, String, i64);
+
+/// The key of a clip's facts.
+fn facts_key(key: &str, paint: &Paint, shown: i64) -> String {
+    format!("{key}/{}/{shown}", paint.clip_frames)
+}
+
+/// Threads that draw and read frames: the cores, at most [`THREADS`].
+fn lint_threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(THREADS)
+}
+
+/// What drawing every frame of a clip found: its flashing runs, or the first frame that cannot
+/// be drawn.
+type FlashAnswer = Result<Vec<Flashing>, FrameError>;
+
+/// A clip whose flashes are reported: its answer kept from before, or what is needed to draw it.
+struct Pending {
+    paint: Box<Paint>,
+    library: Arc<Library>,
+    /// The key of its answer.
+    key: String,
+    shown: i64,
+    overlay: bool,
+    answer: Option<Arc<FlashAnswer>>,
+}
 
 /// Drawing for flashes was cancelled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,7 +110,7 @@ pub struct LintWork {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Answers {
     facts: Kept<Arc<ClipFacts>>,
-    flashes: Kept<Arc<Result<Vec<Flashing>, FrameError>>>,
+    flashes: Kept<Arc<FlashAnswer>>,
     work: LintWork,
 }
 
@@ -433,15 +468,35 @@ impl Engine {
         if has_paint(p) {
             let started = Instant::now();
             let mut found = Findings::default();
-            let mut done = Ok(());
-            for s in shown_clips(p) {
-                done = self.lint_clip(p, &s, flashes, &out, &mut found);
-                if done.is_err() {
-                    break;
+            let clips = shown_clips(p);
+            let prepared: Vec<_> = clips.iter().map(|s| self.prepared(p, s)).collect();
+            let fresh = self.read_all_facts(p, &clips, &prepared);
+            // Where the findings of each clip end, and its flashes to report.
+            let mut ends = Vec::with_capacity(clips.len());
+            let mut pending = Vec::with_capacity(clips.len());
+            for (s, prep) in clips.iter().zip(prepared) {
+                pending.push(prep.and_then(|prep| {
+                    self.lint_clip(p, s, prep, &fresh, flashes.is_some(), &out, &mut found)
+                }));
+                ends.push(found.found.len());
+            }
+            let drawn = match flashes {
+                Some(cancel) => self.draw_flashes(p, &mut pending, cancel),
+                None => Ok(()),
+            };
+            self.fx_lint.work.time += started.elapsed();
+            drawn?;
+            // The findings of each clip, then those of its flashes, clip by clip.
+            let fps = p.settings.fps;
+            let mut each = std::mem::take(&mut found.found).into_iter();
+            let mut start = 0;
+            for ((s, end), pend) in clips.iter().zip(ends).zip(&pending) {
+                found.found.extend(each.by_ref().take(end - start));
+                start = end;
+                if let Some(pend) = pend {
+                    flash_findings(pend, s, fps, &mut found.found);
                 }
             }
-            self.fx_lint.work.time += started.elapsed();
-            done?;
             out.extend(found.join());
         }
         validate::apply_policy(p, &mut out);
@@ -460,17 +515,19 @@ impl Engine {
         let mut out = Vec::new();
         if has_paint(p) {
             let started = Instant::now();
+            let clips = shown_clips(p);
+            let mut pending: Vec<Option<Pending>> =
+                clips.iter().map(|s| self.flash_pending(p, s)).collect();
+            let drawn = self.draw_flashes(p, &mut pending, cancel);
+            self.fx_lint.work.time += started.elapsed();
+            drawn?;
+            let fps = p.settings.fps;
             let mut found = Findings::default();
-            let mut done = Ok(());
-            for s in shown_clips(p) {
-                done = self.lint_clip_flashing(p, &s, cancel, &mut found);
-                if done.is_err() {
-                    break;
+            for (s, pend) in clips.iter().zip(&pending) {
+                if let Some(pend) = pend {
+                    flash_findings(pend, s, fps, &mut found.found);
                 }
             }
-            self.fx_lint.work.time += started.elapsed();
-            done?;
-            let fps = p.settings.fps;
             found.found.retain(|f| meets(&f.diag, range, fps));
             out = found.join();
         }
@@ -485,11 +542,7 @@ impl Engine {
 
     /// The paint of a shown clip with its files loaded, the key of its pictures and the frames
     /// shown; `None` when there is nothing to judge or a file cannot be loaded.
-    fn prepared(
-        &mut self,
-        p: &Project,
-        s: &Shown,
-    ) -> Option<(Box<Paint>, Arc<Library>, String, i64)> {
+    fn prepared(&mut self, p: &Project, s: &Shown) -> Option<Prepared> {
         let c = p.clips.get(&s.clip)?;
         let paint = paint_of(p, c)?;
         let shown = s.frames.min(paint.clip_frames);
@@ -505,25 +558,81 @@ impl Engine {
         Some((paint, Arc::clone(&prepared.library), key, shown))
     }
 
+    /// The facts of the prepared clips that are not kept, read together on up to [`THREADS`]
+    /// threads, by their key; each is kept too.
+    fn read_all_facts(
+        &mut self,
+        p: &Project,
+        clips: &[Shown],
+        prepared: &[Option<Prepared>],
+    ) -> HashMap<String, Arc<ClipFacts>> {
+        let fps = p.settings.fps;
+        let mut todo: Vec<(String, &Paint, &Arc<Library>, i64, bool)> = Vec::new();
+        let mut keys = BTreeSet::new();
+        for (s, prep) in clips.iter().zip(prepared) {
+            let Some((paint, library, key, shown)) = prep else {
+                continue;
+            };
+            let key = facts_key(key, paint, *shown);
+            if self.fx_lint.facts.get(&key).is_none() && keys.insert(key.clone()) {
+                todo.push((key, &**paint, library, *shown, s.overlay));
+            }
+        }
+        let mut fresh = HashMap::new();
+        if todo.is_empty() {
+            return fresh;
+        }
+        // Facts are cheap and eval needs them: nothing cancels them.
+        let never = CancelToken::new();
+        let read = in_parallel(
+            &todo,
+            lint_threads(),
+            &never,
+            |&(_, paint, library, shown, overlay)| {
+                let mut work = LintWork::default();
+                let mut slot = None;
+                let size = small_size(paint.frame);
+                let facts = match build(paint, library, size, overlay, &mut work, &mut slot) {
+                    Ok(c) => read_facts(c, shown, fps, &mut work),
+                    Err(e) => ClipFacts {
+                        failure: Some(Failure::Prepare(e.clone())),
+                        ..ClipFacts::default()
+                    },
+                };
+                (Arc::new(facts), work)
+            },
+        );
+        for ((key, ..), (facts, work)) in todo.into_iter().zip(read.unwrap_or_default()) {
+            self.fx_lint.work.composers += work.composers;
+            self.fx_lint.work.facts += work.facts;
+            self.fx_lint.facts.put(key.clone(), Arc::clone(&facts));
+            fresh.insert(key, facts);
+        }
+        fresh
+    }
+
+    /// The findings of one clip's facts; its flashes to report when `flashes`.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the parts of one clip's lint, passed once"
+    )]
     fn lint_clip(
         &mut self,
         p: &Project,
         s: &Shown,
-        flashes: Option<&CancelToken>,
+        (paint, library, key, shown): Prepared,
+        fresh: &HashMap<String, Arc<ClipFacts>>,
+        flashes: bool,
         said: &[Diagnostic],
         out: &mut Findings,
-    ) -> Result<(), Cancelled> {
-        let Some((paint, library, key, shown)) = self.prepared(p, s) else {
-            return Ok(());
-        };
-        let Some(c) = p.clips.get(&s.clip) else {
-            return Ok(());
-        };
+    ) -> Option<Pending> {
+        let c = p.clips.get(&s.clip)?;
         let fps = p.settings.fps;
         let frame = paint.frame;
         let mut composer: Option<Result<Composer, FxError>> = None;
-        let facts_key = format!("{key}/{}/{shown}", paint.clip_frames);
-        let facts = match self.fx_lint.facts.get(&facts_key) {
+        let facts_key = facts_key(&key, &paint, shown);
+        let kept = (fresh.get(&facts_key).cloned()).or_else(|| self.fx_lint.facts.get(&facts_key));
+        let facts = match kept {
             Some(f) => f,
             None => {
                 let work = &mut self.fx_lint.work;
@@ -547,73 +656,37 @@ impl Engine {
         judge_failure(p, &paint, s, shown, &facts, said, out);
         judge_texts(p, &paint, s, &facts, &placings, out);
         judge_parts(p, &paint, s, shown, &facts, out);
-        match flashes {
-            // A clip whose frames cannot be read is not drawn either: it has its error.
-            Some(cancel) if facts.failure.is_none() => self.flashing(
-                p,
-                s,
-                &paint,
-                &library,
-                &key,
-                shown,
-                &mut composer,
-                cancel,
-                out,
-            ),
-            _ => Ok(()),
+        // A clip whose frames cannot be read is not drawn either: it has its error.
+        if !flashes || facts.failure.is_some() {
+            return None;
         }
+        self.pending(p, s, paint, library, &key, shown)
     }
 
-    fn lint_clip_flashing(
-        &mut self,
-        p: &Project,
-        s: &Shown,
-        cancel: &CancelToken,
-        out: &mut Findings,
-    ) -> Result<(), Cancelled> {
-        let Some((paint, library, key, shown)) = self.prepared(p, s) else {
-            return Ok(());
-        };
+    /// The flashes of a clip to report before an export.
+    fn flash_pending(&mut self, p: &Project, s: &Shown) -> Option<Pending> {
+        let (paint, library, key, shown) = self.prepared(p, s)?;
         // Frames that cannot be read have their error from the lint before the render.
-        let facts_key = format!("{key}/{}/{shown}", paint.clip_frames);
+        let facts_key = facts_key(&key, &paint, shown);
         if (self.fx_lint.facts.get(&facts_key)).is_some_and(|f| f.failure.is_some()) {
-            return Ok(());
+            return None;
         }
-        let mut composer = None;
-        self.flashing(
-            p,
-            s,
-            &paint,
-            &library,
-            &key,
-            shown,
-            &mut composer,
-            cancel,
-            out,
-        )
+        self.pending(p, s, paint, library, &key, shown)
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the parts of one clip's lint, passed once"
-    )]
-    fn flashing(
-        &mut self,
+    /// The flashes of a clip: its kept answer, or what is needed to draw it; `None` for an
+    /// overlay that never covers the area of a flash.
+    fn pending(
+        &self,
         p: &Project,
         s: &Shown,
-        paint: &Paint,
-        library: &Arc<Library>,
+        paint: Box<Paint>,
+        library: Arc<Library>,
         key: &str,
         shown: i64,
-        composer: &mut Option<Result<Composer, FxError>>,
-        cancel: &CancelToken,
-        out: &mut Findings,
-    ) -> Result<(), Cancelled> {
-        let Some(c) = p.clips.get(&s.clip) else {
-            return Ok(());
-        };
+    ) -> Option<Pending> {
+        let c = p.clips.get(&s.clip)?;
         let fps = p.settings.fps;
-        // An overlay that never covers the area of a flash cannot flash.
         if s.overlay {
             let largest = sample_frames(shown, fps)
                 .into_iter()
@@ -621,56 +694,102 @@ impl Engine {
                 .map(|pl| pl.area)
                 .fold(0.0, f64::max);
             if largest < FLASH_CELLS as f64 / 64.0 {
-                return Ok(());
+                return None;
             }
         }
-        let flash_key = format!("{key}/{shown}/{}", s.overlay);
-        let runs = match self.fx_lint.flashes.get(&flash_key) {
-            Some(r) => r,
-            None => {
-                let work = &mut self.fx_lint.work;
-                let size = small_size(paint.frame);
-                // A composer that cannot be built has its error from the facts or from eval.
-                let Ok(c) = build(paint, library, size, s.overlay, work, composer) else {
-                    return Ok(());
-                };
-                let runs = Arc::new(flash_runs(c, shown, fps, work, cancel)?);
-                self.fx_lint.flashes.put(flash_key, Arc::clone(&runs));
-                runs
+        let key = format!("{key}/{shown}/{}", s.overlay);
+        let answer = self.fx_lint.flashes.get(&key);
+        Some(Pending {
+            paint,
+            library,
+            key,
+            shown,
+            overlay: s.overlay,
+            answer,
+        })
+    }
+
+    /// Draws the clips of `pending` that have no answer yet, together, and keeps their answers;
+    /// nothing is kept when `cancel` stops it.
+    fn draw_flashes(
+        &mut self,
+        p: &Project,
+        pending: &mut [Option<Pending>],
+        cancel: &CancelToken,
+    ) -> Result<(), Cancelled> {
+        // Each answer once: clips with the same key share it.
+        let mut todo: Vec<usize> = Vec::new();
+        let mut keys: BTreeSet<&str> = BTreeSet::new();
+        for (i, pend) in pending.iter().enumerate() {
+            if let Some(pend) = pend
+                && pend.answer.is_none()
+                && keys.insert(&pend.key)
+            {
+                todo.push(i);
             }
+        }
+        if todo.is_empty() {
+            return Ok(());
+        }
+        let answers = {
+            let jobs: Vec<&Pending> = todo.iter().filter_map(|&i| pending[i].as_ref()).collect();
+            draw_all(&jobs, p.settings.fps, cancel, &mut self.fx_lint.work)?
         };
-        let runs = match &*runs {
-            Ok(runs) => runs,
-            Err(e) => {
-                out.push(cannot_draw(
-                    paint,
-                    s,
-                    fps,
-                    e,
-                    "found while drawing every frame for flashes".into(),
-                ));
-                return Ok(());
+        let mut found: HashMap<String, Arc<FlashAnswer>> = HashMap::new();
+        for (&i, answer) in todo.iter().zip(answers) {
+            // A composer that cannot be built has its error from the facts or from eval.
+            if let (Some(pend), Some(answer)) = (&pending[i], answer) {
+                let answer = Arc::new(answer);
+                self.fx_lint
+                    .flashes
+                    .put(pend.key.clone(), Arc::clone(&answer));
+                found.insert(pend.key.clone(), answer);
             }
-        };
-        let at = |n: usize| fps.frames_to_time(s.start + n as i64);
-        let parts = definitions(paint);
-        for r in runs.iter() {
-            let group = (parts.as_ref()).map(|d| format!("FLASHING\n{d}\n{}", r.flashes));
-            out.push(Found::new(
-                Diagnostic::new(
-                    Severity::Warn,
-                    "FLASHING",
-                    s.clip.clone(),
-                    format!(
-                        "its drawings and effects flash up to {} times in one second over a tenth of the frame or more; more than 3 flashes a second can trigger seizures (WCAG 2.3.1): slow them to at most 3 a second, make the flashing part smaller or lower its contrast. Judged over a neutral grey picture: the footage itself, what lies under an overlay and saturated red flashes are not judged",
-                        r.flashes
-                    ),
-                )
-                .at(at(r.first), at(r.last + 1)),
-                group,
-            ));
+        }
+        for pend in pending.iter_mut().flatten() {
+            if pend.answer.is_none() {
+                pend.answer = found.get(&pend.key).cloned();
+            }
         }
         Ok(())
+    }
+}
+
+/// The findings of a clip's flashes: `FLASHING` for each run, or `BAD_EFFECT` for a frame that
+/// cannot be drawn.
+fn flash_findings(pend: &Pending, s: &Shown, fps: Rate, out: &mut Vec<Found>) {
+    let paint = &*pend.paint;
+    let runs = match pend.answer.as_deref() {
+        None => return,
+        Some(Ok(runs)) => runs,
+        Some(Err(e)) => {
+            out.push(cannot_draw(
+                paint,
+                s,
+                fps,
+                e,
+                "found while drawing every frame for flashes".into(),
+            ));
+            return;
+        }
+    };
+    let at = |n: usize| fps.frames_to_time(s.start + n as i64);
+    let parts = definitions(paint);
+    for r in runs {
+        let group = (parts.as_ref()).map(|d| format!("FLASHING\n{d}\n{}", r.flashes));
+        out.push(Found::new(
+            Diagnostic::new(
+                Severity::Warn,
+                "FLASHING",
+                s.clip.clone(),
+                format!(
+                    "its drawings and effects flash up to {} times in one second over a tenth of the frame or more; more than 3 flashes a second can trigger seizures (WCAG 2.3.1): slow them to at most 3 a second, make the flashing part smaller or lower its contrast. Judged over a neutral grey picture: the footage itself, what lies under an overlay and saturated red flashes are not judged",
+                    r.flashes
+                ),
+            )
+            .at(at(r.first), at(r.last + 1)),
+            group,
+        ));
     }
 }
 
@@ -764,40 +883,156 @@ fn read_facts(c: &Composer, shown: i64, fps: Rate, work: &mut LintWork) -> ClipF
     }
 }
 
-/// The flashing runs of the `shown` frames, by frame, drawn in blocks of [`BLOCK`] frames with
-/// a look at `cancel` before each; the first frame that cannot be drawn is the answer instead.
-fn flash_runs(
-    c: &Composer,
-    shown: i64,
+/// The answers of `jobs`, in their order: `None` where the composer cannot be built. The clips
+/// are drawn in groups of twice as many as there are threads, so that memory stays bounded.
+fn draw_all(
+    jobs: &[&Pending],
     fps: Rate,
-    work: &mut LintWork,
     cancel: &CancelToken,
-) -> Result<Result<Vec<Flashing>, FrameError>, Cancelled> {
+    work: &mut LintWork,
+) -> Result<Vec<Option<FlashAnswer>>, Cancelled> {
+    let threads = lint_threads();
+    let mut out = Vec::with_capacity(jobs.len());
+    for group in jobs.chunks(2 * threads) {
+        out.extend(draw_group(group, fps, threads, cancel, work)?);
+    }
+    Ok(out)
+}
+
+/// The answers of a group of clips: first where their layers change, block by block; then, for
+/// the clips that may flash, the brightness of every frame, block by block.
+fn draw_group(
+    jobs: &[&Pending],
+    fps: Rate,
+    threads: usize,
+    cancel: &CancelToken,
+    work: &mut LintWork,
+) -> Result<Vec<Option<FlashAnswer>>, Cancelled> {
+    let built = AtomicUsize::new(0);
+    let composers: Vec<OnceLock<Option<Composer>>> = jobs.iter().map(|_| OnceLock::new()).collect();
+    // Built by the first thread that needs it, at the small size.
+    let composer = |j: usize| -> Option<&Composer> {
+        let job = jobs[j];
+        let slot = composers[j].get_or_init(|| {
+            built.fetch_add(1, Ordering::Relaxed);
+            let size = small_size(job.paint.frame);
+            Composer::new(&job.paint, Arc::clone(&job.library), size, job.overlay).ok()
+        });
+        slot.as_ref()
+    };
+    let blocks = |j: usize| {
+        (0..jobs[j].shown)
+            .step_by(BLOCK as usize)
+            .map(move |from| (j, from, (from + BLOCK).min(jobs[j].shown)))
+    };
+    // The frames where the layers change; a block's first frame against the frame before it.
+    let items: Vec<(usize, i64, i64)> = (0..jobs.len()).flat_map(blocks).collect();
+    let changed = in_parallel(&items, threads, cancel, |&(j, from, to)| {
+        let c = composer(j)?;
+        Some(match from {
+            0 => c.changes(0..to),
+            _ => c.changes(from - 1..to).map(|mut v| {
+                v.retain(|&n| n >= from);
+                v
+            }),
+        })
+    })?;
+    let mut changes: Vec<Option<Result<Vec<i64>, FrameError>>> =
+        jobs.iter().map(|_| Some(Ok(Vec::new()))).collect();
+    for (&(j, ..), block) in items.iter().zip(changed) {
+        joined(&mut changes[j], block);
+    }
+    let mut answers: Vec<Option<FlashAnswer>> = Vec::with_capacity(jobs.len());
+    let mut draw = Vec::new();
+    for (j, c) in changes.into_iter().enumerate() {
+        answers.push(match c {
+            None => None,
+            Some(Err(e)) => Some(Err(e)),
+            Some(Ok(c)) if !may_flash(&c, fps) => Some(Ok(Vec::new())),
+            Some(Ok(_)) => {
+                draw.push(j);
+                None
+            }
+        });
+    }
+    // The brightness of every frame of the clips that may flash.
+    let items: Vec<(usize, i64, i64)> = draw.iter().flat_map(|&j| blocks(j)).collect();
+    let drawn = in_parallel(&items, threads, cancel, |&(j, from, to)| {
+        Some(composer(j)?.luminance(from..to))
+    })?;
+    let mut grids: Vec<Option<Result<Vec<Grid>, FrameError>>> =
+        jobs.iter().map(|_| Some(Ok(Vec::new()))).collect();
+    for (&(j, ..), block) in items.iter().zip(drawn) {
+        if let Some(Ok(g)) = &block {
+            work.grids += g.len();
+        }
+        joined(&mut grids[j], block);
+    }
+    for &j in &draw {
+        answers[j] = match grids[j].take() {
+            None => None,
+            Some(Err(e)) => Some(Err(e)),
+            Some(Ok(g)) => Some(Ok(flashes(&g, fps))),
+        };
+    }
+    work.composers += built.into_inner();
+    Ok(answers)
+}
+
+/// Adds a block's answer to a clip's, in the order of the blocks: the first failure stays, and
+/// a composer that cannot be built (`None`) is no answer.
+fn joined<T>(
+    all: &mut Option<Result<Vec<T>, FrameError>>,
+    block: Option<Result<Vec<T>, FrameError>>,
+) {
+    match (all.as_mut(), block) {
+        (Some(Ok(_)), None) => *all = None,
+        (Some(Ok(v)), Some(Ok(more))) => v.extend(more),
+        (Some(Ok(_)), Some(Err(e))) => *all = Some(Err(e)),
+        _ => {}
+    }
+}
+
+/// `f` of each item, on this thread and up to `threads - 1` more, which take the items in turn
+/// and look at `cancel` before each; the answers in the order of the items.
+fn in_parallel<T: Sync, R: Send>(
+    items: &[T],
+    threads: usize,
+    cancel: &CancelToken,
+    f: impl Fn(&T) -> R + Sync,
+) -> Result<Vec<R>, Cancelled> {
+    let next = AtomicUsize::new(0);
+    let slots: Vec<Mutex<Option<R>>> = items.iter().map(|_| Mutex::new(None)).collect();
+    let work = || {
+        while !cancel.is_cancelled() {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = items.get(i) else {
+                break;
+            };
+            let r = f(item);
+            if let Ok(mut slot) = slots[i].lock() {
+                *slot = Some(r);
+            }
+        }
+    };
+    std::thread::scope(|s| {
+        for _ in 1..threads.min(items.len()) {
+            // The stack of the calling thread, for the evaluation of deep expressions; a thread
+            // that cannot be started leaves its share to the others.
+            let _ = std::thread::Builder::new()
+                .name("cinecut-lint".into())
+                .stack_size(8 << 20)
+                .spawn_scoped(s, work);
+        }
+        work();
+    });
     if cancel.is_cancelled() {
         return Err(Cancelled);
     }
-    let changes = match c.changes(0..shown) {
-        Ok(c) => c,
-        Err(e) => return Ok(Err(e)),
-    };
-    if !may_flash(&changes, fps) {
-        return Ok(Ok(Vec::new()));
-    }
-    let mut grids = Vec::with_capacity(shown.max(0) as usize);
-    let mut from = 0;
-    while from < shown {
-        if cancel.is_cancelled() {
-            return Err(Cancelled);
-        }
-        let to = (from + BLOCK).min(shown);
-        match c.luminance(from..to) {
-            Ok(g) => grids.extend(g),
-            Err(e) => return Ok(Err(e)),
-        }
-        work.grids += (to - from) as usize;
-        from = to;
-    }
-    Ok(Ok(flashes(&grids, fps)))
+    slots
+        .into_iter()
+        .map(|s| s.into_inner().ok().flatten().ok_or(Cancelled))
+        .collect()
 }
 
 /// `BAD_EFFECT` for frame `e.frame` of a clip, at that moment of the timeline.
@@ -1223,5 +1458,42 @@ mod tests {
         assert_eq!(k.map.len(), KEPT);
         k.put("3".into(), 30);
         assert_eq!((k.get("3"), k.order.len()), (Some(30), KEPT));
+    }
+
+    #[test]
+    fn work_in_parallel_keeps_the_order_and_stops_when_cancelled() {
+        let items: Vec<i64> = (0..200).collect();
+        let squares: Vec<i64> = items.iter().map(|n| n * n).collect();
+        let never = CancelToken::new();
+        for threads in [1, 2, 3, 6] {
+            assert_eq!(
+                in_parallel(&items, threads, &never, |&n| n * n),
+                Ok(squares.clone())
+            );
+        }
+        assert_eq!(in_parallel(&[] as &[i64], 6, &never, |&n| n), Ok(vec![]));
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        assert_eq!(in_parallel(&items, 3, &cancel, |&n| n), Err(Cancelled));
+    }
+
+    #[test]
+    fn the_first_failing_block_of_a_clip_is_its_answer() {
+        let bad = |frame| FrameError {
+            frame,
+            part: None,
+            error: FxError::new(Place::default(), "no"),
+        };
+        let mut all = Some(Ok(Vec::new()));
+        joined(&mut all, Some(Ok(vec![1, 2])));
+        joined(&mut all, Some(Err(bad(70))));
+        joined(&mut all, Some(Ok(vec![3])));
+        joined(&mut all, Some(Err(bad(140))));
+        assert_eq!(all, Some(Err(bad(70))));
+        let mut all = Some(Ok(Vec::new()));
+        joined(&mut all, Some(Ok(vec![1])));
+        joined(&mut all, None);
+        joined(&mut all, Some(Ok(vec![2])));
+        assert_eq!(all, None::<Result<Vec<i32>, FrameError>>);
     }
 }

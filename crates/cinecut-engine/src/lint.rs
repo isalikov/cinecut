@@ -13,6 +13,7 @@ use cinecut_core::validate::{self, Diagnostic, Severity};
 use cinecut_media::fonts::Fonts;
 use cinecut_perception::text::{self, Font};
 use cinecut_perception::video::BLURRY_LIMIT;
+use std::collections::HashMap;
 use std::path::Path;
 
 fn overlap(a: (Time, Time), b: (Time, Time)) -> Option<(Time, Time)> {
@@ -29,20 +30,23 @@ pub const TEXT_MIN_SIZE: f64 = 0.035;
 pub const WORD_CUT_MARGIN: Time = Time(35_280_000);
 
 /// The font of a title or of the subtitles; a file that changed since it was chosen is a
-/// warning, one that cannot be used any more an error (and no font).
+/// warning, one that cannot be used any more an error (and no font). `prints`: the fingerprint
+/// of each font file, read once in a lint (titles often share one).
 fn text_font<'f>(
     fonts: &'f mut Fonts,
+    prints: &mut HashMap<String, Option<String>>,
     style: &TextStyle,
     object: &str,
     out: &mut Vec<Diagnostic>,
 ) -> Option<&'f Font> {
     let font = fonts.get(style);
     if let Some(f) = &style.look.font {
-        let path = Path::new(&f.path);
+        let print = prints
+            .entry(f.path.clone())
+            .or_insert_with(|| cinecut_media::probe::fingerprint(Path::new(&f.path)).ok());
         let bad = match &font {
             Err(e) => Some((Severity::Error, "MISSING_FONT", e.clone())),
-            Ok(_) => (cinecut_media::probe::fingerprint(path).ok().as_deref()
-                != Some(&f.fingerprint))
+            Ok(_) => (print.as_deref() != Some(&f.fingerprint))
             .then(|| {
                 (
                     Severity::Warn,
@@ -429,6 +433,7 @@ pub fn checks(
     // Titles: size, the 90 % title-safe area (at the project resolution), glyphs.
     let frame = (p.settings.width, p.settings.height);
     let mut fonts = Fonts::default();
+    let mut prints = HashMap::new();
     for x in p.title_layout() {
         let t = &p.titles[&x.title];
         let (s, e) = (
@@ -454,7 +459,7 @@ pub fn checks(
                 .at(s, e),
             );
         }
-        let Some(font) = text_font(&mut fonts, &t.style, &t.id, &mut out) else {
+        let Some(font) = text_font(&mut fonts, &mut prints, &t.style, &t.id, &mut out) else {
             continue;
         };
         let (_, bx, by, bw, bh) = text::title_layout(&t.text, t.pos, &t.style, font, frame);
@@ -481,7 +486,7 @@ pub fn checks(
     }
     if let Some(st) = &p.subtitles {
         if st.burn
-            && let Some(font) = text_font(&mut fonts, &st.style, "subtitles", &mut out)
+            && let Some(font) = text_font(&mut fonts, &mut prints, &st.style, "subtitles", &mut out)
         {
             let all: String = st.cues.iter().map(|c| c.text.as_str()).collect();
             out.extend(missing_glyphs(&all, font, "subtitles"));

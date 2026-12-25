@@ -410,7 +410,11 @@ fn threads_give_the_same_answers() {
             s.spawn(move || {
                 let from = t * 25;
                 let part = c.luminance(from..from + 25).unwrap();
-                assert!(part[1..] == alone[from as usize + 1..from as usize + 25]);
+                // A block's first frame is drawn, not reused: the same grid.
+                assert!(
+                    part == alone[from as usize..from as usize + 25],
+                    "from {from}"
+                );
                 for i in (0..10).rev() {
                     let n = i as i64 * 10;
                     assert!(c.facts(n).unwrap() == facts[i], "frame {n}");
