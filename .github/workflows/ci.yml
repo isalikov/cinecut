@@ -43,3 +43,17 @@ jobs:
         run: |
           ./target/release/cinecut doctor
           ./target/release/cinecut spec | head -3
+
+  minimum-rust:
+    # The version that Cargo.toml, README and install.sh promise is enough to build from source.
+    name: build with the minimum Rust
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: msrv
+        run: echo "rust=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.msrv.outputs.rust }}
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --locked -p cinecut-cli
