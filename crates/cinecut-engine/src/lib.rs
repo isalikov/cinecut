@@ -2120,7 +2120,8 @@ impl Engine {
     }
 
     pub fn doctor(&self) -> Reply {
-        let mut t = String::new();
+        // Cinecut's own version first: an agent learns from it what this build can do.
+        let mut t = format!("cinecut {}\n", env!("CARGO_PKG_VERSION"));
         match &self.backend {
             Some(b) => {
                 let c = &b.caps;
@@ -2208,6 +2209,7 @@ impl Engine {
             });
         let data = json!({
             "ok": ok,
+            "version": env!("CARGO_PKG_VERSION"),
             "caps": self.backend.as_ref().map(|b| &b.caps),
             "ffmpeg_min": format!("{min_major}.{min_minor}"),
             "ffmpeg_version_ok": version_ok,

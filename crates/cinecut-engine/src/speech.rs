@@ -107,12 +107,14 @@ impl Engine {
             .transcript(&a.fingerprint, self.transcriber.as_ref()?.key())
     }
 
-    /// Words heard on V1 in timeline time: each unmuted clip's transcribed words, shifted to
-    /// the clip's position and cut to its span. Also returns assets without a transcript.
-    fn timeline_words(&self) -> (Vec<Word>, Vec<String>) {
+    /// Words heard on V1 in `[from, to)` of the timeline: each unmuted clip's transcribed
+    /// words, shifted to the clip's position and cut to its span. Also returns how many clips
+    /// with sound in the range have a transcript, and the assets of those without one.
+    fn timeline_words(&self, from: Time, to: Time) -> (Vec<Word>, usize, Vec<String>) {
         let p = self.project();
         let fps = p.settings.fps;
         let mut words = Vec::new();
+        let mut transcribed = 0;
         let mut missing = Vec::new();
         for placed in p.layout() {
             let PlacedKind::Clip {
@@ -125,6 +127,11 @@ impl Engine {
             else {
                 continue;
             };
+            let tl0 = fps.frames_to_time(placed.start);
+            let tl1 = fps.frames_to_time(placed.start + placed.frames);
+            if tl1 <= from || tl0 >= to {
+                continue;
+            }
             let c = &p.clips[clip];
             if c.mute || p.assets[asset].media.audio.is_none() {
                 continue;
@@ -135,7 +142,7 @@ impl Engine {
                 }
                 continue;
             };
-            let tl0 = fps.frames_to_time(placed.start);
+            transcribed += 1;
             let shift = |x: Time| tl0.saturating_add(speed.timeline(x.saturating_sub(*src_in)));
             for w in t.words_in(*src_in, *src_out) {
                 words.push(Word {
@@ -146,8 +153,9 @@ impl Engine {
                 });
             }
         }
+        words.retain(|w| w.end > from && w.start < to);
         words.sort_by_key(|w| w.start);
-        (words, missing)
+        (words, transcribed, missing)
     }
 
     /// Transcript section of `watch mode=audio` for an asset (`Some(id)`, source time) or the
@@ -156,12 +164,13 @@ impl Engine {
         let Some(tr) = &self.transcriber else {
             return "transcript: no transcription backend (see inspect q=doctor)".into();
         };
-        let (words, header, more) = match asset {
+        let (words, header, more, none) = match asset {
             Some(id) => match self.cached_transcript(id) {
                 Some(t) => (
                     t.words_in(from, to).cloned().collect::<Vec<_>>(),
                     format!("transcript ({}):", t.model),
                     format!("inspect q=transcript id={id}"),
+                    "no words in this range",
                 ),
                 None => {
                     return format!(
@@ -170,26 +179,43 @@ impl Engine {
                 }
             },
             None => {
-                let (all, missing) = self.timeline_words();
-                let mut header = format!("transcript of V1 ({}):", tr.model());
-                if !missing.is_empty() {
-                    header = format!(
-                        "transcript of V1 ({}; not transcribed: {}):",
-                        tr.model(),
-                        missing.join(", ")
-                    );
+                let (words, transcribed, missing) = self.timeline_words(from, to);
+                // Nothing in the range was transcribed: no words would be a finding never made.
+                if transcribed == 0 {
+                    return match missing.first() {
+                        Some(first) => format!(
+                            "transcript of V1: not transcribed: {}, so its words are unknown \
+                             (inspect q=transcript id={first})",
+                            missing.join(", ")
+                        ),
+                        None => "transcript of V1: no clip with sound in this range".into(),
+                    };
                 }
-                let words = all
-                    .into_iter()
-                    .filter(|w| w.end > from && w.start < to)
-                    .collect();
-                (words, header, "inspect q=transcript id=<asset>".into())
+                if missing.is_empty() {
+                    (
+                        words,
+                        format!("transcript of V1 ({}):", tr.model()),
+                        "inspect q=transcript id=<asset>".into(),
+                        "no words in this range",
+                    )
+                } else {
+                    (
+                        words,
+                        format!(
+                            "transcript of V1 ({}; not transcribed: {}):",
+                            tr.model(),
+                            missing.join(", ")
+                        ),
+                        "inspect q=transcript id=<asset>".into(),
+                        "no words in the transcribed clips of this range",
+                    )
+                }
             }
         };
         let refs: Vec<&Word> = words.iter().collect();
         let lines = transcript_lines(&refs);
         if lines.is_empty() {
-            return format!("{header} no words in this range");
+            return format!("{header} {none}");
         }
         let mut t = header;
         for l in lines.iter().take(WATCH_LINES) {

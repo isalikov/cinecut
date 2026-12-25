@@ -377,8 +377,18 @@ impl Engine {
         match (mode, subject) {
             ("frames", _) => {
                 let times = req.times.as_ref().ok_or("mode=frames needs times=[...]")?;
-                if times.is_empty() || times.len() > MAX_FRAMES_IMAGES {
-                    return Err(format!("times must list 1..{MAX_FRAMES_IMAGES} times"));
+                if times.is_empty() {
+                    return Err(format!(
+                        "times lists no moments: give 1 to {MAX_FRAMES_IMAGES}, \
+                         e.g. times=[\"1s\", \"2.5s\"]"
+                    ));
+                }
+                if times.len() > MAX_FRAMES_IMAGES {
+                    return Err(format!(
+                        "times lists {} moments, at most {MAX_FRAMES_IMAGES} fit one call: \
+                         split them, or use mode=\"sheet\" with n=",
+                        times.len()
+                    ));
                 }
                 for v in times {
                     let t = time_arg(v, fps)?;

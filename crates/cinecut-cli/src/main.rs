@@ -19,6 +19,7 @@ USAGE:
   cinecut scan <media|dir>...                      inventory + shot/black/freeze/audio analysis (cached)
   cinecut watch <media|project.cinecut> --out FILE [--target ID] [--mode sheet|shots|frames|audio]
                 [--from T] [--to T] [--n N] [--size PX] [--times T,T,...]
+                                                   --times: up to 8 moments per call (frames); for more, a sheet with --n
   cinecut eval [script.cine|-] [--project P.cinecut] [--no-strict] [--replace] [--preview SHEET.jpg]
                                                    --replace: the script builds the whole edit (assets and
                                                    annotations kept), so re-running it leaves nothing stale
@@ -26,7 +27,7 @@ USAGE:
                 [--id ID] [--tag TAG] [--text TEXT] [--from T] [--to T] [--analyze] [--limit N] [--offset N]
                 transcript --id ID --from T --to T --verify   before captioning a line: recognise it six times
                                                    and show which words agree
-  cinecut lint <project.cinecut>
+  cinecut lint <project.cinecut>                   exits 3 on ERROR findings (`inspect P lint` prints the same and exits 0)
   cinecut preview <project.cinecut> --out preview.mp4 [--from T] [--to T]
   cinecut export <project.cinecut> --out final.mp4|edit.otio|edit.edl|edit.fcpxml|subs.srt|subs.vtt [--from T] [--to T]
   cinecut mcp [--project P.cinecut] [--save-images DIR] [--log FILE]   stdio MCP server
@@ -34,7 +35,8 @@ USAGE:
 GLOBAL OPTIONS:
   --root DIR      allowed filesystem root, read and write (repeatable; also $CINECUT_ROOTS, a path list;
                   default: current directory; `--root /` = unrestricted)
-  --read-root DIR read-only root, e.g. where the footage lives (repeatable; also $CINECUT_READ_ROOTS)
+  --read-root DIR read-only root, e.g. where the footage lives (repeatable; also $CINECUT_READ_ROOTS;
+                  default: none, or those of ~/.config/cinecut/env, where the installer puts the footage folders)
   --cache DIR     analysis cache (default: <first root>/.cinecut-cache, or $CINECUT_CACHE)
   --json          machine-readable output
 

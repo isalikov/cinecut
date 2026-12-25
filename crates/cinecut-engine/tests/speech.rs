@@ -1,6 +1,7 @@
 //! Using transcripts, with a mock `Transcriber` that returns fixed words (no speech model):
 //! `phrase()`, `CUT_IN_SPEECH`, transcript lines in `watch mode=audio` (source and rendered
-//! timeline), `inspect q=search`, and the behaviour without a backend.
+//! timeline, also where its clips are not transcribed), `inspect q=search`, and the
+//! behaviour without a backend.
 
 #![allow(
     clippy::unwrap_used,
@@ -77,10 +78,16 @@ fn inspect(e: &mut Engine, q: &str, id: Option<&str>, text: Option<&str>) -> cin
 }
 
 fn watch_audio(e: &mut Engine, target: &str) -> String {
+    watch_audio_in(e, target, None)
+}
+
+fn watch_audio_in(e: &mut Engine, target: &str, range: Option<(&str, &str)>) -> String {
     let r = e.watch(
         &WatchReq {
             target: target.into(),
             mode: Some("audio".into()),
+            from: range.map(|r| r.0.into()),
+            to: range.map(|r| r.1.into()),
             ..Default::default()
         },
         &CancelToken::new(),
@@ -120,9 +127,32 @@ fn transcripts_drive_phrase_lint_watch_and_search() {
         watch_audio(&mut e, "blue")
             .contains("transcript: not transcribed yet (inspect q=transcript id=blue)")
     );
-    for id in ["red", "blue"] {
-        assert!(inspect(&mut e, "transcript", Some(id), None).ok);
-    }
+    // The rendered timeline claims no words where nothing of the range was transcribed, and
+    // names only the clips of the range: red has no words after 3 s, blue starts at 4 s.
+    assert!(e.eval("timeline(red, blue)", &EvalOpts::default(), &c).ok);
+    let t = watch_audio(&mut e, "timeline");
+    assert!(
+        t.contains(
+            "transcript of V1: not transcribed: red, blue, so its words are unknown \
+             (inspect q=transcript id=red)"
+        ),
+        "{t}"
+    );
+    assert!(inspect(&mut e, "transcript", Some("red"), None).ok);
+    let t = watch_audio_in(&mut e, "timeline", Some(("3.2s", "4.5s")));
+    assert!(
+        t.contains(
+            "transcript of V1 (mock 1.0; not transcribed: blue): \
+             no words in the transcribed clips of this range"
+        ),
+        "{t}"
+    );
+    let t = watch_audio_in(&mut e, "timeline", Some(("0s", "3s")));
+    assert!(
+        t.contains("transcript of V1 (mock 1.0):\n  00:00.200-00:02.000 One, two three."),
+        "{t}"
+    );
+    assert!(inspect(&mut e, "transcript", Some("blue"), None).ok);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 
     // phrase() picks the spoken words; a trim ending inside "sky" is flagged.

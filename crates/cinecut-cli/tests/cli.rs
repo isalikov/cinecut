@@ -235,6 +235,13 @@ fn doctor_warns_below_minimum_ffmpeg() {
     let current = run(None, true);
     assert_eq!(current.status.code(), Some(0));
     let v: serde_json::Value = serde_json::from_slice(&current.stdout).unwrap();
+    // Cinecut's own version comes first, in the text and in the data.
+    let version = env!("CARGO_PKG_VERSION");
+    assert!(
+        (v["text"].as_str().unwrap()).starts_with(&format!("cinecut {version}\n")),
+        "{v}"
+    );
+    assert_eq!(v["data"]["version"], version, "{v}");
     assert!(!v["text"].as_str().unwrap().contains("WARN"), "{v}");
     assert_ne!(v["data"]["ffmpeg_version_ok"], false, "{v}");
     assert_eq!(v["data"]["ffmpeg_min"], "6.0");

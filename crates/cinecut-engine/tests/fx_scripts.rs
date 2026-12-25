@@ -4,11 +4,13 @@
 //! media needed for these: the effects lie over drawings.
 //!
 //! Every example of the documentation runs here too: the code blocks of the section "Drawings
-//! and effects" of docs/LANGUAGE.md and the indented blocks of `inspect q=spec topic=effects`,
-//! each set on a project of its own (with footage, so FFmpeg is needed). A block whose first
-//! line is `# path.cine` or `<!-- path.svg -->` is a file: all of them are written first. The
-//! other blocks run in order: one with lines `ERR …` holds scripts that must fail with exactly
-//! that first line, any other block is a script that must succeed.
+//! and effects" of docs/LANGUAGE.md, the indented blocks of `inspect q=spec topic=effects` and
+//! the code blocks of docs/EFFECTS.md (with examples/effects.cine as the pack it imports), each
+//! set on a project of its own (with footage, so FFmpeg is needed). A block whose first line is
+//! `# path.cine` or `<!-- path.svg -->` is a file: all of them are written first. The other
+//! blocks run in order: one with lines `ERR …` holds scripts that must fail with exactly that
+//! first line, any other block is a script that must succeed. The scripts of EFFECTS.md each
+//! build the whole edit and must leave no lint warning.
 
 #![allow(
     clippy::unwrap_used,
@@ -18,7 +20,7 @@
 mod common;
 
 use cinecut_engine::fs::FsPolicy;
-use cinecut_engine::{Config, Engine, EvalOpts};
+use cinecut_engine::{Config, Engine, EvalOpts, InspectReq};
 use cinecut_media::CancelToken;
 use std::path::{Path, PathBuf};
 
@@ -154,9 +156,14 @@ fn markdown_blocks(text: &str, title: &str) -> Vec<Vec<String>> {
         .unwrap_or_else(|| panic!("no section '{title}'"));
     let body = &text[start + 1..];
     let end = body[3..].find("\n## ").map_or(body.len(), |i| i + 3);
+    fenced_blocks(&body[..end], title)
+}
+
+/// The fenced code blocks of a Markdown text, each as its lines.
+fn fenced_blocks(text: &str, title: &str) -> Vec<Vec<String>> {
     let mut blocks = Vec::new();
     let mut open: Option<Vec<String>> = None;
-    for line in body[..end].lines() {
+    for line in text.lines() {
         match (&mut open, line.starts_with("```")) {
             (None, true) => open = Some(Vec::new()),
             (Some(_), true) => blocks.extend(open.take()),
@@ -240,8 +247,9 @@ fn file_of(block: &[String]) -> Option<String> {
 }
 
 /// Writes the file blocks, then runs the others in order on the project in `dir`; returns how
-/// many scripts ran.
-fn run_examples(dir: &Path, blocks: &[Vec<String>], doc: &str) -> usize {
+/// many scripts ran. `clean`: each script builds the whole edit (`replace`), and one that runs
+/// must leave no lint warning (`inspect q=lint`, flashes included).
+fn run_examples(dir: &Path, blocks: &[Vec<String>], doc: &str, clean: bool) -> usize {
     for block in blocks {
         if let Some(path) = file_of(block) {
             let target = dir.join(&path);
@@ -250,6 +258,10 @@ fn run_examples(dir: &Path, blocks: &[Vec<String>], doc: &str) -> usize {
         }
     }
     let mut e = engine(dir);
+    let opts = EvalOpts {
+        replace: clean,
+        ..EvalOpts::default()
+    };
     let mut scripts = 0;
     let mut wrong = Vec::new();
     for block in blocks {
@@ -264,7 +276,7 @@ fn run_examples(dir: &Path, blocks: &[Vec<String>], doc: &str) -> usize {
                     continue;
                 };
                 let src = script.join("\n");
-                let r = e.eval(&src, &EvalOpts::default(), &CancelToken::new());
+                let r = e.eval(&src, &opts, &CancelToken::new());
                 let got = r.text.lines().next().unwrap_or_default();
                 if r.ok || got != format!("ERR {want}") {
                     wrong.push(format!("{src}\n  want: ERR {want}\n  got:  {got}"));
@@ -279,9 +291,23 @@ fn run_examples(dir: &Path, blocks: &[Vec<String>], doc: &str) -> usize {
             continue;
         }
         let src = block.join("\n");
-        let r = e.eval(&src, &EvalOpts::default(), &CancelToken::new());
+        let r = e.eval(&src, &opts, &CancelToken::new());
         if !r.ok {
             wrong.push(format!("{src}\n  fails: {}", r.text));
+        } else if clean {
+            let lint = e.inspect(
+                &InspectReq {
+                    q: Some("lint".into()),
+                    ..InspectReq::default()
+                },
+                &CancelToken::new(),
+            );
+            let warnings: Vec<&str> = (lint.text.lines())
+                .filter(|l| l.starts_with("WARN ") || l.starts_with("ERROR "))
+                .collect();
+            if !lint.ok || !warnings.is_empty() {
+                wrong.push(format!("{src}\n  lint: {}", lint.text));
+            }
         }
         scripts += 1;
     }
@@ -300,7 +326,7 @@ fn every_example_of_the_language_reference_runs() {
     };
     let text = include_str!("../../../docs/LANGUAGE.md");
     let blocks = markdown_blocks(text, "Drawings and effects");
-    let scripts = run_examples(&dir, &blocks, "LANGUAGE.md");
+    let scripts = run_examples(&dir, &blocks, "LANGUAGE.md", false);
     assert!(scripts >= 5, "only {scripts} examples");
 }
 
@@ -311,8 +337,42 @@ fn every_example_of_the_effects_topic_runs() {
     };
     let topic = cinecut_lang::topic("effects").expect("the topic effects");
     let blocks = indented_blocks(topic);
-    let scripts = run_examples(&dir, &blocks, "topic effects");
+    let scripts = run_examples(&dir, &blocks, "topic effects", false);
     assert!(scripts >= 3, "only {scripts} examples");
+}
+
+#[test]
+fn every_example_of_the_effects_guide_runs() {
+    let Some(dir) = example_dir("guide") else {
+        return;
+    };
+    // The pack the guide imports is the one in the repository.
+    let pack = include_str!("../../../examples/effects.cine");
+    std::fs::create_dir_all(dir.join("packs")).unwrap();
+    std::fs::write(dir.join("packs/effects.cine"), pack).unwrap();
+    let text = include_str!("../../../docs/EFFECTS.md").replace("\r\n", "\n");
+    let blocks = fenced_blocks(&text, "EFFECTS.md");
+    // Every definition of the pack is used by the script that imports it.
+    let import = (blocks.iter())
+        .find(|b| {
+            b.iter()
+                .any(|l| l.contains("import(\"packs/effects.cine\")"))
+        })
+        .expect("a script of the guide imports packs/effects.cine")
+        .join("\n");
+    let names: Vec<&str> = (pack.lines())
+        .filter_map(|l| l.strip_prefix("effect "))
+        .filter_map(|l| l.split('(').next())
+        .collect();
+    assert!(names.len() >= 4, "the pack defines {names:?}");
+    for name in &names {
+        assert!(
+            import.contains(&format!("{name}(")),
+            "the guide's import script does not use {name}"
+        );
+    }
+    let scripts = run_examples(&dir, &blocks, "EFFECTS.md", true);
+    assert!(scripts >= 10, "only {scripts} examples");
 }
 
 /// The `.cube` file of the example of docs/PROJECT_FORMAT.md.

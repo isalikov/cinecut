@@ -510,9 +510,14 @@ pub(crate) fn apply(f: Func, args: &[Option<V>], cx: &mut Cx) -> Result<V, Strin
             Ok(V::List((from..to).map(|k| V::Num(k as f64)).collect()))
         }
         Func::TextWidth => {
+            // A text with line breaks is as wide as its widest line, so that the width of
+            // join(wrap(...), "\n") is that of the wrapped text.
             let s = text(req(0)?, "text")?;
             let (size, weight, font) = measure_args(args, 1)?;
-            let w = cx.measure(s, size, weight, font.as_deref())?;
+            let mut w: f64 = 0.0;
+            for line in s.split('\n') {
+                w = w.max(cx.measure(line, size, weight, font.as_deref())?);
+            }
             number(w)
         }
         Func::Wrap => {

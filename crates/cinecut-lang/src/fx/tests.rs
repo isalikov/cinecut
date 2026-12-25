@@ -601,6 +601,13 @@ fn texts_and_lists() {
         ("range(5, 2)", "[]"),
         ("text_width(\"abcd\", 10)", "20"),
         ("text_width(\"ab\", 10, weight=700)", "12"),
+        ("text_width(\"ab\\ncdef\\nx\", 10)", "20"),
+        ("text_width(\"abc\\n\", 10)", "15"),
+        ("text_width(\"\", 10)", "0"),
+        (
+            "text_width(join(wrap(\"one two three four\", 40, 10), \"\\n\"), 10)",
+            "35",
+        ),
         (
             "wrap(\"one two three four\", 40, 10)",
             "[\"one two\", \"three\", \"four\"]",
