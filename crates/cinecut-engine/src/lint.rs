@@ -61,6 +61,50 @@ fn text_font<'f>(
     font.ok()
 }
 
+/// The images, fonts and LUTs that shown drawings and effects name. Missing is an error; a
+/// changed image or font a warning (it is drawn as it is now), a changed LUT an error, with the
+/// codes of title fonts and clip LUTs.
+fn drawn_files(p: &Project, out: &mut Vec<Diagnostic>) {
+    use cinecut_core::effect::{FileKind, named_files};
+    for f in named_files(p) {
+        let path = Path::new(&f.path);
+        let font = f
+            .name
+            .as_deref()
+            .map(|n| format!(" ({n})"))
+            .unwrap_or_default();
+        let (missing, changed, what, severity) = match f.kind {
+            FileKind::Image => ("MISSING_IMAGE", "IMAGE_CHANGED", "image", Severity::Warn),
+            FileKind::Font => ("MISSING_FONT", "FONT_CHANGED", "font", Severity::Warn),
+            FileKind::Lut => ("MISSING_LUT", "LUT_CHANGED", "LUT", Severity::Error),
+        };
+        let what = format!("{what} file");
+        if !path.is_file() {
+            out.push(Diagnostic::new(
+                Severity::Error,
+                missing,
+                f.object,
+                format!("{what} '{}'{font} is missing", f.path),
+            ));
+        } else if cinecut_media::probe::fingerprint(path).ok().as_deref() != Some(&f.fingerprint) {
+            let then = if severity == Severity::Warn {
+                "it is drawn as it is now — run the statement again to accept it"
+            } else {
+                "run the statement that names it again to use it as it is now"
+            };
+            out.push(Diagnostic::new(
+                severity,
+                changed,
+                f.object,
+                format!(
+                    "{what} '{}'{font} changed since it was chosen; {then}",
+                    f.path
+                ),
+            ));
+        }
+    }
+}
+
 /// `TEXT_MISSING_GLYPHS` for the characters of `text` the font cannot draw.
 fn missing_glyphs(text: &str, font: &Font, object: &str) -> Option<Diagnostic> {
     let missing = text::missing_glyphs(text, font);
@@ -199,7 +243,8 @@ pub fn lint(
             ));
         }
     }
-    for a in p.assets.values() {
+    // Drawings have no file; the files they name are checked below.
+    for a in p.assets.values().filter(|a| !a.is_drawn()) {
         let path = Path::new(&a.path);
         if !path.is_file() {
             out.push(Diagnostic::new(
@@ -223,6 +268,7 @@ pub fn lint(
             ));
         }
     }
+    drawn_files(p, &mut out);
     let fps = p.settings.fps;
     for placed in p.layout() {
         let PlacedKind::Clip {

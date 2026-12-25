@@ -6,7 +6,9 @@
 
 use crate::ast::{Arg, BinOp, Call, Expr, ExprKind, Program, Span, StmtKind};
 use crate::error::{LangError, suggest};
+use crate::fx::{Bound, FxError, Place};
 use cinecut_core::duck::{DUCK_FADE, Duck};
+use cinecut_core::fx::ImageFile;
 use cinecut_core::look::{Grade, Look, Lut};
 use cinecut_core::project::{
     AUDIO_TRACK, Anchor, Annotation, Asset, Clip, Curve, Ease, Item, Key, MAX_AUDIO_TRACK,
@@ -17,6 +19,8 @@ use cinecut_core::subtitle::{self, SubtitleSource, Subtitles};
 use cinecut_core::text::{FaceChoice, FontFile, Preset, Shadow, TextLook, TextStyle, Weight};
 use cinecut_core::time::{Rate, Speed, Time, div_round};
 use cinecut_core::transcript::{Transcript, find_phrase};
+
+mod effects;
 
 /// The item lists of every audio track.
 fn audio_items(p: &mut Project) -> Vec<&mut Vec<Item>> {
@@ -49,6 +53,54 @@ pub trait Host {
     /// Beat times (source time) of an asset's audio, or `None` when its audio has not been
     /// analyzed (empty: analyzed, no clear pulse).
     fn beats(&mut self, asset: &Asset) -> Option<Vec<Time>>;
+    /// The text of a drawing template or a pack allowed by the filesystem policy: UTF-8, at most
+    /// `kind.max_bytes()`, with one of `kind.extensions()`. `path` is relative to the project
+    /// folder (paths relative to a pack are already joined) or absolute.
+    fn read_text(&mut self, path: &str, kind: TextFile) -> Result<String, String> {
+        let _ = kind;
+        Err(format!(
+            "cannot read '{path}': drawings and packs are not available here"
+        ))
+    }
+    /// A PNG or JPEG picture allowed by the filesystem policy: canonical path, content
+    /// fingerprint and size.
+    fn read_image(&mut self, path: &str) -> Result<ImageFile, String> {
+        Err(format!(
+            "cannot read the image '{path}': images are not available here"
+        ))
+    }
+    /// Everything that would fail when drawing frame `at` of `fx`, without drawing it.
+    fn check_frame(&mut self, fx: &Bound, at: Time) -> Result<(), FxError> {
+        let _ = (fx, at);
+        Err(FxError::new(
+            Place::default(),
+            "drawings cannot be checked here",
+        ))
+    }
+}
+
+/// Which text file [`Host::read_text`] reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextFile {
+    /// The SVG template of a drawing, or of `draw("file.svg")` inside an effect.
+    Drawing,
+    /// A file of effect definitions, read by `import()`.
+    Pack,
+}
+
+impl TextFile {
+    /// The largest file, in bytes.
+    pub fn max_bytes(self) -> usize {
+        cinecut_core::effect::MAX_SOURCE_BYTES
+    }
+
+    /// The extensions it may have, lower case.
+    pub fn extensions(self) -> &'static [&'static str] {
+        match self {
+            TextFile::Drawing => &["svg"],
+            TextFile::Pack => &["cine"],
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -112,7 +164,14 @@ pub const FUNCTIONS: &[&str] = &[
     "beat",
     "start",
     "end",
+    "draw",
+    "image",
+    "font",
+    "import",
 ];
+/// Functions and operations added with drawings and effects: old scripts may use these words as
+/// names of their own values, so they stay allowed as names.
+const NEW_NAMES: &[&str] = &["draw", "image", "font", "import", "remove_effects"];
 pub const PIPE_OPS: &[&str] = &[
     "loudness",
     "trim",
@@ -129,6 +188,7 @@ pub const PIPE_OPS: &[&str] = &[
     "trim_out",
     "grade",
     "lut",
+    "remove_effects",
 ];
 const UNITS: &str = "s, ms, f (timeline frames), min, db, %";
 const MAX_STEPS: usize = 200_000;
@@ -166,6 +226,10 @@ enum Val {
     Seq(String),
     /// A time that follows a V1 clip (`start(c) + 1s`).
     At(Anchor),
+    /// A picture file for a drawing or an effect (`image("logo.png")`).
+    Image(Box<ImageFile>),
+    /// A face of a font file for a drawing or an effect (`font("My.ttf")`).
+    Font(Box<FontFile>),
     Unit,
 }
 
@@ -185,6 +249,8 @@ impl Val {
             Val::Title(_) => "title",
             Val::Seq(_) => "sequence",
             Val::At(_) => "anchor",
+            Val::Image(_) => "image",
+            Val::Font(_) => "font",
             Val::Unit => "nothing",
         }
     }
@@ -195,11 +261,24 @@ pub fn eval_program(
     program: &Program,
     host: &mut dyn Host,
 ) -> Result<Outcome, LangError> {
+    eval_program_in(base, program, "", host)
+}
+
+/// [`eval_program`] with the text of the script, so that errors inside drawings written in it
+/// point at their places in the script.
+pub(crate) fn eval_program_in(
+    base: &Project,
+    program: &Program,
+    src: &str,
+    host: &mut dyn Host,
+) -> Result<Outcome, LangError> {
     let mut ev = Ev {
         p: base.clone(),
         host,
         notes: Vec::new(),
         steps: 0,
+        src,
+        fx: effects::State::default(),
     };
     for stmt in &program.stmts {
         match &stmt.kind {
@@ -214,16 +293,14 @@ pub fn eval_program(
                     ev.notes.push(note);
                 }
             }
-            StmtKind::Effect(_) => {
-                return Err(LangError::new(
-                    stmt.span,
-                    "effect definitions cannot be used in scripts yet",
-                ));
-            }
+            StmtKind::Effect(decl) => ev.define(decl, stmt.span)?,
         }
     }
-    // Items anchored to V1 clips follow them.
+    // Items anchored to V1 clips follow them; drawings no clip uses go, the others follow the
+    // settings.
     ev.p.follow_anchors();
+    ev.p.settle_drawings();
+    ev.check_effects(base)?;
     // Subtitles built from transcripts follow the edit: rebuild them from the final V1.
     if let Some(SubtitleSource::Transcripts { assets }) =
         ev.p.subtitles.as_ref().map(|s| s.source.clone())
@@ -244,6 +321,9 @@ struct Ev<'h> {
     host: &'h mut dyn Host,
     notes: Vec<String>,
     steps: usize,
+    /// The text of the script, when known.
+    src: &'h str,
+    fx: effects::State,
 }
 
 struct Args {
@@ -366,7 +446,8 @@ impl Ev<'_> {
     }
 
     fn check_bindable(&self, name: &str, span: Span) -> Result<(), LangError> {
-        if FUNCTIONS.contains(&name) || PIPE_OPS.contains(&name) || matches!(name, "true" | "false")
+        if (FUNCTIONS.contains(&name) || PIPE_OPS.contains(&name)) && !NEW_NAMES.contains(&name)
+            || matches!(name, "true" | "false")
         {
             return Err(LangError::new(
                 span,
@@ -450,6 +531,12 @@ impl Ev<'_> {
                     "lists cannot be stored in a name; pass the items to timeline() directly",
                 ));
             }
+            Val::Image(_) | Val::Font(_) => {
+                return Err(LangError::new(
+                    span,
+                    "images and fonts cannot be stored in a name; give image(\"…\") or font(\"…\") to draw() or the effect directly",
+                ));
+            }
             Val::Unit => {
                 return Err(LangError::new(
                     span,
@@ -487,7 +574,13 @@ impl Ev<'_> {
             _ => "value".into(),
         };
         match v {
-            Val::Unit | Val::Asset(_) | Val::Ann(_) | Val::Title(_) | Val::Seq(_) => None,
+            Val::Unit
+            | Val::Asset(_)
+            | Val::Ann(_)
+            | Val::Title(_)
+            | Val::Seq(_)
+            | Val::Image(_)
+            | Val::Font(_) => None,
             Val::Time(t) => Some(format!("{label} = {t}")),
             Val::Num(n, _) => Some(format!("{label} = {n}")),
             Val::Str(s) => Some(format!("{label} = \"{s}\"")),
@@ -1190,6 +1283,10 @@ impl Ev<'_> {
                 Ok(Val::Unit)
             }
             "annotate" => self.annotate(a, bind),
+            "draw" => self.draw(call, a),
+            "image" => self.image(a),
+            "font" => self.font(a),
+            "import" => self.import(a),
             "music" => self.music(a, bind),
             "place" => self.place(a, bind),
             "split" => self.split(a),
@@ -1433,6 +1530,7 @@ impl Ev<'_> {
                 ));
                 Ok(Val::Unit)
             }
+            other if self.is_effect(other) => self.effect_clip(call, a),
             other => {
                 let hint = if PIPE_OPS.contains(&other) {
                     format!(" ('{other}' is a pipe operation: write `x | {other}(...)`)")
@@ -1450,7 +1548,25 @@ impl Ev<'_> {
         }
     }
 
+    /// An operation on a clip. One that trims it, or changes where or how fast its source
+    /// plays, starts the clock of its effects again: an effect belongs to the clip.
     fn pipe(&mut self, op: &Call, a: Args) -> Result<Val, LangError> {
+        let before = match a.pos.first() {
+            Some((Val::Clip(c), _)) if !c.clip.fx.is_empty() => {
+                Some((c.clip.src_in, c.clip.src_out, c.clip.speed))
+            }
+            _ => None,
+        };
+        let mut out = self.pipe_op(op, a)?;
+        if let (Some(old), Val::Clip(c)) = (before, &mut out)
+            && (c.clip.src_in, c.clip.src_out, c.clip.speed) != old
+        {
+            c.clip.restart_effects();
+        }
+        Ok(out)
+    }
+
+    fn pipe_op(&mut self, op: &Call, a: Args) -> Result<Val, LangError> {
         let span = op.span;
         let (base, bsp) = a.pos[0].clone();
         // Operations on assets other than trim/shot first take the whole asset as a clip.
@@ -1464,6 +1580,14 @@ impl Ev<'_> {
                 })
             }
             (Val::Clip(c), _) => Some(c.clone()),
+            (Val::Seq(id), name) if self.is_effect(name) => {
+                return Err(LangError::new(
+                    span,
+                    format!(
+                        "effects go on clips, and the sequence '{id}' has no picture of its own: put {name} on its clips, sequence(a | {name}(…), b | {name}(…))"
+                    ),
+                ));
+            }
             (other, _) => {
                 return Err(LangError::new(
                     bsp,
@@ -1761,6 +1885,8 @@ impl Ev<'_> {
                 c.id = None;
                 Ok(Val::Clip(c))
             }
+            "remove_effects" => self.remove_effects(op, cv, &rest),
+            other if self.is_effect(other) => self.use_effect(op, cv, &rest),
             other => {
                 let hint = if FUNCTIONS.contains(&other) {
                     format!(" ('{other}' is a function: call it as {other}(...))")
@@ -2702,6 +2828,8 @@ impl Ev<'_> {
                 if cb.frames(fps) < 1 {
                     return Err(too_short(&b));
                 }
+                ca.restart_effects();
+                cb.restart_effects();
                 self.p.clips.insert(first, ca);
                 self.p.clips.insert(b, cb);
             }
@@ -2710,6 +2838,7 @@ impl Ev<'_> {
                 let ds = c.speed.src(d);
                 c.src_in = c.src_in.saturating_add(ds);
                 c.src_out = c.src_out.saturating_add(ds);
+                c.restart_effects();
                 self.p.clips.insert(first, c);
             }
         }

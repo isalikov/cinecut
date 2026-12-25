@@ -19,18 +19,19 @@ mod value;
 
 pub use error::{FxError, Place};
 
-use crate::ast::{ExprKind, Span, StmtKind};
+use crate::ast::{EffectDecl, Expr, ExprKind, Span, StmtKind};
 use crate::parser::parse_effect;
 use cinecut_core::fx::{FxValue, ImageFile, LutFile};
 use cinecut_core::look::{Grade, Lut};
 use cinecut_core::text::{FaceChoice, FontFile};
 use cinecut_core::time::{Rate, Time};
+pub(crate) use compile::is_reserved;
 use compile::{Compiler, Fail, collect};
 use ir::Inner;
 use run::Cx;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use text::{TextMap, literal_map};
+pub(crate) use text::{TextMap, literal_map};
 use value::V;
 
 /// The files a definition names, by the paths it gives. The caller has read them; see
@@ -141,6 +142,70 @@ pub fn files_of(source: &str) -> Result<FileRefs, FxError> {
             _ => collect(base, &mut refs).map_err(lang)?,
         }
     }
+    Ok(refs)
+}
+
+/// The names a definition uses as layers, operations or functions, with their places in its
+/// text (for the error about effects used inside a definition).
+pub(crate) fn calls_in(def: &EffectDecl) -> Vec<(String, Span)> {
+    fn walk(e: &Expr, out: &mut Vec<(String, Span)>) {
+        match &e.kind {
+            ExprKind::Call(c) => {
+                out.push((c.name.clone(), c.span));
+                for a in &c.args {
+                    walk(&a.value, out);
+                }
+            }
+            ExprKind::Pipe { base, op } => {
+                match &base.kind {
+                    // A layer written as a bare name.
+                    ExprKind::Ident(name) => out.push((name.clone(), base.span)),
+                    _ => walk(base, out),
+                }
+                out.push((op.name.clone(), op.span));
+                for a in &op.args {
+                    walk(&a.value, out);
+                }
+            }
+            ExprKind::List(items) => {
+                for x in items {
+                    walk(x, out);
+                }
+            }
+            ExprKind::Binary { lhs, rhs, .. } => {
+                walk(lhs, out);
+                walk(rhs, out);
+            }
+            ExprKind::Neg(x) | ExprKind::Not(x) => walk(x, out),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for p in &def.params {
+        if let Some((e, _)) = &p.default {
+            walk(e, &mut out);
+        }
+    }
+    for s in &def.body {
+        match &s.kind {
+            StmtKind::Assign { expr, .. } => walk(expr, &mut out),
+            StmtKind::Expr(e) => match &e.kind {
+                ExprKind::Ident(name) => out.push((name.clone(), e.span)),
+                _ => walk(e, &mut out),
+            },
+            StmtKind::Effect(_) => {}
+        }
+    }
+    out
+}
+
+/// [`files_of_drawing`] for a drawing written inline in a script: places by `map`.
+pub(crate) fn files_of_inline(
+    svg: &str,
+    map: &TextMap,
+) -> Result<FileRefs, crate::error::LangError> {
+    let mut refs = FileRefs::default();
+    drawing_refs(svg, map, &mut refs)?;
     Ok(refs)
 }
 
@@ -262,21 +327,31 @@ impl Effect {
         names: &[&str],
         files: &Files,
     ) -> Result<Effect, FxError> {
-        if svg.len() > crate::lexer::MAX_LONG_STRING {
+        Effect::drawing_mapped(svg, None, file, names, files)
+    }
+
+    /// [`Effect::drawing`] with places given by `map` (an inline drawing: places in the script).
+    pub(crate) fn drawing_mapped(
+        svg: &str,
+        map: Option<TextMap>,
+        file: Option<&str>,
+        names: &[&str],
+        files: &Files,
+    ) -> Result<Effect, FxError> {
+        if svg.len() > MAX_SOURCE {
             return Err(FxError::new(
                 Place {
                     file: file.map(String::from),
                     span: Span::new(1, 1),
                 },
                 format!(
-                    "the drawing is {} bytes; the limit is {}",
-                    svg.len(),
-                    crate::lexer::MAX_LONG_STRING
+                    "the drawing is {} bytes; the limit is {MAX_SOURCE}",
+                    svg.len()
                 ),
             ));
         }
         let mut c = Compiler::new(svg, files, file);
-        match c.drawing(svg, file, names) {
+        match c.drawing(svg, map, file, names) {
             Ok(inner) => Ok(Effect(Arc::new(inner))),
             Err(f) => Err(error(c.file_names(), f)),
         }
@@ -436,6 +511,35 @@ pub struct Bound {
 impl Bound {
     pub fn effect(&self) -> &Effect {
         &self.effect
+    }
+
+    /// The picture and font files its frames may use: those its definition and drawing files
+    /// were compiled with, and those among its values (defaults and lists included). Each once,
+    /// in a fixed order: the definition's first, then the values' in parameter order.
+    pub fn files(&self) -> (Vec<ImageFile>, Vec<FontFile>) {
+        fn walk(v: &V, images: &mut Vec<ImageFile>, fonts: &mut Vec<FontFile>) {
+            match v {
+                V::Image(f) if !images.contains(f) => images.push((**f).clone()),
+                V::Font(f) if !fonts.contains(f) => fonts.push((**f).clone()),
+                V::List(items) => {
+                    for x in items.iter() {
+                        walk(x, images, fonts);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (mut images, mut fonts) = (self.effect.0.images.clone(), self.effect.0.fonts.clone());
+        for v in self.values.iter() {
+            walk(v, &mut images, &mut fonts);
+        }
+        (images, fonts)
+    }
+
+    /// The LUT files its frames may use: those of its definition's `lut()` operations, each once,
+    /// in order of first use. Values cannot name LUTs, so they are the same for every binding.
+    pub fn luts(&self) -> &[LutFile] {
+        &self.effect.0.luts
     }
 
     pub fn stage(&self) -> Stage {

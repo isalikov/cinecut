@@ -330,7 +330,7 @@ impl Engine {
             .get(id)
             .ok_or_else(|| format!("no asset '{id}'"))?;
         if a.media.audio.is_none() {
-            return Err(format!("asset '{id}' has no audio stream"));
+            return Err(crate::no_audio(a));
         }
         let (from, mut to) = (
             Time::from_millis(from.millis()),

@@ -2,10 +2,14 @@
 
 use crate::cache::Cache;
 use crate::fs::FsPolicy;
+use crate::fx::{self, Shelf};
+use cinecut_core::fx::ImageFile;
 use cinecut_core::project::Asset;
 use cinecut_core::text::{FaceChoice, FontFile};
 use cinecut_core::time::Time;
 use cinecut_core::transcript::Transcript;
+use cinecut_lang::TextFile;
+use cinecut_lang::fx::{Bound, FxError};
 use cinecut_media::{Backend, CancelToken, probe};
 use std::path::Path;
 
@@ -23,6 +27,8 @@ pub struct EngineHost<'a> {
     pub cancel: &'a CancelToken,
     /// Cache key of the configured transcriber (`None`: no transcripts).
     pub transcript_key: Option<&'a str>,
+    /// Fonts and pictures of drawings, kept by the engine between calls.
+    pub shelf: &'a mut Shelf,
 }
 
 /// Probe (or fetch from cache) an input path that already passed the filesystem policy.
@@ -134,5 +140,28 @@ impl cinecut_lang::Host for EngineHost<'_> {
             .map_err(|e| format!("'{path}' is not a usable .cube LUT: {e}"))?;
         let fingerprint = probe::fingerprint(&p).map_err(|e| e.to_string())?;
         Ok((p.to_string_lossy().into_owned(), fingerprint))
+    }
+
+    fn read_text(&mut self, path: &str, kind: TextFile) -> Result<String, String> {
+        let what = match kind {
+            TextFile::Drawing => "an SVG file",
+            TextFile::Pack => "a file of effects",
+        };
+        fx::read_text(
+            self.fs,
+            self.base,
+            path,
+            kind.max_bytes(),
+            kind.extensions(),
+            what,
+        )
+    }
+
+    fn read_image(&mut self, path: &str) -> Result<ImageFile, String> {
+        fx::read_image(self.fs, self.base, path)
+    }
+
+    fn check_frame(&mut self, bound: &Bound, at: Time) -> Result<(), FxError> {
+        self.shelf.check_frame(self.fs, self.base, bound, at)
     }
 }

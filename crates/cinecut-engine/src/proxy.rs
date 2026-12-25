@@ -10,14 +10,16 @@ use cinecut_media::CancelToken;
 use cinecut_media::proxy::{PROXY_VERSION, make_proxy, proxy_size};
 use std::path::PathBuf;
 
-/// A source is heavy — worth a proxy — above 1920x1080 or above 8 bits per sample.
+/// A source is heavy — worth a proxy — above 1920x1080 or above 8 bits per sample. A drawing
+/// never is: it has no file to decode.
 pub fn is_heavy(a: &Asset) -> bool {
-    a.media.video.as_ref().is_some_and(|v| {
-        v.display_width as u64 * v.display_height as u64 > 1920 * 1080
-            || v.pix_fmt
-                .as_deref()
-                .is_some_and(|f| f.contains("10") || f.contains("12"))
-    })
+    !a.is_drawn()
+        && a.media.video.as_ref().is_some_and(|v| {
+            v.display_width as u64 * v.display_height as u64 > 1920 * 1080
+                || v.pix_fmt
+                    .as_deref()
+                    .is_some_and(|f| f.contains("10") || f.contains("12"))
+        })
 }
 
 impl Engine {
@@ -27,8 +29,11 @@ impl Engine {
             .join(format!("proxy-v{PROXY_VERSION}.mp4"))
     }
 
-    /// The asset's proxy, when it has been built.
+    /// The asset's proxy, when it has been built (never for a drawing).
     pub fn proxy_of(&self, a: &Asset) -> Option<PathBuf> {
+        if a.is_drawn() {
+            return None;
+        }
         let p = self.proxy_file(&a.fingerprint);
         p.is_file().then_some(p)
     }
@@ -42,6 +47,12 @@ impl Engine {
                 p.assets.keys().cloned().collect::<Vec<_>>().join(", ")
             ));
         };
+        if a.is_drawn() {
+            return Reply::err(format!(
+                "ERR '{}' is a drawing: Cinecut draws it at the size of each render, so it needs no proxy",
+                a.id
+            ));
+        }
         let Some(v) = a.media.video.clone() else {
             return Reply::err(format!("ERR '{}' has no video", a.id));
         };

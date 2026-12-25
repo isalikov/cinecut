@@ -6,7 +6,8 @@ use super::text::TextMap;
 use super::value::V;
 use super::{Kind, Param};
 use crate::ast::{BinOp, Span};
-use cinecut_core::fx::LutFile;
+use cinecut_core::fx::{ImageFile, LutFile};
+use cinecut_core::text::FontFile;
 use std::sync::Arc;
 
 /// A place: a file of the effect (0: the definition, or the drawing of `Effect::drawing`) and a
@@ -133,4 +134,9 @@ pub(crate) struct Inner {
     pub uses_picture: bool,
     /// File names by [`Pos::file`]; `None`: the definition itself.
     pub files: Vec<Option<String>>,
+    /// The pictures and fonts its `image()` and `font()` name, each once.
+    pub images: Vec<ImageFile>,
+    pub fonts: Vec<FontFile>,
+    /// The LUT files of its `lut()` operations, each once, in order of first use.
+    pub luts: Vec<LutFile>,
 }

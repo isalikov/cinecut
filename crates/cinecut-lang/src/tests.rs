@@ -1,10 +1,14 @@
 use super::*;
+use crate::fx::{Bound, FxError, LayerKind, TextMeasure};
+use cinecut_core::effect::{DrawingSource, EffectPart};
+use cinecut_core::fx::{FxValue, ImageFile};
 use cinecut_core::project::{
     Asset, AudioInfo, Item, MediaInfo, PlacedKind, Scalar, TrackKind, TransitionKind, VideoInfo,
 };
 use cinecut_core::text::{FaceChoice, FontFile};
 use cinecut_core::time::{Rate, Time};
 use cinecut_core::validate;
+use std::collections::BTreeMap;
 
 struct FakeHost {
     imports: usize,
@@ -150,6 +154,45 @@ impl Host for FakeHost {
         }
     }
 
+    fn read_text(&mut self, path: &str, kind: TextFile) -> Result<String, String> {
+        let ext = path.rsplit('.').next().unwrap_or("");
+        if !kind.extensions().contains(&ext) {
+            return Err(format!("'{path}' is not a .{} file", kind.extensions()[0]));
+        }
+        TEXTS
+            .iter()
+            .find(|(p, _)| *p == path)
+            .map(|(_, t)| t.to_string())
+            .ok_or_else(|| format!("cannot read '{path}': no such file"))
+    }
+
+    fn read_image(&mut self, path: &str) -> Result<ImageFile, String> {
+        match path {
+            "logo.png" | "packs/logo.png" => Ok(ImageFile {
+                path: format!("/media/{path}"),
+                fingerprint: format!("fp-{path}"),
+                width: 64,
+                height: 32,
+            }),
+            _ => Err(format!("cannot read the image '{path}'")),
+        }
+    }
+
+    /// Computes the frame; a `<script>` element stands for what the renderer refuses.
+    fn check_frame(&mut self, fx: &Bound, at: Time) -> Result<(), FxError> {
+        for layer in fx.frame(at, &Mono)? {
+            if let LayerKind::Drawing(d) = &layer.kind
+                && let Some(i) = d.svg.find("<script")
+            {
+                return Err(FxError::new(
+                    d.locate(i),
+                    "the element <script> cannot be drawn",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn shots(&mut self, _asset: &Asset) -> Option<Vec<(Time, Time)>> {
         self.analyzed.then(|| {
             vec![
@@ -160,6 +203,42 @@ impl Host for FakeHost {
         })
     }
 }
+
+/// Half the size per character.
+struct Mono;
+
+impl TextMeasure for Mono {
+    fn width(&self, text: &str, size: f64, _: u16, _: Option<&FontFile>) -> Result<f64, String> {
+        Ok(text.chars().count() as f64 * size * 0.5)
+    }
+}
+
+/// Files the fake host can read.
+const TEXTS: &[(&str, &str)] = &[
+    (
+        "cards/title.svg",
+        "<svg>\n  <text>{title}</text>\n  <image href=\"{image(\"logo.png\")}\"/>\n</svg>",
+    ),
+    ("cards/bad.svg", "<svg>\n  <text>{titl}</text>\n</svg>"),
+    (
+        "packs/news.cine",
+        "# News graphics\neffect strap(name=\"\") {\n  draw(\"cards/lower.svg\", who=name)\n}\n\neffect tint(k=0.5) {\n  picture | grade(saturation=k)\n}\n",
+    ),
+    (
+        "packs/cards/lower.svg",
+        "<svg><text>{upper(who)}</text>{image(\"logo.png\")}</svg>",
+    ),
+    ("packs/bad.cine", "effect a() { picture }\nx = 1\n"),
+    ("packs/nested.cine", "import(\"packs/news.cine\")\n"),
+    (
+        "packs/broken.cine",
+        "effect a() {\n  picture | opacity(\n}\n",
+    ),
+    (
+        "packs/wrong.cine",
+        "\n\neffect wobble() {\n  picture | opacity(nope)\n}\n",
+    ),
+];
 
 fn run(src: &str) -> Result<Outcome, String> {
     eval_source(&Project::new("t"), src, &mut FakeHost::new())
@@ -1798,4 +1877,483 @@ fn long_chains_need_no_deep_stack() {
     let src = format!("x = 1{}+\"a\"\n", "+1".repeat(1_000));
     let e = run_small_stack(src).unwrap_err();
     assert!(e.starts_with("line 1:2006:"), "{e}");
+}
+
+#[test]
+fn hosts_without_drawings_say_so() {
+    struct Bare;
+    impl Host for Bare {
+        fn import(&mut self, path: &str) -> Result<Asset, String> {
+            Err(path.to_string())
+        }
+        fn shots(&mut self, _: &Asset) -> Option<Vec<(Time, Time)>> {
+            None
+        }
+        fn transcript(&mut self, _: &Asset) -> Option<cinecut_core::transcript::Transcript> {
+            None
+        }
+        fn read_subtitles(&mut self, path: &str) -> Result<(String, String), String> {
+            Err(path.to_string())
+        }
+        fn read_lut(&mut self, path: &str) -> Result<(String, String), String> {
+            Err(path.to_string())
+        }
+        fn read_font(&mut self, path: &str, _: Option<&FaceChoice>) -> Result<FontFile, String> {
+            Err(path.to_string())
+        }
+        fn beats(&mut self, _: &Asset) -> Option<Vec<Time>> {
+            None
+        }
+    }
+    let mut h = Bare;
+    assert_eq!(
+        h.read_text("a.svg", TextFile::Drawing).unwrap_err(),
+        "cannot read 'a.svg': drawings and packs are not available here"
+    );
+    assert!(h.read_image("a.png").is_err());
+    assert_eq!(TextFile::Pack.extensions(), ["cine"]);
+    assert_eq!(TextFile::Drawing.max_bytes(), 256 * 1024);
+}
+
+// ---- drawings and effects ----
+
+/// The first line of an error: its place and message.
+fn first_err(src: &str) -> String {
+    match run(src) {
+        Ok(_) => panic!("no error: {src}"),
+        Err(e) => e.lines().next().unwrap_or_default().to_string(),
+    }
+}
+
+fn run_on(base: &Project, src: &str) -> Result<Outcome, String> {
+    eval_source(base, src, &mut FakeHost::new())
+}
+
+const CARD: &str = r#"project(fps=25, size=(1920,1080))
+talk = load("talk.mp4")
+card = draw("""<svg viewBox="0 0 {w} {h}"><text>{title}</text></svg>""", dur=3s, title="Day two")
+opening = talk | trim(0s, 4s)
+timeline(card, opening)
+"#;
+
+#[test]
+fn draw_makes_a_silent_clip_over_a_new_drawing() {
+    let p = run(CARD).unwrap().project;
+    let card = &p.clips["card"];
+    assert_eq!(card.asset, "d1");
+    assert_eq!(
+        (card.src_in, card.src_out),
+        (Time::ZERO, Time::from_secs(3))
+    );
+    let a = &p.assets["d1"];
+    assert!(a.is_drawn() && a.path.is_empty() && a.media.audio.is_none());
+    let d = a.drawing.as_deref().unwrap();
+    assert_eq!(
+        d.args,
+        BTreeMap::from([("title".to_string(), FxValue::Text("Day two".into()))])
+    );
+    let DrawingSource::Svg {
+        text,
+        file,
+        images,
+        fonts,
+    } = &d.source
+    else {
+        panic!("{d:?}")
+    };
+    assert!(text.starts_with("<svg viewBox=\"0 0 {w} {h}\">"));
+    assert!(file.is_none() && images.is_empty() && fonts.is_empty());
+    assert!(!validate::has_errors(&validate::validate(&p)));
+    assert_eq!(p.version, 2);
+    // The script once more on its result changes nothing; from scratch it gives the same bytes.
+    assert_eq!(run_on(&p, CARD).unwrap().project.to_json(), p.to_json());
+    assert_eq!(run(CARD).unwrap().project.to_json(), p.to_json());
+    // A drawing no clip uses is not kept.
+    let p = run_on(&p, "card = talk | trim(0s, 1s)\ntimeline(card)\n")
+        .unwrap()
+        .project;
+    assert!(!p.assets.contains_key("d1"));
+    assert_eq!(p.version, 1);
+}
+
+#[test]
+fn drawings_from_files_bring_their_images() {
+    let p = run("card = draw(\"cards/title.svg\", dur=2s, title=\"Ann\")\ntimeline(card)\n")
+        .unwrap()
+        .project;
+    let d = p.assets["d1"].drawing.as_deref().unwrap();
+    let DrawingSource::Svg { file, images, .. } = &d.source else {
+        panic!("{d:?}")
+    };
+    assert_eq!(file.as_deref(), Some("cards/title.svg"));
+    assert_eq!(images["logo.png"].path, "/media/logo.png");
+    assert_eq!(d.label(), "cards/title.svg");
+    // Images as values.
+    let p = run(
+        "card = draw(\"\"\"<svg><image href=\"{logo}\"/></svg>\"\"\", dur=1s, logo=image(\"logo.png\"))\ntimeline(card)\n",
+    )
+    .unwrap()
+    .project;
+    let d = p.assets["d1"].drawing.as_deref().unwrap();
+    assert!(matches!(&d.args["logo"], FxValue::Image(f) if f.path == "/media/logo.png"));
+}
+
+#[test]
+fn drawing_errors_point_into_the_script() {
+    for (src, want) in [
+        (
+            "c = draw(\"<svg/>\")",
+            "line 1:5: draw() needs dur=, the length of the clip, e.g. dur=3s",
+        ),
+        (
+            "c = draw(dur=1s)",
+            "line 1:5: draw() needs the drawing: inline SVG that starts with '<', or the path of an SVG file: draw(\"card.svg\", dur=3s, title=\"Day two\")",
+        ),
+        (
+            "c = draw(\"<svg/>\", dur=0s)",
+            "line 1:20: dur= must be at least one frame",
+        ),
+        (
+            "c = draw(\"\"\"<svg>\n  <text>{titel}</text></svg>\"\"\", dur=1s, title=\"x\")",
+            "line 2:10: unknown name 'titel' (did you mean 'title'?)",
+        ),
+        (
+            "c = draw(\"<svg a=\\\"1\\\">{t + titel}</svg>\", dur=1s, title=\"x\")",
+            "line 1:29: unknown name 'titel' (did you mean 'title'?)",
+        ),
+        (
+            "c = draw(\"cards/bad.svg\", dur=1s)",
+            "line 1:10: cards/bad.svg line 2:10: unknown name 'titl'",
+        ),
+        (
+            "c = draw(\"missing.svg\", dur=1s)",
+            "line 1:10: cannot read 'missing.svg': no such file",
+        ),
+        (
+            "c = draw(\"<svg/>\", dur=1s, title=\"x\")",
+            "line 1:28: draw(): the drawing does not use 'title'",
+        ),
+        (
+            "t = load(\"talk.mp4\")\nc = draw(\"<svg>{x}</svg>\", dur=1s, x=t)",
+            "line 2:36: x takes numbers, times, texts, booleans, lists, image(\"…\") and font(\"…\"), got a asset",
+        ),
+        (
+            "c = draw(\"<svg>{image(\\\"nope.png\\\")}</svg>\", dur=1s)",
+            "line 1:25: cannot read the image 'nope.png'",
+        ),
+        (
+            "x = image(\"logo.png\")",
+            "line 1:5: images and fonts cannot be stored in a name; give image(\"…\") or font(\"…\") to draw() or the effect directly",
+        ),
+        (
+            "c = draw(\"\"\"<svg>\n<script/></svg>\"\"\", dur=1s)\ntimeline(c)",
+            "line 1:5: the drawing d1 (inline SVG), frame 0: line 2:1: the element <script> cannot be drawn",
+        ),
+    ] {
+        assert_eq!(first_err(src), want, "{src}");
+    }
+}
+
+const VIEWFINDER: &str = r#"talk = load("talk.mp4")
+effect viewfinder(label="REC") {
+  picture | grade(saturation=0)
+  draw("""<svg><text>{label} {timecode(t)}</text></svg>""")
+}
+aside = talk | trim(2s, 5s) | viewfinder(label="CAM")
+timeline(aside)
+"#;
+
+#[test]
+fn effects_are_defined_and_put_on_clips() {
+    let p = run(VIEWFINDER).unwrap().project;
+    let def = &p.effects["viewfinder"];
+    assert!(
+        def.source
+            .starts_with("effect viewfinder(label=\"REC\") {\n")
+    );
+    assert!(def.source.ends_with("</svg>\"\"\")\n}"));
+    assert_eq!(
+        p.clips["aside"].fx,
+        vec![cinecut_core::effect::EffectUse::new(
+            "viewfinder",
+            BTreeMap::from([("label".to_string(), FxValue::Text("CAM".into()))])
+        )]
+    );
+    assert!(!validate::has_errors(&validate::validate(&p)));
+    assert_eq!(p.version, 2);
+    // A second definition replaces the first everywhere; uses that still fit stay.
+    let q = run_on(
+        &p,
+        "effect viewfinder(label=\"REC\", k=1) {\n  picture | opacity(k)\n  draw(\"\"\"<svg>{label}</svg>\"\"\")\n}\n",
+    )
+    .unwrap()
+    .project;
+    assert!(q.effects["viewfinder"].source.contains("opacity(k)"));
+    assert_eq!(q.clips["aside"].fx, p.clips["aside"].fx);
+    // Uses that no longer fit stop the run, at the definition.
+    assert_eq!(
+        run_on(&p, "effect viewfinder(text=\"REC\") {\n  picture\n  draw(\"\"\"<svg>{text}</svg>\"\"\")\n}\n")
+            .unwrap_err()
+            .lines()
+            .next()
+            .unwrap(),
+        "line 1:1: viewfinder on clip 'aside': viewfinder has no parameter 'label'; it takes text"
+    );
+    // Taking effects off.
+    let q = run_on(&p, "aside = aside | remove_effects()\n")
+        .unwrap()
+        .project;
+    assert!(q.clips["aside"].fx.is_empty());
+    let q = run_on(&p, "aside = aside | remove_effects(\"viewfinder\")\n")
+        .unwrap()
+        .project;
+    assert!(q.clips["aside"].fx.is_empty());
+    assert_eq!(
+        run_on(&p, "aside = aside | remove_effects(\"glow\")\n")
+            .unwrap_err()
+            .lines()
+            .next()
+            .unwrap(),
+        "line 1:32: the clip has no effect 'glow'; it has viewfinder"
+    );
+}
+
+#[test]
+fn effect_errors_say_what_to_do() {
+    let with = |rest: &str| format!("{VIEWFINDER}{rest}");
+    let card = "effect card(text=\"x\") {\n  draw(\"\"\"<svg>{text}</svg>\"\"\")\n}\n";
+    for (src, want) in [
+        (
+            with("x = talk | viewfinder(lable=\"a\")"),
+            "line 8:23: viewfinder(): viewfinder has no parameter 'lable' (did you mean 'label'?); it takes label",
+        ),
+        (
+            with("x = talk | viewfinder(label=3)"),
+            "line 8:23: viewfinder(): label takes a text, got a number",
+        ),
+        (
+            with("x = talk | viewfinder(\"a\", \"b\")"),
+            "line 8:28: viewfinder() takes at most 1 positional argument(s): label",
+        ),
+        (
+            with("x = talk | viewfinder(\"a\", label=\"b\")"),
+            "line 8:28: viewfinder(): 'label' is given twice",
+        ),
+        (
+            with("x = viewfinder(dur=2s)"),
+            "line 8:5: effect viewfinder treats a picture: put it on a clip, clip | viewfinder(…)",
+        ),
+        (
+            with("s = sequence(aside)\nx = s | viewfinder()"),
+            "line 9:9: effects go on clips, and the sequence 's' has no picture of its own: put viewfinder on its clips, sequence(a | viewfinder(…), b | viewfinder(…))",
+        ),
+        (
+            with("song = load(\"song.mp3\")\nx = song | viewfinder()"),
+            "line 9:12: effect viewfinder treats a picture, and 'song' is sound only: put it on a clip with a picture",
+        ),
+        (
+            with(&format!("x = talk{}", " | viewfinder()".repeat(9))),
+            "line 8:132: a clip takes at most 8 effects",
+        ),
+        (
+            format!("talk = load(\"talk.mp4\")\n{card}x = talk | card()"),
+            "line 5:12: effect card draws without a picture: use it as a clip of its own, card(…, dur=3s)",
+        ),
+        (
+            format!("{card}x = card()"),
+            "line 4:5: card() needs dur=, the length of the clip, e.g. dur=3s",
+        ),
+        (
+            "effect trim() { picture }".to_string(),
+            "line 1:8: 'trim' is a function or an operation of Cine-Pipe; give the effect another name",
+        ),
+        (
+            "effect blink() { picture }".to_string(),
+            "line 1:8: 'blink' is a word, a name or a function of the language of effects; give the effect another name",
+        ),
+        (
+            "effect w() { picture }".to_string(),
+            "line 1:8: 'w' is a word, a name or a function of the language of effects; give the effect another name",
+        ),
+        (
+            "effect import() { picture }".to_string(),
+            "line 1:8: 'import' is a function or an operation of Cine-Pipe; give the effect another name",
+        ),
+        (
+            "effect a() { picture }\neffect b() {\n  picture | a()\n}".to_string(),
+            "line 3:13: 'a' is an effect: a definition cannot use effects, also not itself; combine them on the clip: clip | b() | a()",
+        ),
+        (
+            "effect b() {\n  picture\n  b()\n}".to_string(),
+            "line 3:3: 'b' is an effect: a definition cannot use effects, also not itself; combine them on the clip: clip | b() | b()",
+        ),
+        (
+            "x = 1\n  effect b(k) {\n    picture | opacity(kk)\n  }".to_string(),
+            "line 3:23: unknown name 'kk'",
+        ),
+        (
+            "effect b() {\n  draw(\"cards/bad.svg\")\n}".to_string(),
+            "line 1:1: cards/bad.svg line 2:10: unknown name 'titl'",
+        ),
+        (
+            "effect b() {\n  draw(\"cards/none.svg\")\n}".to_string(),
+            "line 1:1: effect b: cannot read 'cards/none.svg': no such file",
+        ),
+        (
+            with(
+                "effect flash() {\n  picture | grade(saturation=p * 8)\n}\nx = aside | flash()\ntimeline(x)",
+            ),
+            "line 11:13: flash on clip 'x', frame 45: line 9:19: grade: saturation 4.0449 is outside 0..4",
+        ),
+    ] {
+        assert_eq!(first_err(&src), want, "{src}");
+    }
+}
+
+#[test]
+fn effects_as_clips_and_packs() {
+    let p = run("import(\"packs/news.cine\")\nl = strap(name=\"Ann\", dur=2s)\ntimeline(l)\n")
+        .unwrap()
+        .project;
+    let def = &p.effects["strap"];
+    assert_eq!(
+        def.drawings.keys().collect::<Vec<_>>(),
+        vec!["cards/lower.svg"]
+    );
+    assert_eq!(def.images["logo.png"].path, "/media/packs/logo.png");
+    assert!(p.effects.contains_key("tint"));
+    let d = p.assets[&p.clips["l"].asset].drawing.as_deref().unwrap();
+    assert_eq!(d.effect(), Some("strap"));
+    assert_eq!(d.args["name"], FxValue::Text("Ann".into()));
+    assert!(!validate::has_errors(&validate::validate(&p)));
+    for (src, want) in [
+        (
+            "import(\"packs/bad.cine\")",
+            "line 1:1: packs/bad.cine line 2:1: a pack holds effect definitions and comments, nothing else",
+        ),
+        (
+            "import(\"packs/nested.cine\")",
+            "line 1:1: packs/nested.cine line 1:1: imports do not nest: import the other pack from the script",
+        ),
+        (
+            "import(\"packs/broken.cine\")",
+            "line 1:1: packs/broken.cine line 3:1: expected a value, found '}'",
+        ),
+        (
+            "import(\"packs/wrong.cine\")",
+            "line 1:1: packs/wrong.cine line 4:21: unknown name 'nope'",
+        ),
+        (
+            "import(\"packs/none.cine\")",
+            "line 1:8: cannot read 'packs/none.cine': no such file",
+        ),
+        (
+            "import(\"cards/title.svg\")",
+            "line 1:8: 'cards/title.svg' is not a .cine file",
+        ),
+    ] {
+        assert_eq!(first_err(src), want, "{src}");
+    }
+}
+
+#[test]
+fn effects_keep_their_clock_on_split_and_restart_on_trims() {
+    let p = run(&format!("{VIEWFINDER}split(aside, at=1s)\n"))
+        .unwrap()
+        .project;
+    let part = |p: &Project, id: &str| p.clips[id].fx[0].part;
+    let total = Time::from_secs(3);
+    assert_eq!(
+        part(&p, "aside_a"),
+        Some(EffectPart {
+            offset: Time::ZERO,
+            total
+        })
+    );
+    assert_eq!(
+        part(&p, "aside_b"),
+        Some(EffectPart {
+            offset: Time::from_secs(1),
+            total
+        })
+    );
+    for script in [
+        "aside_b = aside_b | trim_in(0.5s)\n",
+        "aside_b = aside_b | trim(0s, 1s)\n",
+        "aside_b = aside_b | speed(2)\n",
+        "slip(aside_b, by=0.5s)\n",
+        "roll(aside_a, aside_b, by=-0.5s)\n",
+    ] {
+        let q = run_on(&p, script).unwrap().project;
+        assert_eq!(part(&q, "aside_b"), None, "{script}");
+    }
+    // Other operations keep the clock.
+    let q = run_on(&p, "aside_b = aside_b | fade_in(0.2s)\n")
+        .unwrap()
+        .project;
+    assert_eq!(part(&q, "aside_b"), part(&p, "aside_b"));
+}
+
+#[test]
+fn scripts_without_effects_do_not_change() {
+    // Old words stay free as names, and nothing about drawings is written.
+    let p = run("image = load(\"talk.mp4\")\ndraw = image | trim(0s, 2s)\ntimeline(draw)\n")
+        .unwrap()
+        .project;
+    assert_eq!(p.version, 1);
+    assert!(p.effects.is_empty());
+    assert!(!p.to_json().contains("effects"));
+}
+
+#[test]
+fn drawn_clips_go_wherever_clips_go() {
+    let src = format!(
+        "{VIEWFINDER}badge = place(draw(\"<svg/>\", dur=2s) | transform(scale=0.2) | viewfinder(), at=1s)\noutro = draw(\"<svg><text>end</text></svg>\", dur=1s)\ntimeline(aside, outro)\n"
+    );
+    let p = run(&src).unwrap().project;
+    let badge = &p.clips["badge"];
+    assert!(p.assets[&badge.asset].is_drawn());
+    assert_eq!(badge.fx.len(), 1);
+    assert!(badge.transform.is_some());
+    assert_eq!(p.timeline.tracks.len(), 2);
+    let v1 = &p.timeline.tracks[0].items;
+    assert_eq!(v1.len(), 2);
+    assert!(!validate::has_errors(&validate::validate(&p)));
+    // The same script gives the same bytes from scratch and on its own result.
+    assert_eq!(run(&src).unwrap().project.to_json(), p.to_json());
+    assert_eq!(run_on(&p, &src).unwrap().project.to_json(), p.to_json());
+}
+
+#[test]
+fn fonts_as_values_and_names_apart_from_clips() {
+    let src = r#"talk = load("talk.mp4")
+effect talk(face=font("one.ttf"), title="") {
+  picture
+  draw("""<svg><text font-family="{face}">{title}</text></svg>""")
+}
+a = talk | talk(face=font("many.ttc", face="Medium"), title="x")
+b = talk | talk(face=font("many.ttc", face=2))
+timeline(a, b)
+"#;
+    let p = run(src).unwrap().project;
+    assert_eq!(p.effects["talk"].fonts.len(), 1);
+    let face = |id: &str| match &p.clips[id].fx[0].args["face"] {
+        FxValue::Font(f) => (f.name.clone(), f.face),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(face("a"), ("Many Medium".to_string(), 2));
+    assert_eq!(face("b"), face("a"));
+    assert!(p.assets["talk"].path.ends_with("talk.mp4"));
+    for (src, want) in [
+        (
+            "c = draw(\"<svg/>\", dur=1s, f=font(\"one.ttf\", face=1.5))",
+            "line 1:46: face must be a name (\"Medium\") or the number of the face, from 0",
+        ),
+        (
+            "c = draw(\"<svg/>\", dur=1s, f=font(\"none.ttf\"))",
+            "line 1:35: cannot use font 'none.ttf' face None",
+        ),
+    ] {
+        assert_eq!(first_err(src), want, "{src}");
+    }
 }

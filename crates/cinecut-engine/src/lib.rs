@@ -8,6 +8,7 @@
 pub mod cache;
 mod duck;
 pub mod fs;
+pub mod fx;
 pub mod hearing;
 pub mod history;
 pub mod host;
@@ -112,7 +113,7 @@ impl Default for EvalOpts {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct InspectReq {
-    /// status | assets | asset | timeline | clips | annotations | lint | spec | doctor
+    /// status | assets | asset | timeline | clips | annotations | effects | lint | spec | doctor
     pub q: Option<String>,
     pub id: Option<String>,
     pub tag: Option<String>,
@@ -165,6 +166,12 @@ pub struct Engine {
     history_cap: u64,
     /// FFmpeg inputs per render run; longer timelines render in parts.
     render_inputs: usize,
+    /// Size cap of the preview part cache (`PART_CACHE_BYTES` unless a test lowers it).
+    part_cache_bytes: u64,
+    /// Fonts and pictures of drawings and effects, kept between calls.
+    shelf: fx::Shelf,
+    /// Effect definitions compiled once.
+    compiled: fx::Compiled,
 }
 
 const PROJECT_EXTS: &[&str] = &["cinecut", "json"];
@@ -259,6 +266,9 @@ impl Engine {
             transcriber_err,
             history_cap: history::HISTORY_MAX_BYTES,
             render_inputs: default_render_inputs(),
+            part_cache_bytes: PART_CACHE_BYTES,
+            shelf: fx::Shelf::new(),
+            compiled: fx::Compiled::default(),
         };
         if opened {
             // `tx status` shows what came back (undo/redo depth, checkpoints).
@@ -318,12 +328,21 @@ impl Engine {
             transcriber_err: self.transcriber_err.clone(),
             history_cap: self.history_cap,
             render_inputs: self.render_inputs,
+            part_cache_bytes: self.part_cache_bytes,
+            shelf: self.shelf.clone(),
+            compiled: self.compiled.clone(),
         }
     }
 
     /// Inputs per FFmpeg run before a render is split into parts (tests lower it).
     pub fn set_render_input_limit(&mut self, inputs: usize) {
         self.render_inputs = inputs.max(1);
+    }
+
+    /// Size cap of the preview part cache, above which the least recently used parts are
+    /// removed (tests lower it).
+    pub fn set_part_cache_limit(&mut self, bytes: u64) {
+        self.part_cache_bytes = bytes;
     }
 
     /// The plans of a render: the whole range and its parts (one part when it fits one run),
@@ -430,6 +449,7 @@ impl Engine {
                 cache: &self.cache,
                 cancel,
                 transcript_key: self.transcriber.as_ref().map(|t| t.key()),
+                shelf: &mut self.shelf,
             };
             cinecut_lang::eval_source(&base, code, &mut host)
         };
@@ -781,7 +801,8 @@ impl Engine {
                 .filter(|n| n.asset == asset)
                 .collect()
         }
-        for (id, a) in &p.assets {
+        // Drawings are not files: other projects cannot share notes about them.
+        for (id, a) in p.assets.iter().filter(|(_, a)| !a.is_drawn()) {
             if notes_of(before, id) == notes_of(p, id) && before.assets.get(id) == Some(a) {
                 continue;
             }
@@ -870,13 +891,19 @@ impl Engine {
             .loudness
             .map(|l| format!(", loudness target {l} LUFS"))
             .unwrap_or_default();
+        let drawn = p.assets.values().filter(|a| a.is_drawn()).count();
+        let drawings = match drawn {
+            0 => String::new(),
+            1 => ", 1 drawing".into(),
+            n => format!(", {n} drawings"),
+        };
         format!(
-            "'{}' {}x{} @{}fps{loud}: {} assets, {} clips, {} timeline items ({}){}, {} annotations",
+            "'{}' {}x{} @{}fps{loud}: {} assets{drawings}, {} clips, {} timeline items ({}){}, {} annotations",
             p.name,
             p.settings.width,
             p.settings.height,
             p.settings.fps,
-            p.assets.len(),
+            p.assets.len() - drawn,
             p.clips.len(),
             p.main_track().items.len(),
             p.duration().clock_short(),
@@ -960,6 +987,7 @@ impl Engine {
                     .project()
                     .assets
                     .values()
+                    .filter(|a| !a.is_drawn())
                     .map(|a| PathBuf::from(&a.path))
                     .collect();
                 match self.fs.output(&self.base_dir, o, &["mp4"], &protected) {
@@ -1068,8 +1096,9 @@ impl Engine {
         ))
     }
 
-    /// The project state, the range, and any font file whose content is no longer the one the
-    /// project recorded (`FONT_CHANGED` is a warning, so such a preview is rendered).
+    /// The project state, the range, and any font or image file whose content is no longer the
+    /// one the project recorded (`FONT_CHANGED` and `IMAGE_CHANGED` are warnings, so such a
+    /// preview is rendered).
     fn preview_key(&self, range: Option<(i64, i64)>) -> String {
         let p = self.project();
         let mut key = p.content_id();
@@ -1084,7 +1113,18 @@ impl Engine {
             .filter_map(|s| s.look.font.as_ref())
             .map(|f| (f.path.as_str(), f.fingerprint.as_str()))
             .collect();
-        for (path, chosen) in fonts {
+        let drawn = cinecut_core::effect::named_files(p);
+        let drawn = drawn
+            .iter()
+            .filter(|f| f.kind != cinecut_core::effect::FileKind::Lut)
+            .map(|f| (f.path.as_str(), f.fingerprint.as_str()));
+        let files: std::collections::BTreeSet<(&str, &str)> =
+            fonts.into_iter().chain(drawn).collect();
+        // Pictures drawn by Cinecut are drawn by its renderer: a new one draws them anew.
+        if p.clips.values().any(|c| p.is_painted(c)) {
+            key.push_str(&format!("d{}", cinecut_effects::RENDERER_VERSION));
+        }
+        for (path, chosen) in files {
             match cinecut_media::probe::fingerprint(Path::new(path)) {
                 Ok(now) if now != chosen => key.push_str(&format!("f{now}")),
                 _ => {}
@@ -1114,8 +1154,9 @@ impl Engine {
                 .collect();
             return Err(format!("timeline has errors:\n{}", lines.join("\n")));
         }
-        let cache = (profile == Profile::Preview)
-            .then(|| render::PartCache::new(self.cache.root().join("parts"), PART_CACHE_BYTES));
+        let cache = (profile == Profile::Preview).then(|| {
+            render::PartCache::new(self.cache.root().join("parts"), self.part_cache_bytes)
+        });
         let backend = self.need_backend()?;
         let target = snapshot.settings.loudness;
         // A run that runs out of threads or memory (many heavy inputs) is planned again with
@@ -1308,6 +1349,10 @@ impl Engine {
             "assets" => {
                 let mut lines = Vec::new();
                 for a in p.assets.values().skip(offset).take(limit) {
+                    if a.is_drawn() {
+                        lines.push(asset_line(a));
+                        continue;
+                    }
                     let analyzed = match (
                         self.cache.video(&a.fingerprint),
                         self.cache.audio(&a.fingerprint),
@@ -1542,7 +1587,7 @@ impl Engine {
                 // Notes other projects wrote about the same files (by fingerprint).
                 let key = self.library_key();
                 let mut library: Vec<String> = Vec::new();
-                for (aid, a) in &p.assets {
+                for (aid, a) in p.assets.iter().filter(|(_, a)| !a.is_drawn()) {
                     if req.id.as_deref().is_some_and(|id| id != aid) {
                         continue;
                     }
@@ -1656,8 +1701,9 @@ impl Engine {
             "transcript" => self.inspect_transcript(req, cancel),
             "search" => self.inspect_search(req),
             "proxy" => self.inspect_proxy(req.id.as_deref(), cancel),
+            "effects" => self.inspect_effects(req),
             other => Reply::err(format!(
-                "ERR unknown query '{other}' (status, assets, asset, timeline, annotations, transcript, search, proxy, lint, spec, doctor)"
+                "ERR unknown query '{other}' (status, assets, asset, timeline, annotations, transcript, search, proxy, effects, lint, spec, doctor)"
             )),
         }
     }
@@ -1677,6 +1723,9 @@ impl Engine {
                 }
             ));
         };
+        if let Some(d) = &a.drawing {
+            return self.inspect_drawing(&a, d);
+        }
         let mut t = asset_line(&a);
         t.push_str(&format!(
             "\npath: {}\nfingerprint: {}",
@@ -1826,6 +1875,71 @@ impl Engine {
         Reply::ok(t).with_data(data)
     }
 
+    /// `inspect q=asset` of a drawing: what draws it, its arguments and files, its uses. Never a
+    /// path: it has no file.
+    fn inspect_drawing(&self, a: &cinecut_core::Asset, d: &cinecut_core::effect::Drawing) -> Reply {
+        use cinecut_core::effect::DrawingSource;
+        let p = self.project();
+        let mut t = asset_line(a);
+        match &d.source {
+            DrawingSource::Svg {
+                text,
+                file,
+                images,
+                fonts,
+            } => {
+                t.push_str(&format!(
+                    "\ndrawn by Cinecut from {} ({} bytes of SVG, kept in the project)",
+                    file.as_deref()
+                        .map(|f| format!("the SVG template {f}"))
+                        .unwrap_or_else(|| "an inline SVG template".into()),
+                    text.len()
+                ));
+                let mut named: Vec<String> = images
+                    .iter()
+                    .map(|(k, f)| format!("image {k} = {}", f.path))
+                    .collect();
+                named.extend(
+                    fonts
+                        .iter()
+                        .map(|(k, f)| format!("font {k} = {} ({})", f.path, f.name)),
+                );
+                if !named.is_empty() {
+                    t.push_str(&format!("\nfiles: {}", named.join("; ")));
+                }
+            }
+            DrawingSource::Effect { name } => {
+                t.push_str(&format!("\ndrawn by Cinecut from effect {name}"));
+            }
+        }
+        if !d.args.is_empty() {
+            t.push_str(&format!(
+                "\narguments: {}",
+                clipped(&cinecut_core::effect::args_text(&d.args), 400)
+            ));
+        }
+        t.push_str("\nno sound; drawn at the size of the render, so it needs no proxy or analysis");
+        let uses: Vec<&str> = p
+            .clips
+            .values()
+            .filter(|c| c.asset == a.id)
+            .map(|c| c.id.as_str())
+            .collect();
+        if !uses.is_empty() {
+            t.push_str(&format!("\nclips: {}", uses.join(", ")));
+        }
+        let mut drawing = json!(d);
+        if let Some(text) = drawing.pointer_mut("/source/text") {
+            *text = json!(format!("({} bytes)", text.as_str().map_or(0, str::len)));
+        }
+        let data = json!({ "asset": {
+            "id": a.id,
+            "duration": a.media.duration,
+            "drawing": drawing,
+        }});
+        Reply::ok(t).with_data(data)
+    }
+
     /// Cached audio analysis of an asset, computed on first use. `true` when computed now.
     pub(crate) fn audio_analysis(
         &self,
@@ -1835,11 +1949,7 @@ impl Engine {
         if let Some(r) = self.cache.audio(&a.fingerprint) {
             return Ok((r, false));
         }
-        let au = a
-            .media
-            .audio
-            .as_ref()
-            .ok_or_else(|| format!("asset '{}' has no audio stream", a.id))?;
+        let au = a.media.audio.as_ref().ok_or_else(|| no_audio(a))?;
         let r = cinecut_media::decode::analyze_audio(
             self.need_backend()?,
             Path::new(&a.path),
@@ -1861,6 +1971,11 @@ impl Engine {
             .get(id)
             .cloned()
             .ok_or_else(|| format!("no asset '{id}'"))?;
+        if a.is_drawn() {
+            return Err(format!(
+                "'{id}' is a drawing, not footage: there is nothing to analyze"
+            ));
+        }
         let mut parts = Vec::new();
         let t0 = std::time::Instant::now();
         if let Some(v) = &a.media.video
@@ -2371,7 +2486,42 @@ pub(crate) fn page(what: &str, total: usize, offset: usize, lines: Vec<String>) 
     t
 }
 
+/// Why an asset has no sound to work with.
+pub(crate) fn no_audio(a: &cinecut_core::Asset) -> String {
+    if a.is_drawn() {
+        format!("'{}' is a drawing and has no sound", a.id)
+    } else {
+        format!("asset '{}' has no audio stream", a.id)
+    }
+}
+
+/// At most `max` bytes of `s` (on a character boundary), with `…` when cut.
+fn clipped(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &s[..end])
+}
+
 pub fn asset_line(a: &cinecut_core::Asset) -> String {
+    if let Some(d) = &a.drawing {
+        let v = a
+            .media
+            .video
+            .as_ref()
+            .map(|v| format!("{}x{} {}fps", v.display_width, v.display_height, v.rate))
+            .unwrap_or_default();
+        return format!(
+            "{}: drawing ({}) {} | {v} | no audio",
+            a.id,
+            d.label(),
+            a.media.duration.clock_short()
+        );
+    }
     let v = a
         .media
         .video

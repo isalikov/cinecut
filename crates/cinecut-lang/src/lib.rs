@@ -13,14 +13,14 @@ pub mod lexer;
 pub mod parser;
 
 pub use error::LangError;
-pub use eval::{Host, Outcome};
+pub use eval::{Host, Outcome, TextFile};
 
 use cinecut_core::Project;
 
 /// Parse and evaluate `src` against `base`. Errors are rendered with line, column and a caret.
 pub fn eval_source(base: &Project, src: &str, host: &mut dyn Host) -> Result<Outcome, String> {
     let program = parser::parse(src).map_err(|e| e.render(src))?;
-    eval::eval_program(base, &program, host).map_err(|e| e.render(src))
+    eval::eval_program_in(base, &program, src, host).map_err(|e| e.render(src))
 }
 
 /// Parse a time argument as used by tools and the CLI: `12.4s`, `500ms`, `48f` (frames at

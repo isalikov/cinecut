@@ -121,6 +121,15 @@ impl Engine {
                     len: to.saturating_sub(from),
                 })
             };
+        let drawn = (p.assets.get(target))
+            .or_else(|| (p.clips.get(target)).and_then(|c| p.assets.get(&c.asset)))
+            .and_then(|a| a.drawing.as_deref());
+        if let Some(d) = drawn {
+            return Err(format!(
+                "'{target}' is a drawing ({}) with no file to read; watch target=timeline shows it rendered",
+                d.label()
+            ));
+        }
         if p.assets.contains_key(target) {
             let len = p.assets[target].media.duration;
             return source(target, target, Time::ZERO, len);

@@ -128,6 +128,7 @@ name = "cinecut-engine"
 version = "0.5.0"
 dependencies = [
  "cinecut-core",
+ "cinecut-effects",
  "cinecut-lang",
  "cinecut-media",
  "cinecut-perception",

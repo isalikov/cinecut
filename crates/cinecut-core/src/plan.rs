@@ -225,9 +225,9 @@ impl Paint {
         out
     }
 
-    /// A stable key of everything that decides the painted pixels apart from the frame size and
+    /// A stable key of everything that decides the painted pixels apart from the output size and
     /// the painter's version, which a cache adds: equal keys give equal pictures at every clip
-    /// frame. Positions on the timeline, fades and transforms do not count, nor where files are
+    /// frame. The frame size is in it: it is the unit of drawings and effects (`frame`). Positions on the timeline, fades and transforms do not count, nor where files are
     /// (their fingerprints do).
     pub fn key(&self) -> String {
         let mut v = json!({ "paint": 1, "fps": self.fps, "frame": self.frame });

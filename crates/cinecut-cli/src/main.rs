@@ -22,7 +22,7 @@ USAGE:
   cinecut eval [script.cine|-] [--project P.cinecut] [--no-strict] [--replace] [--preview SHEET.jpg]
                                                    --replace: the script builds the whole edit (assets and
                                                    annotations kept), so re-running it leaves nothing stale
-  cinecut inspect <project.cinecut> [status|assets|asset|timeline|annotations|transcript|proxy|lint|spec|doctor]
+  cinecut inspect <project.cinecut> [status|assets|asset|timeline|annotations|transcript|proxy|effects|lint|spec|doctor]
                 [--id ID] [--tag TAG] [--text TEXT] [--from T] [--to T] [--analyze] [--limit N] [--offset N]
                 transcript --id ID --from T --to T --verify   before captioning a line: recognise it six times
                                                    and show which words agree

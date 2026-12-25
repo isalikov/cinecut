@@ -10,7 +10,8 @@ use super::{Files, FontRef, Kind, Param};
 use crate::ast::{BinOp, Call, EffectDecl, Expr, ExprKind, Span, StmtKind};
 use crate::error::{LangError, suggest};
 use crate::eval::parse_clock;
-use cinecut_core::text::FaceChoice;
+use cinecut_core::fx::{ImageFile, LutFile};
+use cinecut_core::text::{FaceChoice, FontFile};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -55,6 +56,16 @@ const WORDS: &[&str] = &[
 ];
 
 /// Operations on layers: name and parameters. P12.6 adds more.
+/// Whether `name` is a word, a name, a function, a layer or an operation of the language of
+/// effects (and so cannot name an effect).
+pub(crate) fn is_reserved(name: &str) -> bool {
+    BUILTIN.contains(&name)
+        || WORDS.contains(&name)
+        || matches!(name, "effect" | "draw" | "fill")
+        || funcs::names().any(|f| f == name)
+        || OPS.iter().any(|s| s.name == name)
+}
+
 pub(crate) const OPS: &[Sig] = &[
     Sig {
         name: "opacity",
@@ -117,6 +128,10 @@ pub(crate) struct Compiler<'a> {
     /// Locals of the body, set later than the line being compiled.
     later: BTreeMap<String, Span>,
     uses_picture: bool,
+    /// The pictures and fonts resolved so far, each once.
+    images: Vec<ImageFile>,
+    fonts: Vec<FontFile>,
+    luts: Vec<LutFile>,
 }
 
 impl<'a> Compiler<'a> {
@@ -131,6 +146,9 @@ impl<'a> Compiler<'a> {
             default_of: None,
             later: BTreeMap::new(),
             uses_picture: false,
+            images: Vec::new(),
+            fonts: Vec::new(),
+            luts: Vec::new(),
         }
     }
 
@@ -235,11 +253,20 @@ impl<'a> Compiler<'a> {
             slots: self.slots.len(),
             uses_picture: self.uses_picture,
             files: self.names.clone(),
+            images: std::mem::take(&mut self.images),
+            fonts: std::mem::take(&mut self.fonts),
+            luts: std::mem::take(&mut self.luts),
         })
     }
 
     /// The one-layer effect of a drawing: `names` are required parameters.
-    pub(crate) fn drawing(&mut self, svg: &str, file: Option<&str>, names: &[&str]) -> R<Inner> {
+    pub(crate) fn drawing(
+        &mut self,
+        svg: &str,
+        map: Option<TextMap>,
+        file: Option<&str>,
+        names: &[&str],
+    ) -> R<Inner> {
         let mut params = Vec::new();
         // Errors about the names are about the arguments of the call.
         for name in names {
@@ -258,7 +285,7 @@ impl<'a> Compiler<'a> {
         }
         let source = Source {
             text: svg.to_string(),
-            map: TextMap::plain(svg, Span::new(1, 1)),
+            map: map.unwrap_or_else(|| TextMap::plain(svg, Span::new(1, 1))),
             file: file.map(String::from),
         };
         let tpl = self.template(source, 0)?;
@@ -287,6 +314,9 @@ impl<'a> Compiler<'a> {
             slots: self.slots.len(),
             uses_picture: false,
             files: self.names.clone(),
+            images: std::mem::take(&mut self.images),
+            fonts: std::mem::take(&mut self.fonts),
+            luts: std::mem::take(&mut self.luts),
         })
     }
 
@@ -398,9 +428,13 @@ impl<'a> Compiler<'a> {
                     format!("the LUT file '{}' is not loaded", file.0),
                 )
             })?;
+            let lut = lut.clone();
             let mix = self.arg_at(c, given[1])?;
             self.numeric(&mix, "mix")?;
-            return Ok(Op::Lut(Arc::new(lut.clone()), mix));
+            if !self.luts.contains(&lut) {
+                self.luts.push(lut.clone());
+            }
+            return Ok(Op::Lut(Arc::new(lut), mix));
         }
         let given = self.given(c, sig)?;
         let mut args = Vec::new();
@@ -716,7 +750,12 @@ impl<'a> Compiler<'a> {
                 let given = self.given(c, &SPECIAL[1])?;
                 let (path, span) = literal(given[0], "image()", "the file name", pos)?;
                 return match self.files.images.get(&path) {
-                    Some(f) => Ok(K::Const(V::Image(Arc::new(f.clone())))),
+                    Some(f) => {
+                        if !self.images.contains(f) {
+                            self.images.push(f.clone());
+                        }
+                        Ok(K::Const(V::Image(Arc::new(f.clone()))))
+                    }
                     None => fail(self.pos(span), format!("the image '{path}' is not loaded")),
                 };
             }
@@ -724,7 +763,12 @@ impl<'a> Compiler<'a> {
                 let given = self.given(c, &SPECIAL[2])?;
                 let r = font_ref(&given, pos)?;
                 return match self.files.fonts.get(&r.0.key()) {
-                    Some(f) => Ok(K::Const(V::Font(Arc::new(f.clone())))),
+                    Some(f) => {
+                        if !self.fonts.contains(f) {
+                            self.fonts.push(f.clone());
+                        }
+                        Ok(K::Const(V::Font(Arc::new(f.clone()))))
+                    }
                     None => fail(
                         self.pos(r.1),
                         format!("the font '{}' is not loaded", r.0.key()),

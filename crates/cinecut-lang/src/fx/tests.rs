@@ -84,6 +84,9 @@ fn eval_at(expr: &str, t: f64) -> Result<String, String> {
         slots: 0,
         uses_picture: false,
         files: vec![None],
+        images: Vec::new(),
+        fonts: Vec::new(),
+        luts: Vec::new(),
     };
     let mut cx = context(&inner, stage(), secs(t), Some(&Mono));
     cx.eval(&node)
@@ -1532,7 +1535,22 @@ fn lut_files_are_found_however_the_arguments_are_written() {
             }),
             "{src}"
         );
+        assert_eq!(bind(&fx).luts(), &[luts["x.cube"].clone()][..], "{src}");
     }
+    // A bound effect lists its LUTs, each once, in order of first use, for every binding.
+    let mut two = luts.clone();
+    let y = LutFile {
+        path: "/p/y.cube".into(),
+        fingerprint: "g".into(),
+    };
+    two.insert("y.cube".to_string(), y.clone());
+    let files = files_with(&drawings, &images, &fonts, &two);
+    let src = "effect e(k=1) {\n  picture | lut(\"y.cube\") | lut(\"x.cube\", mix=0.5)\n  fill(\"red\") | lut(\"y.cube\", mix=k)\n}";
+    let fx = Effect::compile(src, &files).unwrap();
+    let args = BTreeMap::from([("k".to_string(), FxValue::Number(0.25))]);
+    assert_eq!(bind(&fx).luts(), &[y.clone(), luts["x.cube"].clone()][..]);
+    assert_eq!(fx.bind(&args, stage()).unwrap().luts(), bind(&fx).luts());
+    assert_eq!(bind(&fx).files(), (Vec::new(), Vec::new()));
     // Wrong arguments: files_of says what compiling would say.
     for src in [
         "effect e() { picture | lut(mix=0.5) }",
@@ -1576,4 +1594,53 @@ fn operations_count_as_nesting() {
     let e = "line 2:701: expression nested deeper than 64";
     assert_eq!(compile_err(&full), e);
     assert_eq!(files_of(&full).unwrap_err().to_string(), e);
+}
+
+#[test]
+fn a_bound_effect_lists_its_files() {
+    let img = |name: &str| ImageFile {
+        path: format!("/p/{name}"),
+        fingerprint: name.into(),
+        width: 2,
+        height: 2,
+    };
+    let font = |face: u32| FontFile {
+        path: "/p/y.ttf".into(),
+        fingerprint: "fy".into(),
+        face,
+        name: "Y".into(),
+    };
+    let images = BTreeMap::from([
+        ("a.png".to_string(), img("a.png")),
+        ("b.png".to_string(), img("b.png")),
+    ]);
+    let fonts = BTreeMap::from([("y.ttf".to_string(), font(0))]);
+    let (drawings, luts) = (BTreeMap::new(), BTreeMap::new());
+    let files = files_with(&drawings, &images, &fonts, &luts);
+    let src = r#"effect e(logo=image("a.png"), more=[]) {
+  draw("""<svg>{logo}{image("b.png")}{font("y.ttf")}{image("b.png")}{len(more)}</svg>""")
+}"#;
+    let fx = Effect::compile(src, &files).unwrap();
+    let b = fx.bind(&BTreeMap::new(), stage()).unwrap();
+    assert_eq!(b.files(), (vec![img("a.png"), img("b.png")], vec![font(0)]));
+    // Values add theirs, inside lists too, each once.
+    let args = BTreeMap::from([
+        ("logo".to_string(), FxValue::Image(img("c.png"))),
+        (
+            "more".to_string(),
+            FxValue::List(vec![
+                FxValue::Image(img("b.png")),
+                FxValue::Font(font(3)),
+                FxValue::List(vec![FxValue::Image(img("d.png"))]),
+            ]),
+        ),
+    ]);
+    let b = fx.bind(&args, stage()).unwrap();
+    assert_eq!(
+        b.files(),
+        (
+            vec![img("a.png"), img("b.png"), img("c.png"), img("d.png")],
+            vec![font(0), font(3)]
+        )
+    );
 }
