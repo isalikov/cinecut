@@ -520,7 +520,7 @@ effect both() {
 ERR line 2:13: 'tint' is an effect: a definition cannot use effects, also not itself; combine them on the clip: clip | both() | tint()
 ```
 
-Lint checks the files that shown drawings and effects name: a missing picture, font or LUT is an error (`MISSING_IMAGE`, `MISSING_FONT`, `MISSING_LUT`); a picture or font that changed since it was chosen is a warning and is drawn as it is now (`IMAGE_CHANGED`, `FONT_CHANGED`), a changed LUT an error (`LUT_CHANGED`), until the statement that names it runs again. Validation: `EFFECT_UNKNOWN`, `BAD_EFFECT`, `TOO_MANY_EFFECTS`, `TOO_MANY_DRAWINGS` (limits in [PROJECT_FORMAT.md](PROJECT_FORMAT.md#version-2-drawings-and-effects)).
+Lint checks the files that shown drawings and effects name: a missing picture, font or LUT is an error (`MISSING_IMAGE`, `MISSING_FONT`, `MISSING_LUT`); a picture or font that changed since it was chosen is a warning and is drawn as it is now (`IMAGE_CHANGED`, `FONT_CHANGED`), a changed LUT an error (`LUT_CHANGED`), until the statement that names it runs again. Validation: `EFFECT_UNKNOWN`, `BAD_EFFECT`, `TOO_MANY_EFFECTS`, `TOO_MANY_DRAWINGS` (limits in [PROJECT_FORMAT.md](PROJECT_FORMAT.md#version-2-drawings-and-effects)). Lint also judges what they show: `TEXT_TOO_SMALL` and `TEXT_OUTSIDE_SAFE_AREA` for texts in drawings, `EFFECT_EMPTY` for a drawing or effect that shows nothing or changes nothing, and `FLASHING`, judged by `inspect q=lint` and before an export ([PERCEPTION.md](PERCEPTION.md#drawings)).
 
 ## Loudness target
 

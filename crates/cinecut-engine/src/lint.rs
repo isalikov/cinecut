@@ -125,8 +125,21 @@ fn missing_glyphs(text: &str, font: &Font, object: &str) -> Option<Diagnostic> {
 
 /// `transcript_key` is the configured transcriber's cache key; without one, transcripts are
 /// not consulted. `tonemap` says whether the media backend can tone-map HDR (`None`: no
-/// backend, nothing is said).
+/// backend, nothing is said). Drawings and effects are judged by the engine (`fx_lint`).
 pub fn lint(
+    p: &Project,
+    cache: &Cache,
+    transcript_key: Option<&str>,
+    tonemap: Option<bool>,
+) -> Vec<Diagnostic> {
+    let mut out = checks(p, cache, transcript_key, tonemap);
+    validate::apply_policy(p, &mut out);
+    out
+}
+
+/// The findings of [`lint`] before the project's lint policy is applied, so that others can
+/// be added first.
+pub fn checks(
     p: &Project,
     cache: &Cache,
     transcript_key: Option<&str>,
@@ -507,6 +520,5 @@ pub fn lint(
                 ));
         }
     }
-    validate::apply_policy(p, &mut out);
     out
 }

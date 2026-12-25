@@ -9,6 +9,7 @@ pub mod cache;
 mod duck;
 pub mod fs;
 pub mod fx;
+pub mod fx_lint;
 pub mod hearing;
 pub mod history;
 pub mod host;
@@ -172,6 +173,8 @@ pub struct Engine {
     shelf: fx::Shelf,
     /// Effect definitions compiled once.
     compiled: fx::Compiled,
+    /// Answers of the lint of drawings and effects, kept between calls.
+    fx_lint: fx_lint::Answers,
 }
 
 const PROJECT_EXTS: &[&str] = &["cinecut", "json"];
@@ -269,6 +272,7 @@ impl Engine {
             part_cache_bytes: PART_CACHE_BYTES,
             shelf: fx::Shelf::new(),
             compiled: fx::Compiled::default(),
+            fx_lint: fx_lint::Answers::default(),
         };
         if opened {
             // `tx status` shows what came back (undo/redo depth, checkpoints).
@@ -331,6 +335,7 @@ impl Engine {
             part_cache_bytes: self.part_cache_bytes,
             shelf: self.shelf.clone(),
             compiled: self.compiled.clone(),
+            fx_lint: self.fx_lint.clone(),
         }
     }
 
@@ -388,13 +393,9 @@ impl Engine {
         Ok((whole, parts))
     }
 
-    fn lint_now(&self, p: &Project) -> Vec<Diagnostic> {
-        lint::lint(
-            p,
-            &self.cache,
-            self.transcriber.as_ref().map(|t| t.key()),
-            self.backend().map(|b| b.caps.tonemap),
-        )
+    /// Lint as eval shows it: flashes are judged only by `inspect q=lint` and exports.
+    fn lint_now(&mut self, p: &Project) -> Vec<Diagnostic> {
+        self.lint_full(p, false)
     }
 
     fn saved_json(&self) -> String {
@@ -861,7 +862,8 @@ impl Engine {
         self.preview = None;
         self.export = None;
         let restored = self.load_history();
-        let diags = self.lint_now(self.session.project());
+        let opened = Arc::clone(self.session.project());
+        let diags = self.lint_now(&opened);
         let mut t = format!(
             "OK opened {} rev={}\n{}\nlint: {}",
             target.display(),
@@ -1003,9 +1005,16 @@ impl Engine {
             }
             None => return Reply::err("ERR export kind=final needs out=\"name.mp4\""),
         };
+        // Flashes are judged before an export; a warning does not stop it.
+        let snapshot = Arc::clone(self.session.project());
+        let fps = snapshot.settings.fps;
+        let flashing = fx_lint::in_range(self.lint_flashing(&snapshot), range, fps);
         match self.render_to(profile, range, &out, cancel) {
             Ok(report) => {
-                let text = format!("OK {}\n{}", report_line(&report), self.sync_line());
+                let mut text = format!("OK {}\n{}", report_line(&report), self.sync_line());
+                for d in flashing {
+                    text.push_str(&format!("\n{d}"));
+                }
                 let data = serde_json::to_value(&report).unwrap_or(Value::Null);
                 Reply::ok(text).with_data(data)
             }
@@ -1682,7 +1691,7 @@ impl Engine {
                 Reply::ok(page("annotations", total, offset, lines))
             }
             "lint" => {
-                let diags = self.lint_now(&p);
+                let diags = self.lint_full(&p, true);
                 let lines: Vec<String> = diags
                     .iter()
                     .skip(offset)
