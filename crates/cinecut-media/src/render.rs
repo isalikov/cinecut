@@ -1807,6 +1807,7 @@ pub fn render_parts_painted(
             if let (Some((tmp, _)), Some(last)) = (&target, args.last_mut()) {
                 *last = tmp.as_os_str().to_os_string();
             }
+            let into = target.as_ref().map_or(&file, |(tmp, _)| tmp);
             let ran = process::run(
                 &backend.ffmpeg,
                 &args,
@@ -1817,10 +1818,8 @@ pub fn render_parts_painted(
                 cancel,
             )
             .and_then(|(_, fin)| {
-                process::check(
-                    &fin,
-                    &format!("render of part {} of {}", i + 1, parts.len()),
-                )
+                let what = format!("render of part {} of {}", i + 1, parts.len());
+                process::writing(process::check(&fin, &what), into)
             });
             // Without a cache a part's painted pictures go as soon as it is done.
             if n == 0 && cache.is_none() {
@@ -1915,7 +1914,7 @@ pub fn render_parts_painted(
         },
         cancel,
     )
-    .and_then(|(_, fin)| process::check(&fin, "joining the parts"));
+    .and_then(|(_, fin)| process::writing(process::check(&fin, "joining the parts"), &tmp));
     // Only now: the join reads this render's parts (and painted pictures) from the cache.
     if let Some(c) = cache {
         c.trim();

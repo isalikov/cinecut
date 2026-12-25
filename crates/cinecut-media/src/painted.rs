@@ -490,7 +490,7 @@ pub(crate) fn make(
         ),
         None => process::run_fed(&backend.ffmpeg, &encode, frames, limits, cancel, &paint),
     };
-    match ran {
+    match process::writing(ran, out) {
         Ok(_) => Ok(()),
         Err(MediaError::Painter { frame, message, .. }) => Err(failed(first + frame, message)),
         Err(e) => Err(e),
