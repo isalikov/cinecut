@@ -31,7 +31,8 @@ use crate::effect::{self, Drawing, EffectDef, EffectUse};
 use crate::fx::{FxValue, ImageFile, LutFile};
 use crate::look::Look;
 use crate::project::{
-    Clip, Key, Keys, OverlayRect, PlacedKind, Project, TitlePos, Transform, TransitionKind, fnv1a64,
+    Clip, Item, Key, Keys, OverlayRect, PlacedKind, Project, TitlePos, Transform, TransitionKind,
+    fnv1a64,
 };
 use crate::text::FontFile;
 use crate::time::{Rate, Speed, Time};
@@ -412,6 +413,58 @@ pub fn effect_paint(
         look: None,
         crop: [0.0; 4],
     }))
+}
+
+/// A plan of clip `id` by itself, for its frames `range`: on V1, or (`overlay`) on V2 over a
+/// gap, without the timeline's position, scale, opacity, fades and keys (its crop kept: with
+/// effects it comes before them) and without the rest of the project. Its painted picture is
+/// decoded as in any render of the clip: what `watch` shows a clip with effects from.
+pub fn clip_alone(
+    project: &Project,
+    id: &str,
+    overlay: bool,
+    range: (i64, i64),
+) -> Result<RenderPlan, Vec<Diagnostic>> {
+    let mut p = project.clone();
+    let fps = p.settings.fps;
+    let Some(c) = p.clips.get_mut(id) else {
+        return Err(vec![Diagnostic::new(
+            validate::Severity::Error,
+            "UNKNOWN_CLIP",
+            id,
+            format!("no clip '{id}'"),
+        )]);
+    };
+    c.transform = c.transform.as_ref().map(|t| Transform {
+        crop: t.crop,
+        ..Transform::default()
+    });
+    (c.fade_in, c.fade_out) = (Time::ZERO, Time::ZERO);
+    *c.keys = Default::default();
+    let len = fps.frames_to_time(c.frames(fps));
+    // Nothing else of the project: its other clips cannot keep this one from being planned.
+    let asset = c.asset.clone();
+    p.clips.retain(|k, _| k == id);
+    p.assets.retain(|k, _| *k == asset);
+    p.timeline = Default::default();
+    p.sequences.clear();
+    p.annotations.clear();
+    p.markers.clear();
+    p.titles.clear();
+    p.subtitles = None;
+    p.settings.look = None;
+    if overlay {
+        p.main_track_mut().items = vec![Item::Gap { duration: len }];
+        p.overlay_track_mut("V2").items = vec![Item::Placed {
+            clip: id.to_string(),
+            at: Time::ZERO,
+        }];
+    } else {
+        p.main_track_mut().items = vec![Item::Clip {
+            clip: id.to_string(),
+        }];
+    }
+    plan(&p, Some(range))
 }
 
 /// How a source's pictures must be converted to the timeline's SDR BT.709 frames.

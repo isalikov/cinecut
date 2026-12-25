@@ -765,3 +765,169 @@ timeline(red | trim(0, 1s) | soft(k=0.4))"#;
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Frame `k` of `r` (one PNG per time asked) as RGB at `w` x `h`.
+fn watched(dir: &Path, r: &Reply, k: usize, w: u32, h: u32) -> Image {
+    assert!(r.ok, "{}", r.text);
+    png_rgb(dir, &r.images[k].data, w, h)
+}
+
+fn watch_frames(e: &mut Engine, target: &str, times: &[&str]) -> Reply {
+    let req = cinecut_engine::WatchReq {
+        target: target.into(),
+        mode: Some("frames".into()),
+        times: Some(times.iter().map(|t| json!(t)).collect()),
+        size: Some(320),
+        format: Some("png".into()),
+        ..cinecut_engine::WatchReq::default()
+    };
+    e.watch(&req, &CancelToken::new())
+}
+
+/// V1: a clip of red footage with an effect that greys its picture and draws a green box; V2: a
+/// clip of blue footage, cropped to its middle half, scaled, placed and fading in, with the same
+/// effect; and a clip with the effect that is not placed.
+const MARKED: &str = r##"project(fps=30, size=(320,180))
+red = load("red.mp4")
+blue = load("blue.mp4")
+effect marked(s=0) {
+  picture | grade(saturation=s)
+  draw("""<svg viewBox="0 0 {w} {h}"><rect x="0" y="{h - 40}" width="60" height="40" fill="#00ff00"/></svg>""")
+}
+a = red | trim(1s, 2s) | marked()
+timeline(a)
+pip = place(blue | trim(0, 1s) | transform(scale=0.5, pos=(0.7, 0.7), crop=(0.25, 0, 0.25, 0)) | fade_in(0.5s) | marked(), at=0s, track="V2")
+loose = red | trim(0, 1s) | marked()"##;
+
+#[test]
+fn watch_shows_a_clip_with_its_effects_as_renders_paint_it() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = media_dir("clip-effects");
+    let mut e = engine(&dir, None);
+    ok(&mut e, MARKED);
+    // V1: the clip's own frame 15 (source frame 45), greyed, the box drawn over it.
+    let r = watch_frames(&mut e, "a", &["0.5s"]);
+    assert!(
+        r.text.contains("a with its effects (marked) as on V1 "),
+        "{}",
+        r.text
+    );
+    assert!(
+        r.text.contains(
+            "the clip alone, fitted into the frame: the timeline's scale, position, opacity and fades are not in it"
+        ),
+        "{}",
+        r.text
+    );
+    assert!(r.text.contains("red 00:01.500 frame 15"), "{}", r.text);
+    let img = watched(&dir, &r, 0, 320, 180);
+    assert_eq!(common::read_framecode(&img), 45);
+    let [red, g, b] = img.get(160, 135);
+    assert!(
+        red.abs_diff(g) <= 4 && g.abs_diff(b) <= 4 && g > 40,
+        "greyed: {:?}",
+        [red, g, b]
+    );
+    near(img.get(30, 165), [0, 255, 0], 30, "the box");
+    // The same frame as a final render shows it (through its encoder), left of the overlay and
+    // below the caption.
+    export(&mut e, "final", "marked.mp4", None);
+    let rendered = &frames(&dir.join("marked.mp4"))[15];
+    let (mut sum, mut count) = (0u64, 0u64);
+    for y in 40..180 {
+        for x in 0..140 {
+            let (p, q) = (img.get(x, y), rendered.get(x, y));
+            sum += p
+                .iter()
+                .zip(q)
+                .map(|(a, b)| u64::from(a.abs_diff(b)))
+                .sum::<u64>();
+            count += 3;
+        }
+    }
+    let d = sum as f64 / count as f64;
+    assert!(d < 3.0, "watch and the render differ by {d:.2} on average");
+
+    // V2: alpha, cropped and fitted into the frame, transparent (grey) around it, no fade, no
+    // scale: frame 0 is all there.
+    let r = watch_frames(&mut e, "pip", &["0s"]);
+    assert!(
+        r.text.contains(
+            "pip with its effects (marked) as on V2 00:00.000-00:01.000 frames, drawn on grey"
+        ),
+        "{}",
+        r.text
+    );
+    let img = watched(&dir, &r, 0, 320, 180);
+    near(img.get(40, 90), [128, 128, 128], 4, "transparent around it");
+    near(
+        img.get(280, 90),
+        [128, 128, 128],
+        4,
+        "transparent around it",
+    );
+    let [x, y, z] = img.get(160, 135);
+    assert!(
+        x < 60 && x.abs_diff(z) <= 4 && y.abs_diff(z) <= 4,
+        "greyed blue: {:?}",
+        [x, y, z]
+    );
+    near(
+        img.get(30, 165),
+        [0, 255, 0],
+        30,
+        "the box over transparency",
+    );
+
+    // Not placed: as on V1. Sheets, frames outside the clip, its sound.
+    let r = watch_frames(&mut e, "loose", &["0.2s"]);
+    assert!(r.text.contains("as on V1, not placed"), "{}", r.text);
+    let sheet = e.watch(
+        &cinecut_engine::WatchReq {
+            target: "a".into(),
+            n: Some(4),
+            ..cinecut_engine::WatchReq::default()
+        },
+        &CancelToken::new(),
+    );
+    assert!(sheet.ok && sheet.images.len() == 1, "{}", sheet.text);
+    assert_eq!(sheet.data["frames"].as_array().map(Vec::len), Some(4));
+    let r = watch_frames(&mut e, "a", &["1.5s"]);
+    assert!(
+        !r.ok
+            && r.text
+                .contains("00:01.500 is outside clip 'a' (it lasts 00:01.000)"),
+        "{}",
+        r.text
+    );
+    let sound = e.watch(
+        &cinecut_engine::WatchReq {
+            target: "a".into(),
+            mode: Some("audio".into()),
+            ..cinecut_engine::WatchReq::default()
+        },
+        &CancelToken::new(),
+    );
+    assert!(
+        sound.ok && sound.text.starts_with("a audio"),
+        "{}",
+        sound.text
+    );
+
+    // With a proxy (it fits: red is no larger than the frame): read from it, as previews are.
+    let p = inspect(&mut e, "proxy", Some("red"));
+    assert!(p.ok, "{}", p.text);
+    let r = watch_frames(&mut e, "a", &["0.5s", "0s", "0.5s"]);
+    assert!(
+        r.text.contains("read from its proxy, as previews read it"),
+        "{}",
+        r.text
+    );
+    let codes: Vec<u32> = (0..3)
+        .map(|k| common::read_framecode(&watched(&dir, &r, k, 320, 180)))
+        .collect();
+    assert_eq!(codes, [45, 30, 45]);
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -14,6 +14,7 @@ pub mod error;
 pub mod fonts;
 mod lock;
 pub mod painted;
+pub mod pictures;
 pub mod probe;
 pub mod process;
 pub mod proxy;

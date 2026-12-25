@@ -5,7 +5,7 @@
 use cinecut_core::effect::{Drawing, DrawingSource, EffectDef, EffectPart, EffectUse};
 use cinecut_core::fx::{FxValue, ImageFile, LutFile};
 use cinecut_core::look::{Grade, Look};
-use cinecut_core::plan::{Paint, RenderPlan, plan};
+use cinecut_core::plan::{Paint, RenderPlan, clip_alone, plan};
 use cinecut_core::project::{
     Asset, AudioInfo, Clip, Item, MediaInfo, PROJECT_VERSION, Transform, TransitionKind, VideoInfo,
 };
@@ -1213,4 +1213,59 @@ fn a_definition_alone_is_painted_with_its_defaults() {
     );
     assert_ne!(over.key(), alone.key());
     assert!(cinecut_core::plan::effect_paint(&p, "none", 90, true).is_none());
+}
+
+#[test]
+fn a_clip_alone_is_planned_as_on_its_track_without_the_rest() {
+    let mut p = film();
+    let pip = p.clips.get_mut("pip").expect("pip");
+    pip.transform = Some(Transform {
+        scale: 0.5,
+        x: 0.2,
+        opacity: 0.7,
+        crop: [0.1, 0.0, 0.2, 0.05],
+        ..Transform::default()
+    });
+    pip.fade_in = ms(300);
+    pip.fade_out = ms(300);
+    let whole = paints(&plan(&p, None).expect("a plan"));
+    // Another clip that cannot be planned does not keep these from it.
+    p.clips
+        .insert("lost".into(), Clip::new("lost", "nowhere", ms(0), ms(500)));
+    p.main_track_mut().items.push(Item::Clip {
+        clip: "lost".into(),
+    });
+    assert!(plan(&p, None).is_err());
+
+    let frames = p.clips["pip"].frames(p.settings.fps);
+    let alone = clip_alone(&p, "pip", true, (10, frames)).expect("a plan of the clip alone");
+    assert!(alone.segments.iter().all(|s| s.paint.is_none()));
+    let [o] = alone.overlays.as_slice() else {
+        panic!("one overlay: {:?}", alone.overlays);
+    };
+    assert_eq!(
+        (o.clip.as_str(), o.head, o.frames),
+        ("pip", 10, frames - 10)
+    );
+    assert_eq!((o.fade_in_frames, o.fade_out_frames), (0, 0));
+    // The crop comes before the effects, in the paint; nothing of the timeline's placing.
+    assert_eq!(o.transform, Transform::default());
+    let paint = o.paint.as_deref().expect("painted");
+    assert_eq!(paint.crop, [0.1, 0.0, 0.2, 0.05]);
+    // The same picture as on the timeline.
+    assert_eq!(paints(&alone)["pip"], whole["pip"]);
+
+    let alone = clip_alone(&p, "c2", false, (5, 20)).expect("a plan of the clip alone");
+    let [s] = alone.segments.as_slice() else {
+        panic!("one segment: {:?}", alone.segments);
+    };
+    assert_eq!(
+        (s.clip.as_deref(), s.clip_frame, s.frames),
+        (Some("c2"), 5, 15)
+    );
+    assert!(alone.overlays.is_empty());
+    assert_eq!(paints(&alone)["c2"], whole["c2"]);
+
+    let missing = clip_alone(&p, "nope", false, (0, 1)).expect_err("no such clip");
+    assert_eq!(missing[0].code, "UNKNOWN_CLIP");
 }

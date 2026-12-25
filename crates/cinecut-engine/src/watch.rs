@@ -4,16 +4,20 @@
 //! text reply repeats the same mapping, so an agent can paste times straight into `trim()`.
 //! Timeline views are taken from a real preview render of the current state, so they show
 //! the composition (fit/letterbox, fades, gaps) rather than the sources. Drawings (a drawn
-//! asset or clip) and definitions of effects (`effect:name`, with their defaults, over a neutral
-//! picture) are drawn directly, as renders draw them, on neutral grey where they are
+//! asset or clip), definitions of effects (`effect:name`, with their defaults, over a neutral
+//! picture) and clips of footage with effects (the clip alone, its own picture as a render hands
+//! it to its effects) are drawn directly, as renders draw them, on neutral grey where they are
 //! transparent.
 
 use crate::{Engine, ImageOut, Reply};
-use cinecut_core::plan::{Paint, SourcePicture, effect_paint, paint_of, source_picture};
-use cinecut_core::project::{Clip, PlacedKind, Project};
-use cinecut_core::time::{Rate, Time};
-use cinecut_media::CancelToken;
+use cinecut_core::plan::{
+    Paint, SourcePicture, clip_alone, effect_paint, paint_of, source_picture,
+};
+use cinecut_core::project::{Clip, Item, PlacedKind, Project, overlay_track_number};
+use cinecut_core::time::{Rate, Speed, Time};
 use cinecut_media::decode::{self, fit_size};
+use cinecut_media::painted::{Rect, frame_len};
+use cinecut_media::{CancelToken, Painters, Picture};
 use cinecut_perception::encode::{self, Format};
 use cinecut_perception::image::{ACCENT, Image};
 use cinecut_perception::sheet::{Tile, auto_cols, contact_sheet};
@@ -28,6 +32,9 @@ const SHEET_MAX_W: u32 = 1600;
 const BACKDROP: u8 = 128;
 /// How long `watch target="effect:name"` shows a definition.
 const EFFECT_SECONDS: i64 = 3;
+/// Frames of a clip with effects further apart than this are decoded in runs of their own
+/// (when its footage can be seeked to a frame).
+const PICTURE_GAP_SECONDS: i64 = 3;
 /// The neutral picture under a definition that treats one: two greys (Y', limited range) in
 /// squares of a ninth of the frame's height.
 const NEUTRAL: [u8; 2] = [112, 136];
@@ -94,6 +101,25 @@ enum Subject {
         /// The definition treats a picture: the neutral one stands for it.
         neutral: bool,
     },
+    /// A clip of footage with effects, alone: frames of the clip (timeline time from its first
+    /// frame), its own picture through its effects.
+    Painted {
+        id: String,
+        asset: String,
+        fingerprint: String,
+        src_in: Time,
+        speed: Speed,
+        frames: i64,
+        len: Time,
+        /// On V2..V9: with alpha, cropped, fitted into the frame and transparent around it.
+        overlay: bool,
+        /// Whose rules it is shown by ("V2", "V1", "V1, not placed").
+        rules: String,
+        effects: Vec<String>,
+        /// The source's display size.
+        display: (u32, u32),
+        crop: [f64; 4],
+    },
     Timeline,
 }
 
@@ -123,7 +149,9 @@ impl Engine {
         }
     }
 
-    fn subject(&mut self, target: &str) -> Result<Subject, String> {
+    /// What `target` is. A clip of footage with effects is shown with them (`Painted`), but
+    /// heard (`sound`) as its source.
+    fn subject(&mut self, target: &str, sound: bool) -> Result<Subject, String> {
         if let Some(name) = target.strip_prefix("effect:") {
             return self.effect_subject(name);
         }
@@ -174,6 +202,32 @@ impl Engine {
         if p.assets.contains_key(target) {
             let len = p.assets[target].media.duration;
             return source(target, target, Time::ZERO, len);
+        }
+        if !sound
+            && let Some(c) = p.clips.get(target)
+            && !c.fx.is_empty()
+            && let Some(a) = p.assets.get(&c.asset)
+            && let Some(v) = a.media.video.as_ref()
+        {
+            let fps = p.settings.fps;
+            let frames = c.frames(fps);
+            let (overlay, rules) = placement(p, target);
+            return Ok(Subject::Painted {
+                id: c.id.clone(),
+                asset: a.id.clone(),
+                fingerprint: a.fingerprint.clone(),
+                src_in: c.src_in,
+                speed: c.speed,
+                frames,
+                len: fps.frames_to_time(frames),
+                overlay,
+                rules,
+                effects: c.fx.iter().map(|u| u.effect.clone()).collect(),
+                display: (v.display_width, v.display_height),
+                crop: (c.transform.as_ref())
+                    .filter(|_| overlay)
+                    .map_or([0.0; 4], |t| t.crop),
+            });
         }
         if let Some(c) = p.clips.get(target) {
             return source(&c.asset, &c.id, c.src_in, c.src_out);
@@ -247,13 +301,13 @@ impl Engine {
             Some("png") => Format::Png,
             Some(o) => return Err(format!("unknown format '{o}' (jpeg, png)")),
         };
-        let subject = self.subject(&req.target)?;
+        let subject = self.subject(&req.target, mode == "audio")?;
         let fps = self.project().settings.fps;
         // Range within the subject: source time for sources (relative to a clip's in point
         // for clips), timeline time for the timeline.
         let (len, rate) = match &subject {
             Subject::Source { len, rate, .. } => (*len, *rate),
-            Subject::Drawn { len, .. } => (*len, fps),
+            Subject::Drawn { len, .. } | Subject::Painted { len, .. } => (*len, fps),
             Subject::Timeline => (self.project().duration(), fps),
         };
         if len.0 <= 0 {
@@ -375,6 +429,46 @@ impl Engine {
                     });
                 }
             }
+            (
+                "shots",
+                Subject::Painted {
+                    asset,
+                    fingerprint,
+                    src_in,
+                    speed,
+                    len,
+                    ..
+                },
+            ) => {
+                // The shots of the source the clip shows, at their representative frames.
+                if self.cache().video(fingerprint).is_none() {
+                    analysis_note = Some(self.analyze(asset, cancel)?);
+                }
+                let v = (self.cache().video(fingerprint)).ok_or("video analysis unavailable")?;
+                let (s0, s1) = (
+                    src_in.saturating_add(speed.src(from)),
+                    src_in.saturating_add(speed.src(to)),
+                );
+                let in_range: Vec<_> = (v.shots.iter())
+                    .filter(|s| s.end > s0 && s.start < s1)
+                    .collect();
+                let max = req.n.unwrap_or(MAX_SHEET_FRAMES).clamp(1, MAX_SHEET_FRAMES) as usize;
+                let step = in_range.len().div_ceil(max).max(1);
+                if step > 1 {
+                    header_extra = format!(" (every {step}th of {} shots)", in_range.len());
+                }
+                let last = len.saturating_sub(fps.frame_duration());
+                for s in in_range.iter().step_by(step) {
+                    let t = speed.timeline(s.rep.max(s0).saturating_sub(*src_in));
+                    picks.push(Shot {
+                        t: snap_floor(t.min(last)),
+                        label: String::new(),
+                        sub: Some(format!("shot {} {}-{}", s.n, s.start.clock_short(), s.end.clock_short())),
+                        meta: json!({ "shot": s.n, "shot_start": s.start.clock_short(), "shot_end": s.end.clock_short(), "motion": s.motion, "luma": s.luma, "sharpness": s.sharpness }),
+                    });
+                }
+                picks.dedup_by(|a, b| a.t == b.t);
+            }
             ("shots", Subject::Timeline) => {
                 // Storyboard: the middle frame of every timeline item in range.
                 let layout = self.project().layout();
@@ -418,7 +512,7 @@ impl Engine {
         }
         // A heavy source without a proxy: say how to make looking at it cheaper.
         let heavy_hint = match &subject {
-            Subject::Source { id, .. } => self.project().assets.get(id).and_then(|a| {
+            Subject::Source { id, .. } | Subject::Painted { asset: id, .. } => self.project().assets.get(id).and_then(|a| {
                 (crate::proxy::is_heavy(a) && self.proxy_of(a).is_none()).then(|| {
                     format!("note: '{id}' is decoded at full size; inspect q=proxy id={id} makes a 720p proxy that watch, analysis and previews read instead")
                 })
@@ -426,6 +520,7 @@ impl Engine {
             Subject::Drawn { .. } | Subject::Timeline => None,
         };
         // 2. Resolve the file to decode and the label of every pick.
+        let mut notes: Vec<String> = Vec::new();
         let (file, dw, dh, origin, source, title) = match subject {
             Subject::Source {
                 id,
@@ -523,6 +618,47 @@ impl Engine {
                     from.clock_short(),
                     to.clock_short()
                 );
+                (PathBuf::new(), fw, fh, Time::ZERO, None, title)
+            }
+            Subject::Painted {
+                id,
+                asset,
+                src_in,
+                speed,
+                overlay,
+                rules,
+                effects,
+                ..
+            } => {
+                for p in picks.iter_mut() {
+                    let frame = fps.time_to_frames_floor(p.t);
+                    let src = src_in.saturating_add(speed.src(p.t));
+                    p.label = format!("{id} +{}", p.t.clock_short());
+                    if p.sub.is_none() {
+                        p.sub = Some(format!("{asset} {} frame {frame}", src.clock_short()));
+                    }
+                    let m = json!({ "clip": id, "clip_offset": p.t.clock_short(), "frame": frame, "source": asset, "src": src.clock_short(), "src_s": src.as_secs_f64() });
+                    merge(&mut p.meta, m);
+                }
+                let (fw, fh) = (
+                    self.project().settings.width,
+                    self.project().settings.height,
+                );
+                let title = format!(
+                    "{id} with its effects ({}) as on {rules} {}-{} {mode}{header_extra}{}",
+                    effects.join(", "),
+                    from.clock_short(),
+                    to.clock_short(),
+                    if *overlay { ", drawn on grey" } else { "" }
+                );
+                notes.push(format!(
+                    "the clip alone{}: the timeline's scale, position, opacity and fades are not in it (target=timeline shows them)",
+                    if *overlay {
+                        ", cropped and fitted into the frame"
+                    } else {
+                        ", fitted into the frame"
+                    }
+                ));
                 (PathBuf::new(), fw, fh, Time::ZERO, None, title)
             }
             Subject::Timeline => {
@@ -697,11 +833,34 @@ impl Engine {
                 .map(|p| fps.time_to_frames_floor(p.t))
                 .collect();
             for (k, img) in self
-                .draw_frames(paint, &ns, (w, h), *neutral)?
+                .draw_drawn(paint, &ns, (w, h), *neutral)?
                 .into_iter()
                 .enumerate()
             {
                 frames[k] = Some(img);
+            }
+        }
+        if let Subject::Painted {
+            id, frames: total, ..
+        } = subject
+        {
+            let ns: Vec<i64> = picks
+                .iter()
+                .map(|p| fps.time_to_frames_floor(p.t))
+                .collect();
+            if let Some(n) = ns.iter().find(|&&n| n < 0 || n >= *total) {
+                return Err(format!(
+                    "{} is outside clip '{id}' (it lasts {})",
+                    fps.frames_to_time(*n).clock_short(),
+                    fps.frames_to_time(*total).clock_short()
+                ));
+            }
+            let (images, proxy) = self.painted_frames(subject, &ns, (w, h), cancel)?;
+            for (k, img) in images.into_iter().enumerate() {
+                frames[k] = Some(img);
+            }
+            if proxy {
+                notes.push("read from its proxy, as previews read it".into());
             }
         }
         let missing: Vec<usize> = (0..frames.len()).filter(|i| frames[*i].is_none()).collect();
@@ -723,6 +882,7 @@ impl Engine {
             }
         }
         let mut lines = vec![title.clone()];
+        lines.extend(notes);
         let mut meta = Vec::new();
         let mut images = Vec::new();
         let mut tiles: Vec<Tile> = Vec::new();
@@ -777,38 +937,122 @@ impl Engine {
     /// Clip frames `ns` of a drawing at `size`, drawn as renders draw them (through the
     /// planes of a render, with alpha), on neutral grey where they are transparent. `neutral`:
     /// the neutral picture is the clip's own.
-    fn draw_frames(
+    fn draw_drawn(
         &mut self,
         paint: &Paint,
         ns: &[i64],
         (w, h): (u32, u32),
         neutral: bool,
     ) -> Result<Vec<Image>, String> {
-        let library = (self.shelf.prepare(&self.fs, &self.base_dir, [paint])?).library;
-        let composer = cinecut_effects::Composer::new(paint, library, (w, h), true)
-            .map_err(|e| e.to_string())?;
-        let mut planes = vec![0u8; composer.frame_len()];
         let own = neutral.then(|| neutral_picture(w, h));
+        let picture = own.as_deref().map(|yuv| Picture {
+            w,
+            h,
+            yuv,
+            alpha: true,
+            inside: Rect { x: 0, y: 0, w, h },
+        });
+        self.draw_frames(paint, ns, (w, h), true, &vec![picture; ns.len()])
+    }
+
+    /// Clip frames `ns` of the clip of footage with effects `subject` at `size`: its own picture
+    /// as a render hands it to its effects (`pictures`, from a plan of the clip alone), drawn by
+    /// them. Frames are decoded in one run per group of nearby frames, or in one run from the
+    /// clip's in point when its footage cannot be seeked to a frame; from a proxy when the frames
+    /// fit into it (then the second value is true).
+    fn painted_frames(
+        &mut self,
+        subject: &Subject,
+        ns: &[i64],
+        (w, h): (u32, u32),
+        cancel: &CancelToken,
+    ) -> Result<(Vec<Image>, bool), String> {
+        let Subject::Painted {
+            id,
+            asset,
+            overlay,
+            display,
+            crop,
+            ..
+        } = subject
+        else {
+            return Err("not a clip with effects".into());
+        };
+        let backend = self.backend().ok_or("media backend unavailable")?.clone();
+        let project = std::sync::Arc::clone(self.session_project());
+        let fps = project.settings.fps;
+        let seekable = (project.clips.get(id))
+            .and_then(|c| paint_of(&project, c))
+            .and_then(|p| p.inputs.first().map(|i| i.seekable))
+            .unwrap_or(false);
+        let proxy = (project.assets.get(asset)).is_some_and(|a| self.proxy_of(a).is_some())
+            && proxy_fits(*display, *crop, (w, h));
+        let gap = fps.time_to_frames_round(Time::from_secs(PICTURE_GAP_SECONDS));
+        let mut out: Vec<Option<Image>> = (0..ns.len()).map(|_| None).collect();
+        for (lo, hi) in frame_ranges(ns, seekable, gap) {
+            let at: Vec<usize> = (0..ns.len())
+                .filter(|&k| ns[k] >= lo && ns[k] < hi)
+                .collect();
+            let want: Vec<i64> = at.iter().map(|&k| ns[k]).collect();
+            let mut plan = clip_alone(&project, id, *overlay, (lo, hi)).map_err(|d| {
+                (d.iter().map(|d| d.message.as_str()))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            })?;
+            if proxy {
+                self.use_proxies(&project, &mut plan);
+            }
+            let pictures =
+                cinecut_media::pictures::pictures(&backend, &plan, (w, h), &want, cancel)
+                    .map_err(|e| e.to_string())?;
+            let paint = (plan.paints().next().cloned()).ok_or("the clip has no effects")?;
+            let under: Vec<Option<Picture>> = (pictures.frames.iter())
+                .map(|yuv| {
+                    Some(Picture {
+                        w,
+                        h,
+                        yuv,
+                        alpha: pictures.alpha,
+                        inside: pictures.inside,
+                    })
+                })
+                .collect();
+            let images = self.draw_frames(&paint, &want, (w, h), pictures.alpha, &under)?;
+            for (k, img) in at.into_iter().zip(images) {
+                out[k] = Some(img);
+            }
+        }
+        let images = (out.into_iter())
+            .map(|i| i.ok_or("a frame was not drawn"))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((images, proxy))
+    }
+
+    /// Frames `ns` of `paint` at `size` through the renders' painter, each over its picture in
+    /// `under` (planes with alpha when `alpha`), on neutral grey where they are transparent.
+    fn draw_frames(
+        &mut self,
+        paint: &Paint,
+        ns: &[i64],
+        (w, h): (u32, u32),
+        alpha: bool,
+        under: &[Option<Picture>],
+    ) -> Result<Vec<Image>, String> {
+        let prepared = self.shelf.prepare(&self.fs, &self.base_dir, [paint])?;
+        let painters = crate::fx::FxPainters::new(prepared);
+        let painter = painters.painter(paint, (w, h), alpha)?;
+        let mut planes = vec![0u8; frame_len((w, h), alpha)];
         let mut canvas = cinecut_effects::Canvas::new(w, h);
         let mut out = Vec::with_capacity(ns.len());
-        for &n in ns {
-            let picture = own.as_ref().map(|data| cinecut_effects::Picture {
-                planes: cinecut_effects::Planes {
-                    w,
-                    h,
-                    data,
-                    alpha: true,
-                },
-                inside: cinecut_effects::Rect::full(w, h),
-            });
-            composer
-                .paint(n, picture, &mut planes)
+        for (k, &n) in ns.iter().enumerate() {
+            painter
+                .paint(n, under.get(k).copied().flatten(), &mut planes)
                 .map_err(|e| format!("frame {n}: {e}"))?;
             let p = cinecut_effects::Planes {
                 w,
                 h,
                 data: &planes,
-                alpha: true,
+                alpha,
             };
             cinecut_effects::yuv::to_rgba(&p, cinecut_effects::Rect::full(w, h), &mut canvas)?;
             // Premultiplied: what is left of the backdrop shows through.
@@ -844,6 +1088,9 @@ impl Engine {
         let (analysis, origin, title, note) = match subject {
             Subject::Drawn { label, .. } => {
                 return Err(format!("'{label}' is a drawing and has no sound"));
+            }
+            Subject::Painted { id, .. } => {
+                return Err(format!("'{id}' is heard as its source"));
             }
             Subject::Source {
                 id,
@@ -959,7 +1206,7 @@ impl Engine {
             ));
         }
         let asset = match subject {
-            Subject::Source { id, .. } => Some(id.as_str()),
+            Subject::Source { id, .. } | Subject::Painted { asset: id, .. } => Some(id.as_str()),
             Subject::Drawn { .. } | Subject::Timeline => None,
         };
         t.push('\n');
@@ -1019,4 +1266,55 @@ fn neutral_picture(w: u32, h: u32) -> Vec<u8> {
     data.resize(data.len() + 2 * chroma, 128);
     data.resize(data.len() + wu * hu, 255);
     data
+}
+
+/// Whether clip `id` is shown as an overlay (on V2..V9), and whose rules it is shown by.
+fn placement(p: &Project, id: &str) -> (bool, String) {
+    let has = |items: &[Item]| {
+        items
+            .iter()
+            .any(|i| matches!(i, Item::Clip { clip } | Item::Placed { clip, .. } if clip == id))
+    };
+    if let Some(t) =
+        (p.timeline.tracks.iter()).find(|t| overlay_track_number(&t.id).is_some() && has(&t.items))
+    {
+        return (true, t.id.clone());
+    }
+    if has(&p.main_track().items) {
+        return (false, "V1".into());
+    }
+    match p.sequences.iter().find(|(_, items)| has(items)) {
+        Some((name, _)) => (false, format!("V1, in sequence {name}")),
+        None => (false, "V1, not placed".into()),
+    }
+}
+
+/// Ranges of clip frames `[lo, hi)` to decode for `ns`: one for all when the footage cannot be
+/// seeked to a frame (it is decoded from the clip's in point anyway), else one per run of frames
+/// at most `gap` apart.
+fn frame_ranges(ns: &[i64], seekable: bool, gap: i64) -> Vec<(i64, i64)> {
+    let mut sorted = ns.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut out: Vec<(i64, i64)> = Vec::new();
+    for n in sorted {
+        match out.last_mut() {
+            Some(r) if !seekable || n - (r.1 - 1) <= gap => r.1 = n + 1,
+            _ => out.push((n, n + 1)),
+        }
+    }
+    out
+}
+
+/// Whether a proxy of a source of display size `src` holds the pixels a picture of `size` shows
+/// of it, cropped by `crop` (fractions of the left, top, right and bottom) and fitted.
+fn proxy_fits(src: (u32, u32), crop: [f64; 4], (w, h): (u32, u32)) -> bool {
+    let (pw, ph) = cinecut_media::proxy::proxy_size(src);
+    let cw = f64::from(src.0) * (1.0 - crop[0] - crop[2]);
+    let ch = f64::from(src.1) * (1.0 - crop[1] - crop[3]);
+    if cw <= 0.0 || ch <= 0.0 {
+        return false;
+    }
+    let s = (f64::from(w) / cw).min(f64::from(h) / ch);
+    s * f64::from(src.0) <= f64::from(pw) + 0.5 && s * f64::from(src.1) <= f64::from(ph) + 0.5
 }
