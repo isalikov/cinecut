@@ -669,6 +669,16 @@ pub fn cache_parts(
     range: Option<(i64, i64)>,
     max_inputs: usize,
 ) -> Result<Vec<(i64, i64)>, Vec<Diagnostic>> {
+    cache_parts_within(project, range, max_inputs, &|_| true)
+}
+
+/// `cache_parts`, with each part also accepted by `fits` (see `parts_within`).
+pub fn cache_parts_within(
+    project: &Project,
+    range: Option<(i64, i64)>,
+    max_inputs: usize,
+    fits: &dyn Fn(&RenderPlan) -> bool,
+) -> Result<Vec<(i64, i64)>, Vec<Diagnostic>> {
     let whole = plan(project, range)?;
     let (from, to) = (whole.start_frame, whole.start_frame + whole.total_frames);
     let max_frames = whole.fps.time_to_frames_floor(MAX_CACHE_PART).max(1);
@@ -687,7 +697,7 @@ pub fn cache_parts(
     bounds.push(to);
     let mut out = Vec::new();
     for w in bounds.windows(2) {
-        out.extend(parts(project, Some((w[0], w[1])), max_inputs)?);
+        out.extend(parts_within(project, Some((w[0], w[1])), max_inputs, fits)?);
     }
     Ok(out)
 }
@@ -706,9 +716,21 @@ pub fn parts(
     range: Option<(i64, i64)>,
     max_inputs: usize,
 ) -> Result<Vec<(i64, i64)>, Vec<Diagnostic>> {
+    parts_within(project, range, max_inputs, &|_| true)
+}
+
+/// `parts`, with each part also accepted by `fits`: the renderer's limit on what one part may
+/// need at once besides inputs (the room its painted pictures take). `fits` must only grow
+/// stricter as a range grows. A part of one frame is taken even when `fits` refuses it.
+pub fn parts_within(
+    project: &Project,
+    range: Option<(i64, i64)>,
+    max_inputs: usize,
+    fits: &dyn Fn(&RenderPlan) -> bool,
+) -> Result<Vec<(i64, i64)>, Vec<Diagnostic>> {
     let whole = plan(project, range)?;
     let (from, to) = (whole.start_frame, whole.start_frame + whole.total_frames);
-    if whole.inputs() <= max_inputs {
+    if whole.inputs() <= max_inputs && fits(&whole) {
         return Ok(vec![(from, to)]);
     }
     let mut cuts: Vec<i64> = whole
@@ -720,7 +742,8 @@ pub fn parts(
         .collect();
     cuts.sort_unstable();
     cuts.dedup();
-    let fits = |a: i64, b: i64| plan(project, Some((a, b))).is_ok_and(|p| p.inputs() <= max_inputs);
+    let accepted = |p: &RenderPlan| p.inputs() <= max_inputs && fits(p);
+    let fits = |a: i64, b: i64| plan(project, Some((a, b))).is_ok_and(|p| accepted(&p));
     let mut out = Vec::new();
     let mut start = from;
     while start < to {
@@ -742,8 +765,10 @@ pub fn parts(
         let end = if lo > 0 {
             next[lo - 1]
         } else {
-            // Not even the next cut fits: end on the last frame that does.
-            if !fits(start, start + 1) {
+            // Not even the next cut fits: end on the last frame that does, or after one frame
+            // that only `fits` refuses.
+            let one = plan(project, Some((start, start + 1)));
+            if !one.as_ref().is_ok_and(|p| p.inputs() <= max_inputs) {
                 return Err(vec![Diagnostic::new(
                     validate::Severity::Error,
                     "RENDER_TOO_COMPLEX",
@@ -754,6 +779,9 @@ pub fn parts(
                 )]);
             }
             let (mut lo, mut hi) = (start + 1, next.first().copied().unwrap_or(to) - 1);
+            if !one.as_ref().is_ok_and(accepted) {
+                hi = lo;
+            }
             while lo < hi {
                 let mid = lo + (hi - lo + 1) / 2;
                 if fits(start, mid) {

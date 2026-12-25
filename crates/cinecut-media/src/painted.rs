@@ -11,8 +11,18 @@
 //! overlays. Media never converts colours and never sees RGB (D46).
 //!
 //! An intermediate holds exactly the frames the graph reads, at the render's frame size, at the
-//! timeline rate: on V1 the segment's frames, on an overlay its frames from the one the graph
-//! decodes from (`render::overlay_skip`), so fades and keys work on them as on a source.
+//! timeline rate: on V1 the segment's frames, on an overlay its frames from the first one its
+//! fades need (`render::graph_skip`), so fades and keys work on them as on a source. Footage that
+//! cannot be seeked to a frame is decoded from the item's start, but only those frames are kept.
+//!
+//! Effects are computed on a picture of the project's frame, whatever an overlay's scale: its
+//! source is cropped, fitted to the frame and padded with transparency, and the graph then
+//! scales the painted frame to the overlay's size and places it. Under an effect that changes
+//! nothing, an overlay of the frame's size is therefore bit-exact, and a smaller one whose source
+//! has the frame's size and BT.709 colours is scaled once, as without effects (within 2 in luma
+//! and 8 in chroma). Any other source is resampled twice, once to the frame and once to the
+//! overlay: the same place, different rounding. An overlay with effects and a scale above 1
+//! enlarges the frame-sized picture, not the source.
 
 use crate::backend::Backend;
 use crate::error::MediaError;
@@ -102,9 +112,10 @@ pub fn painted_bytes(plan: &RenderPlan, profile: Profile) -> u64 {
         .iter()
         .filter(|s| s.paint.is_some())
         .map(|s| s.frames as u64 * frame_len(size, false) as u64);
-    let overlays = plan.overlays.iter().filter(|o| o.paint.is_some()).map(|o| {
-        (o.head - render::overlay_skip(o) + o.frames) as u64 * frame_len(size, true) as u64
-    });
+    let overlays =
+        plan.overlays.iter().filter(|o| o.paint.is_some()).map(|o| {
+            (o.head - render::graph_skip(o) + o.frames) as u64 * frame_len(size, true) as u64
+        });
     segs.chain(overlays).sum::<u64>() / 2
 }
 
@@ -182,7 +193,7 @@ pub(crate) fn jobs<'a>(
         let Some(paint) = o.paint.as_deref() else {
             continue;
         };
-        let skip = render::overlay_skip(o);
+        let skip = render::graph_skip(o);
         let count = o.head - skip + o.frames;
         let (decode, inside) = if paint.inputs.is_empty() {
             (None, full(size))
@@ -241,7 +252,8 @@ pub(crate) fn fitted((iw, ih): (u32, u32), (w, h): (u32, u32)) -> Rect {
 
 /// The overlay's source as its picture before effects: cropped and fitted into the frame
 /// (`r`, from `Paint::picture_rect`) with the filters the overlay graph uses without effects,
-/// graded, and padded with transparency to the frame.
+/// graded, and padded with transparency to the frame; item frames `skip..skip + count`, decoded
+/// from where the source can be seeked to (`render::overlay_skip`).
 fn overlay_decode(
     plan: &RenderPlan,
     o: &PlannedOverlay,
@@ -252,12 +264,22 @@ fn overlay_decode(
     look: &str,
 ) -> Vec<OsString> {
     let fps = plan.fps.ratio();
-    let (mut args, off) = render::overlay_input(plan, o, skip, count);
+    let from = render::overlay_skip(o).min(skip);
+    let (mut args, off) = render::overlay_input(plan, o, from, skip - from + count);
+    let trim = if skip > from {
+        format!(
+            "trim=start_frame={}:end_frame={},setpts=PTS-STARTPTS",
+            skip - from,
+            skip - from + count
+        )
+    } else {
+        format!("trim=end_frame={count}")
+    };
     let (cx, cy, cw, ch) = r.crop;
     args.extend([
         "-filter_complex".into(),
         format!(
-            "[0:v:0]{},fps={fps}:start_time=0,{}crop={cw}:{ch}:{cx}:{cy},scale={}:{}:flags=bicubic{},{}{look}setsar=1,format=yuva420p,{SDR709},pad={w}:{h}:{}:{}:color=black@0,tpad=stop_mode=clone:stop=-1,trim=end_frame={count}[p]",
+            "[0:v:0]{},fps={fps}:start_time=0,{}crop={cw}:{ch}:{cx}:{cy},scale={}:{}:flags=bicubic{},{}{look}setsar=1,format=yuva420p,{SDR709},pad={w}:{h}:{}:{}:color=black@0,tpad=stop_mode=clone:stop=-1,{trim}[p]",
             render::setpts(o.speed, off),
             render::stretch(&o.picture),
             r.w,

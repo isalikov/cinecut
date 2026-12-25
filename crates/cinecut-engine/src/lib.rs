@@ -169,6 +169,9 @@ pub struct Engine {
     render_inputs: usize,
     /// Size cap of the preview part cache (`PART_CACHE_BYTES` unless a test lowers it).
     part_cache_bytes: u64,
+    /// Room the painted pictures of one part may take at once (`MAX_PAINTED_BYTES` unless a
+    /// test lowers it); longer parts are split.
+    painted_part_bytes: u64,
     /// Fonts and pictures of drawings and effects, kept between calls.
     shelf: fx::Shelf,
     /// Effect definitions compiled once.
@@ -270,6 +273,7 @@ impl Engine {
             history_cap: history::HISTORY_MAX_BYTES,
             render_inputs: default_render_inputs(),
             part_cache_bytes: PART_CACHE_BYTES,
+            painted_part_bytes: cinecut_media::painted::MAX_PAINTED_BYTES,
             shelf: fx::Shelf::new(),
             compiled: fx::Compiled::default(),
             fx_lint: fx_lint::Answers::default(),
@@ -333,6 +337,7 @@ impl Engine {
             history_cap: self.history_cap,
             render_inputs: self.render_inputs,
             part_cache_bytes: self.part_cache_bytes,
+            painted_part_bytes: self.painted_part_bytes,
             shelf: self.shelf.clone(),
             compiled: self.compiled.clone(),
             fx_lint: self.fx_lint.clone(),
@@ -350,7 +355,14 @@ impl Engine {
         self.part_cache_bytes = bytes;
     }
 
-    /// The plans of a render: the whole range and its parts (one part when it fits one run),
+    /// Room the painted pictures of one render part may take at once, above which a render is
+    /// split into more parts (tests lower it).
+    pub fn set_painted_part_limit(&mut self, bytes: u64) {
+        self.painted_part_bytes = bytes;
+    }
+
+    /// The plans of a render: the whole range and its parts (one part when it fits one run,
+    /// and, for the pictures of `painted`, when its painted pictures fit the room for them),
     /// with ducking beds given their volume keys.
     fn plans(
         &self,
@@ -358,6 +370,7 @@ impl Engine {
         range: Option<(i64, i64)>,
         cached: bool,
         limit: usize,
+        painted: Option<Profile>,
         cancel: &CancelToken,
     ) -> Result<(plan::RenderPlan, Vec<plan::RenderPlan>), String> {
         let joined = |d: Vec<Diagnostic>| {
@@ -369,10 +382,16 @@ impl Engine {
         let whole = plan::plan(p, range).map_err(joined)?;
         // Cached renders (previews) are cut into content-defined parts so that unchanged
         // parts keep their plans across edits.
+        let room = |pl: &plan::RenderPlan| match painted {
+            Some(profile) => {
+                cinecut_media::painted::painted_bytes(pl, profile) <= self.painted_part_bytes
+            }
+            None => true,
+        };
         let ranges = if cached {
-            plan::cache_parts(p, range, limit)
+            plan::cache_parts_within(p, range, limit, &room)
         } else {
-            plan::parts(p, range, limit)
+            plan::parts_within(p, range, limit, &room)
         }
         .map_err(joined)?;
         let parts = if ranges.len() == 1 {
@@ -1193,8 +1212,14 @@ impl Engine {
         // half as many inputs per run.
         let mut limit = self.render_inputs;
         let (mut plan, mut parts, painters, mut report) = loop {
-            let (mut plan, mut parts) =
-                self.plans(&snapshot, range, cache.is_some(), limit, cancel)?;
+            let (mut plan, mut parts) = self.plans(
+                &snapshot,
+                range,
+                cache.is_some(),
+                limit,
+                Some(profile),
+                cancel,
+            )?;
             // Loudness target: one gain from the measured mix of the whole timeline (so range
             // renders get the same gain), then a -1 dBFS sample-peak limiter.
             if let Some(t) = target
@@ -1325,7 +1350,7 @@ impl Engine {
         if let Some(l) = self.cache.loudness("mix", &key) {
             return Ok(l);
         }
-        let (_, parts) = self.plans(p, None, false, self.render_inputs, cancel)?;
+        let (_, parts) = self.plans(p, None, false, self.render_inputs, None, cancel)?;
         let a = render::measure_mix(self.need_backend()?, &parts, cancel)
             .map_err(|e| format!("measuring the mix failed: {e}"))?;
         let l = cache::Loudness {

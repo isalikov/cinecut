@@ -454,7 +454,17 @@ pub(crate) fn segment_picture(
 /// into the shown part (fades are on the full length) or seeking is not frame-exact (speed,
 /// rate conversion), otherwise the first frame shown.
 pub(crate) fn overlay_skip(o: &PlannedOverlay) -> i64 {
-    let mut skip = if o.fade_in_frames > o.head || !o.seekable {
+    skip_for(o, o.seekable)
+}
+
+/// The item frame of an overlay's first frame in the graph: `overlay_skip`, except for a
+/// painted picture, which holds only the frames the fades need however its source is decoded.
+pub(crate) fn graph_skip(o: &PlannedOverlay) -> i64 {
+    skip_for(o, o.seekable || o.paint.is_some())
+}
+
+fn skip_for(o: &PlannedOverlay, seekable: bool) -> i64 {
+    let mut skip = if o.fade_in_frames > o.head || !seekable {
         0
     } else {
         o.head
@@ -810,7 +820,7 @@ fn build(
             })?),
             None => None,
         };
-        let skip = overlay_skip(o);
+        let skip = graph_skip(o);
         let needed = o.head - skip + o.frames;
         let off = match painted {
             Some(file) => {
@@ -1517,6 +1527,11 @@ impl PartCache {
     /// Remove the least recently used entries above the cap, and pending files older than an
     /// hour (left by runs that were killed).
     fn trim(&self) {
+        self.trim_keeping(&[]);
+    }
+
+    /// `trim`, never removing the files in `keep` (what a render still needs).
+    fn trim_keeping(&self, keep: &[PathBuf]) {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return;
         };
@@ -1540,15 +1555,85 @@ impl PartCache {
             if total <= self.cap_bytes {
                 break;
             }
-            if std::fs::remove_file(&path).is_ok() {
+            if !keep.contains(&path) && std::fs::remove_file(&path).is_ok() {
                 total -= len;
             }
         }
     }
 }
 
-/// Make one painted picture into `file`, or take it from the cache. With a cache it is written
-/// under a pending name and renamed when complete; a failed run leaves nothing behind.
+/// Parts shorter than this may be encoded with less reordering delay than longer ones: x264
+/// sets its delay when the frame after its B-frame delay arrives, so a part of up to 2 frames
+/// has none. Every part of at least this many frames has the full delay of the encoder's
+/// settings, which are the same for all parts of a render.
+const SHORT_PART: i64 = 8;
+
+/// The parts (by their lengths in frames) whose decode delays the join reads: none when no
+/// part is shorter than `SHORT_PART`, since all then share one delay; else the short ones and
+/// the first longer one, which stands for all longer ones.
+fn delay_probes(lengths: &[i64]) -> Vec<usize> {
+    if lengths.iter().all(|&n| n >= SHORT_PART) {
+        return Vec::new();
+    }
+    let long = lengths.iter().position(|&n| n >= SHORT_PART);
+    (0..lengths.len())
+        .filter(|&k| lengths[k] < SHORT_PART || Some(k) == long)
+        .collect()
+}
+
+/// The largest decode delay of the part pictures `files`, in frames (how far a part's first
+/// decode time lies before its first display time), when they do not all have the same.
+fn uneven_delay(
+    backend: &Backend,
+    files: &[PathBuf],
+    fps: cinecut_core::time::Rate,
+    cancel: &CancelToken,
+) -> Result<Option<i64>, MediaError> {
+    if files.len() < 2 {
+        return Ok(None);
+    }
+    let mut delays = Vec::new();
+    for f in files {
+        let mut args: Vec<OsString> = [
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-read_intervals",
+            "%+#1",
+            "-show_entries",
+            "packet=pts,dts:stream=time_base",
+            "-of",
+            "json",
+        ]
+        .iter()
+        .map(OsString::from)
+        .collect();
+        args.push(Backend::input(f));
+        let (out, fin) = process::run(&backend.ffprobe, &args, Limits::secs(30), cancel)?;
+        process::check(&fin, "reading the decode times of a part")?;
+        let v: serde_json::Value =
+            serde_json::from_slice(&out).map_err(|e| MediaError::Parse(e.to_string()))?;
+        let tb = v["streams"][0]["time_base"].as_str().unwrap_or("");
+        let (tn, td) = tb
+            .split_once('/')
+            .and_then(|(n, d)| Some((n.parse::<i128>().ok()?, d.parse::<i128>().ok()?)))
+            .filter(|&(n, d)| n > 0 && d > 0)
+            .ok_or_else(|| MediaError::Parse(format!("time base '{tb}' of a part")))?;
+        let packet = &v["packets"][0];
+        let (pts, dts) = (packet["pts"].as_i64(), packet["dts"].as_i64());
+        let ahead = i128::from(pts.unwrap_or(0) - dts.unwrap_or(0)).max(0);
+        // In frames, to the nearest.
+        let (num, den) = (ahead * tn * i128::from(fps.num), td * i128::from(fps.den));
+        delays.push(((2 * num + den) / (2 * den)) as i64);
+    }
+    let max = delays.iter().copied().max().unwrap_or(0);
+    Ok(delays.iter().any(|&d| d != max).then_some(max))
+}
+
+/// Make one painted picture into `file`, or take it from the cache; true when it was written.
+/// With a cache it is written under a pending name and renamed when complete; a failed run
+/// leaves nothing behind.
 fn make_painted(
     backend: &Backend,
     job: &painted::Job,
@@ -1556,18 +1641,20 @@ fn make_painted(
     cache: Option<&PartCache>,
     painters: &dyn Painters,
     cancel: &CancelToken,
-) -> Result<(), MediaError> {
+) -> Result<bool, MediaError> {
     let Some(c) = cache else {
-        return painted::make(backend, job, file, painters, cancel).inspect_err(|_| {
-            let _ = std::fs::remove_file(file);
-        });
+        return painted::make(backend, job, file, painters, cancel)
+            .map(|()| true)
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(file);
+            });
     };
     if c.take(file) {
-        return Ok(());
+        return Ok(false);
     }
     let tmp = c.pending(file);
     match painted::make(backend, job, &tmp, painters, cancel) {
-        Ok(()) => std::fs::rename(&tmp, file).map_err(|e| {
+        Ok(()) => std::fs::rename(&tmp, file).map(|()| true).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             MediaError::Io(e.to_string())
         }),
@@ -1634,7 +1721,15 @@ pub fn render_parts_painted(
     let t0 = Instant::now();
     let (mut pictures, mut sounds) = (String::new(), String::new());
     let mut reused = (0, 0);
+    // With a cache: this render's finished part files, which the join still needs. The cache
+    // is trimmed after every part and painted picture that wrote into it (a hit adds nothing),
+    // so that a long preview holds at most its cap, these files and the painted pictures of
+    // one part.
+    let mut finished: Vec<PathBuf> = Vec::new();
+    // Each part's picture and its length in frames, for the join.
+    let mut picture_files: Vec<(PathBuf, i64)> = Vec::new();
     for (i, part) in parts.iter().enumerate() {
+        let mut wrote = false;
         let titles_dir = dir.path().join(format!("titles{i}"));
         std::fs::create_dir_all(&titles_dir).map_err(|e| MediaError::Io(e.to_string()))?;
         let titles = title_images(part, size, &titles_dir)?;
@@ -1684,9 +1779,11 @@ pub fn render_parts_painted(
                         } else {
                             reused.1 += 1;
                         }
+                        finished.push(hit.clone());
                         let line = concat_line(&hit);
                         if n == 0 {
                             pictures.push_str(&line);
+                            picture_files.push((hit.clone(), part.total_frames));
                         } else {
                             sounds.push_str(&line);
                         }
@@ -1698,7 +1795,13 @@ pub fn render_parts_painted(
             };
             if n == 0 {
                 for (job, file) in &made {
-                    make_painted(backend, job, file, cache, painters, cancel)?;
+                    let new = make_painted(backend, job, file, cache, painters, cancel)?;
+                    if let (true, Some(c)) = (new, cache) {
+                        wrote = true;
+                        let mut keep = finished.clone();
+                        keep.extend(made.iter().map(|(_, f)| f.clone()));
+                        c.trim_keeping(&keep);
+                    }
                 }
             }
             if let (Some((tmp, _)), Some(last)) = (&target, args.last_mut()) {
@@ -1728,6 +1831,7 @@ pub fn render_parts_painted(
             let written = match (ran, target) {
                 (Ok(()), Some((tmp, hit))) => {
                     std::fs::rename(&tmp, &hit).map_err(|e| MediaError::Io(e.to_string()))?;
+                    wrote = true;
                     hit
                 }
                 (Ok(()), None) => file,
@@ -1741,9 +1845,15 @@ pub fn render_parts_painted(
             let line = concat_line(&written);
             if n == 0 {
                 pictures.push_str(&line);
+                picture_files.push((written.clone(), part.total_frames));
             } else {
                 sounds.push_str(&line);
             }
+            finished.push(written);
+        }
+        // The painted pictures of a finished part may go now, when the cap asks for it.
+        if let (true, Some(c)) = (wrote, cache) {
+            c.trim_keeping(&finished);
         }
     }
     let (vlist, alist) = (
@@ -1770,6 +1880,25 @@ pub fn render_parts_painted(
             .iter()
             .map(OsString::from),
     );
+    // Parts encoded with different decode delays (B-frames in a long part, none in a part of a
+    // frame or two) leave a jump in the decode times where they meet, which the file counts as
+    // a longer frame. Then the joined picture gets decode times one frame apart, as early as
+    // the largest delay asks (never after a frame is shown); otherwise they stay as they are.
+    let lengths: Vec<i64> = picture_files.iter().map(|(_, n)| *n).collect();
+    let probed: Vec<PathBuf> = delay_probes(&lengths)
+        .into_iter()
+        .map(|k| picture_files[k].0.clone())
+        .collect();
+    if let Some(d) = uneven_delay(backend, &probed, whole.fps, cancel)? {
+        args.push("-bsf:v".into());
+        args.push(
+            format!(
+                "setts=pts=PTS:dts=(N-{d})*{}/({}*TB)",
+                whole.fps.den, whole.fps.num
+            )
+            .into(),
+        );
+    }
     args.extend(aac_args(profile, whole.sample_rate));
     args.extend(
         ["-movflags", "+faststart", "-f", "mp4"]
@@ -2535,5 +2664,20 @@ mod tests {
         assert_eq!(output_size(&p, Profile::Preview), (640, 360));
         let args = compile(&p, Profile::Preview, "libx264", Path::new("p.mp4"), &[]).unwrap();
         assert!(args.iter().any(|a| a == "ultrafast"));
+    }
+
+    #[test]
+    fn the_join_reads_decode_delays_only_beside_short_parts() {
+        // No short part: no probe at all, however many parts.
+        assert!(delay_probes(&[]).is_empty());
+        assert!(delay_probes(&[30]).is_empty());
+        assert!(delay_probes(&[SHORT_PART; 60]).is_empty());
+        // The short ones and the first longer one.
+        assert_eq!(delay_probes(&[58, 2]), [0, 1]);
+        assert_eq!(delay_probes(&[1, 59]), [0, 1]);
+        assert_eq!(delay_probes(&[30, 30, 2, 30, 1]), [0, 2, 4]);
+        assert_eq!(delay_probes(&[SHORT_PART - 1, SHORT_PART]), [0, 1]);
+        // Only short parts: all of them.
+        assert_eq!(delay_probes(&[1, 1, 1]), [0, 1, 2]);
     }
 }

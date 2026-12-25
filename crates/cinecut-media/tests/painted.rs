@@ -14,7 +14,7 @@
 use cinecut_core::Project;
 use cinecut_core::effect::{Drawing, DrawingSource, EffectDef, EffectUse};
 use cinecut_core::look::{Grade, Look};
-use cinecut_core::plan::{Paint, RenderPlan, plan};
+use cinecut_core::plan::{Paint, RenderPlan, cache_parts_within, parts_within, plan};
 use cinecut_core::project::{Asset, Clip, Item, Transform, TransitionKind};
 use cinecut_core::time::{Rate, Speed, Time};
 use cinecut_media::painted::{self, NoPainters, Painter, Painters, Picture, Rect, frame_len};
@@ -517,6 +517,12 @@ fn copying_the_picture_of_an_overlay_changes_nothing_or_little() {
     let mut small = Clip::new("small", "hd", ms(0), ms(1000));
     small.fx = fx();
     small.transform = Some(placed);
+    // Sped up, so not seekable to a frame: decoded from its start, kept from the first frame
+    // shown.
+    let mut sped = Clip::new("sped", "hd", ms(0), ms(2000));
+    sped.fx = fx();
+    sped.speed = Speed::new(2, 1).expect("a speed");
+    sped.transform = Some(placed);
     let mut converted = Clip::new("converted", "red", ms(0), ms(1000));
     converted.fx = fx();
     converted.transform = Some(placed);
@@ -529,6 +535,7 @@ fn copying_the_picture_of_an_overlay_changes_nothing_or_little() {
     let cases = [
         (full, Expect::Exact),
         (small, Expect::Close),
+        (sped, Expect::Close),
         (converted, Expect::Placed),
         (cropped, Expect::Placed),
     ];
@@ -749,6 +756,186 @@ fn painted_frames_are_the_clip_frames_in_wholes_ranges_and_parts() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn parts_are_split_by_the_size_of_their_painted_pictures() {
+    let Some(b) = backend() else { return };
+    let dir = workdir("split");
+    let p = coded(&b, &dir);
+    let whole = plan(&p, None).expect("a plan");
+    let bytes = |pl: &RenderPlan| painted::painted_bytes(pl, Profile::Final);
+    // A third of the whole: at least three parts, each within it, together the whole.
+    let limit = bytes(&whole) / 3;
+    let cuts = parts_within(&p, None, 32, &|pl| bytes(pl) <= limit).expect("parts");
+    assert!(cuts.len() >= 3, "{cuts:?}");
+    assert_eq!((cuts[0].0, cuts[cuts.len() - 1].1), (0, 54));
+    assert!(cuts.windows(2).all(|w| w[0].1 == w[1].0), "{cuts:?}");
+    let plans: Vec<RenderPlan> = cuts
+        .iter()
+        .map(|&c| plan(&p, Some(c)).expect("a part"))
+        .collect();
+    for (c, pl) in cuts.iter().zip(&plans) {
+        assert!(bytes(pl) <= limit, "{c:?}: {} > {limit}", bytes(pl));
+    }
+    let cancel = CancelToken::new();
+    let out = dir.join("out/split.mp4");
+    let r = render::render_parts_painted(
+        &b,
+        &whole,
+        &plans,
+        Profile::Final,
+        &out,
+        None,
+        &Test::new(Mode::Code),
+        &cancel,
+    )
+    .expect("parts");
+    assert!(r.ok(), "{:?}", r.problems);
+    check(&read(&out), 0);
+    // Below a single frame: one frame per part, still rendered.
+    let tiny = parts_within(&p, Some((22, 26)), 32, &|pl| bytes(pl) <= 1).expect("parts");
+    assert_eq!(tiny, [(22, 23), (23, 24), (24, 25), (25, 26)]);
+    let range = plan(&p, Some((22, 26))).expect("a range");
+    let plans: Vec<RenderPlan> = tiny
+        .iter()
+        .map(|&c| plan(&p, Some(c)).expect("a part"))
+        .collect();
+    let out = dir.join("out/frames.mp4");
+    let r = render::render_parts_painted(
+        &b,
+        &range,
+        &plans,
+        Profile::Final,
+        &out,
+        None,
+        &Test::new(Mode::Code),
+        &cancel,
+    )
+    .expect("single frames");
+    assert!(r.ok(), "{:?}", r.problems);
+    check(&read(&out), 22);
+    // Without paints the limit changes nothing: today's parts.
+    let mut q = project(&b, &dir);
+    for (i, at) in [0, 500, 1000, 1500].iter().enumerate() {
+        add(
+            &mut q,
+            Clip::new(format!("c{i}"), "red", ms(*at), ms(at + 400)),
+        );
+    }
+    q.main_track_mut().items = (0..4)
+        .map(|i| Item::Clip {
+            clip: format!("c{i}"),
+        })
+        .collect();
+    for n in [1, 2, 3] {
+        assert_eq!(
+            parts_within(&q, None, n, &|pl| bytes(pl) <= 1).expect("parts"),
+            cinecut_core::plan::parts(&q, None, n).expect("parts")
+        );
+        assert_eq!(
+            cache_parts_within(&q, None, n, &|pl| bytes(pl) <= 1).expect("parts"),
+            cinecut_core::plan::cache_parts(&q, None, n).expect("parts")
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn painted_overlays_that_cannot_be_seeked_are_the_same_in_parts() {
+    let Some(b) = backend() else { return };
+    let dir = workdir("unseekable");
+    let mut base = project(&b, &dir);
+    add(&mut base, Clip::new("bg", "red", ms(0), ms(2000)));
+    base.main_track_mut().items = vec![Item::Clip { clip: "bg".into() }];
+    // BT.709 footage at 1.5x, fading in and out, smaller; 25 fps footage on the 30 fps timeline.
+    let mut fast = Clip::new("fast", "hd", ms(0), ms(1800));
+    fast.fx = fx();
+    fast.speed = Speed::new(3, 2).expect("a speed");
+    fast.fade_in = ms(200);
+    fast.fade_out = ms(200);
+    fast.transform = Some(Transform {
+        scale: 0.5,
+        x: 0.7,
+        y: 0.6,
+        ..Transform::default()
+    });
+    let mut slow = Clip::new("pal", "pal", ms(0), ms(1200));
+    slow.fx = fx();
+    for clip in [fast, slow] {
+        let mut p = base.clone();
+        let id = clip.id.clone();
+        add(&mut p, clip);
+        p.overlay_track_mut("V2").items.push(Item::Placed {
+            clip: id.clone(),
+            at: ms(300),
+        });
+        let whole = plan(&p, None).expect("a plan");
+        assert!(!whole.overlays[0].seekable, "{id}");
+        assert_eq!(whole.total_frames, 60);
+        // The overlay is at 9..45: cut inside its fade in, in the middle, inside its fade out.
+        let want = graph_frames(&b, &whole, &dir, &Test::new(Mode::Identity));
+        let mut got = Vec::new();
+        for c in [(0, 14), (14, 30), (30, 41), (41, 60)] {
+            let part = plan(&p, Some(c)).expect("a part");
+            if c == (30, 41) {
+                // Its painted picture holds its own 11 frames, not the 21 before them too.
+                let frame = frame_len((W, H), true) as u64;
+                assert_eq!(
+                    painted::painted_bytes(&part, Profile::Final),
+                    11 * frame / 2
+                );
+            }
+            got.extend(graph_frames(&b, &part, &dir, &Test::new(Mode::Identity)));
+        }
+        assert!(got == want, "{id}: {:?}", max_diff(&got, &want));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn parts_of_a_frame_or_two_join_at_the_right_rate() {
+    let Some(b) = backend() else { return };
+    let dir = workdir("short");
+    let cancel = CancelToken::new();
+    // Without and with an effect: a part too short for B-frames beside long ones.
+    for painted in [false, true] {
+        let mut p = project(&b, &dir);
+        let mut x = Clip::new("x", "red", ms(0), ms(2000));
+        if painted {
+            x.fx = fx();
+        }
+        add(&mut p, x);
+        p.main_track_mut().items = vec![Item::Clip { clip: "x".into() }];
+        let whole = plan(&p, None).expect("a plan");
+        for cuts in [
+            vec![(0, 58), (58, 60)],
+            vec![(0, 1), (1, 60)],
+            vec![(0, 29), (29, 31), (31, 60)],
+        ] {
+            let plans: Vec<RenderPlan> = cuts
+                .iter()
+                .map(|&c| plan(&p, Some(c)).expect("a part"))
+                .collect();
+            let out = dir.join("out/short.mp4");
+            let r = render::render_parts_painted(
+                &b,
+                &whole,
+                &plans,
+                Profile::Final,
+                &out,
+                None,
+                &Test::new(Mode::Identity),
+                &cancel,
+            )
+            .unwrap_or_else(|e| panic!("painted {painted}, {cuts:?}: {e}"));
+            assert!(r.ok(), "painted {painted}, {cuts:?}: {:?}", r.problems);
+            assert_eq!(r.frames, Some(60), "painted {painted}, {cuts:?}");
+            let codes: Vec<u32> = read(&out).iter().map(|f| f.0).collect();
+            assert_eq!(codes, (0..60).collect::<Vec<u32>>(), "{cuts:?}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// True while a process whose command line matches `pattern` is alive.
 fn running(pattern: &str) -> bool {
     Command::new("pgrep")
@@ -837,6 +1024,116 @@ fn failures_leave_no_process_and_no_file() {
     // Without painters a painted plan is an error too.
     let r = render::render(&b, &whole, Profile::Final, &out, &CancelToken::new());
     assert!(matches!(r, Err(MediaError::Painter { .. })), "{r:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Bytes of the files in `dir` (pending ones included).
+fn folder_bytes(dir: &Path) -> u64 {
+    std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter_map(|e| e.metadata().ok())
+                .map(|m| m.len())
+                .sum()
+        })
+        .unwrap_or(0)
+}
+
+#[test]
+fn a_long_preview_keeps_its_cache_within_the_cap_and_one_part() {
+    let Some(b) = backend() else { return };
+    let dir = workdir("trim");
+    let mut p = project(&b, &dir);
+    // Noise, so that painted pictures are large next to the parts' sound.
+    let noise = dir.join("noise.mp4");
+    ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=gray:s=320x180:r=30:d=3,noise=alls=80:allf=t+u",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "10",
+        "-pix_fmt",
+        "yuv420p",
+        &noise.to_string_lossy(),
+    ]);
+    p.assets
+        .insert("noise".into(), footage(&b, "noise", &noise));
+    let mut x = Clip::new("x", "noise", ms(0), ms(3000));
+    x.fx = fx();
+    add(&mut p, x);
+    p.main_track_mut().items = vec![Item::Clip { clip: "x".into() }];
+    let whole = plan(&p, None).expect("a plan");
+    let plans: Vec<RenderPlan> = [(0, 30), (30, 60), (60, 90)]
+        .iter()
+        .map(|&r| plan(&p, Some(r)).expect("a part"))
+        .collect();
+    let cancel = CancelToken::new();
+    let render = |cache: &PartCache, name: &str| {
+        render::render_parts_painted(
+            &b,
+            &whole,
+            &plans,
+            Profile::Preview,
+            &dir.join("out").join(name),
+            Some(cache),
+            &Test::new(Mode::Identity),
+            &cancel,
+        )
+        .expect("a render")
+    };
+    // What one render leaves in a cache without a limit: three painted pictures, three part
+    // pictures and their sound.
+    let roomy = PartCache::new(dir.join("roomy"), 1 << 30);
+    render(&roomy, "a.mp4");
+    let sizes = |ext: &str| -> Vec<u64> {
+        std::fs::read_dir(&roomy.dir)
+            .expect("cache")
+            .filter_map(Result::ok)
+            .filter(|e| e.path().extension().is_some_and(|x| x == ext))
+            .filter_map(|e| e.metadata().ok())
+            .map(|m| m.len())
+            .collect()
+    };
+    let (mkv, mp4, wav) = (sizes("mkv"), sizes("mp4"), sizes("wav"));
+    // The three sounds are the same silence: one file.
+    assert_eq!((mkv.len(), mp4.len(), wav.len()), (3, 3, 1));
+    let parts: u64 = mp4.iter().chain(&wav).sum();
+    let max = |v: &[u64]| v.iter().copied().max().unwrap_or(0);
+    let one_part = max(&mkv) + max(&mp4) + max(&wav);
+    // A cap that holds the parts but not the painted pictures.
+    let cap = parts;
+    assert!(
+        parts + mkv.iter().sum::<u64>() > cap + one_part,
+        "the painted pictures are too small to tell: {mkv:?}, {parts}"
+    );
+    let tight = PartCache::new(dir.join("tight"), cap);
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let (r, peak) = std::thread::scope(|s| {
+        let watch = s.spawn(|| {
+            let mut peak = 0;
+            while !done.load(Ordering::Relaxed) {
+                peak = peak.max(folder_bytes(&tight.dir));
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            peak
+        });
+        let r = render(&tight, "b.mp4");
+        done.store(true, Ordering::Relaxed);
+        (r, watch.join().expect("the watcher"))
+    });
+    assert!(r.ok(), "{:?}", r.problems);
+    assert_eq!((r.parts, r.frames), (3, Some(90)));
+    assert!(
+        peak <= cap + one_part,
+        "peak {peak} above the cap {cap} and one part {one_part}"
+    );
+    assert!(folder_bytes(&tight.dir) <= cap);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
