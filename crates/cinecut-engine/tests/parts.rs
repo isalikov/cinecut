@@ -70,7 +70,9 @@ fn frames(file: &Path) -> Vec<Image> {
         .output()
         .unwrap();
     out.stdout
-        .chunks_exact(320 * 180 * 3)
+        .as_chunks::<{ 320 * 180 * 3 }>()
+        .0
+        .iter()
         .map(|c| Image::from_rgb(320, 180, c.to_vec()).unwrap())
         .collect()
 }

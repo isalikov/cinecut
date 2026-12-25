@@ -436,17 +436,16 @@ fn runs(
             if start.is_none() {
                 start = Some(s.pts);
             }
-        } else if let Some(st) = start.take() {
-            if s.pts.saturating_sub(st) >= min {
-                out.push((st, s.pts));
-            }
+        } else if let Some(st) = start.take()
+            && s.pts.saturating_sub(st) >= min
+        {
+            out.push((st, s.pts));
         }
-        if i + 1 == stats.len() {
-            if let Some(st) = start.take() {
-                if end.saturating_sub(st) >= min {
-                    out.push((st, end));
-                }
-            }
+        if i + 1 == stats.len()
+            && let Some(st) = start.take()
+            && end.saturating_sub(st) >= min
+        {
+            out.push((st, end));
         }
     }
     out
@@ -517,10 +516,10 @@ pub fn analyze(stats: &[FrameStat], duration: Time, params: &VideoParams) -> Vid
         s.mad <= params.freeze_mad && !is_black(s)
     });
     for r in frozen.iter_mut() {
-        if let Some(i) = stats.iter().position(|s| s.pts == r.0) {
-            if i > 0 {
-                r.0 = stats[i - 1].pts;
-            }
+        if let Some(i) = stats.iter().position(|s| s.pts == r.0)
+            && i > 0
+        {
+            r.0 = stats[i - 1].pts;
         }
     }
     frozen.retain(|(a, b)| b.saturating_sub(*a) >= params.min_freeze);

@@ -1107,7 +1107,9 @@ mod tests {
         let d = draw("jЙl", &styled(|_| {}));
         let white =
             d.0.px
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .all(|p| p[3] == 0 || p[..3] == [255; 3]);
         assert!(white, "only the letters' own color");
         let f = BOLD.open().unwrap();

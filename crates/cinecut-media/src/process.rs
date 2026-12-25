@@ -1,4 +1,4 @@
-//! Safe subprocess execution: argument vectors only (never a shell), stdin closed, bounded
+//! Safe subprocess execution: argument vectors only (never a shell), nothing on stdin, bounded
 //! output, a deadline, cooperative cancellation, and a stderr tail for diagnostics.
 //!
 //! On Unix every child starts its own process group, and timeouts, cancellation and early
@@ -8,6 +8,7 @@
 //! a timeout or cancellation hang.
 
 use crate::error::MediaError;
+use crate::lock::ModelLock;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
@@ -114,9 +115,24 @@ pub fn run_stream(
     keep: fn(&str) -> Option<String>,
     on_chunk: &mut dyn FnMut(&[u8]) -> bool,
 ) -> Result<Finished, MediaError> {
+    stream(program, args, None, limits, cancel, chunk, keep, on_chunk)
+}
+
+#[allow(clippy::too_many_arguments, reason = "`run_stream` plus the lock")]
+fn stream(
+    program: &Path,
+    args: &[OsString],
+    held: Option<&ModelLock>,
+    limits: Limits,
+    cancel: &CancelToken,
+    chunk: usize,
+    keep: fn(&str) -> Option<String>,
+    on_chunk: &mut dyn FnMut(&[u8]) -> bool,
+) -> Result<Finished, MediaError> {
+    let stdin = held.map_or_else(|| Ok(Stdio::null()), ModelLock::stdin)?;
     let mut cmd = Command::new(program);
     cmd.args(args)
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(unix)]
@@ -128,6 +144,9 @@ pub fn run_stream(
         program: program.display().to_string(),
         reason: e.to_string(),
     })?;
+    if let Some(lock) = held {
+        lock.model_started(child.id());
+    }
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let (Some(mut stdout), Some(stderr)) = (stdout, stderr) else {
@@ -142,10 +161,10 @@ pub fn run_stream(
         let mut kept = Vec::new();
         for line in BufReader::new(stderr).lines() {
             let Ok(line) = line else { break };
-            if kept.len() < MAX_KEPT_LINES {
-                if let Some(k) = keep(&line) {
-                    kept.push(k);
-                }
+            if kept.len() < MAX_KEPT_LINES
+                && let Some(k) = keep(&line)
+            {
+                kept.push(k);
             }
             if tail.len() == TAIL_LINES {
                 tail.pop_front();
@@ -291,12 +310,35 @@ pub fn run(
     limits: Limits,
     cancel: &CancelToken,
 ) -> Result<(Vec<u8>, Finished), MediaError> {
+    collect(program, args, None, limits, cancel)
+}
+
+/// `run`, giving the process a handle of the lock file as its stdin (it reads end-of-file at
+/// once): the lock lasts until the process has ended, even if Cinecut is killed first.
+pub(crate) fn run_holding(
+    program: &Path,
+    args: &[OsString],
+    limits: Limits,
+    cancel: &CancelToken,
+    held: &ModelLock,
+) -> Result<(Vec<u8>, Finished), MediaError> {
+    collect(program, args, Some(held), limits, cancel)
+}
+
+fn collect(
+    program: &Path,
+    args: &[OsString],
+    held: Option<&ModelLock>,
+    limits: Limits,
+    cancel: &CancelToken,
+) -> Result<(Vec<u8>, Finished), MediaError> {
     let mut out = Vec::new();
     let mut too_large = false;
     let max = limits.max_stdout;
-    let fin = run_stream(
+    let fin = stream(
         program,
         args,
+        held,
         limits,
         cancel,
         64 * 1024,

@@ -1100,7 +1100,9 @@ pub fn measure_mix(
             &mut |buf| {
                 samples.clear();
                 samples.extend(
-                    buf.chunks_exact(4)
+                    buf.as_chunks::<4>()
+                        .0
+                        .iter()
                         .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
                 );
                 an.push(&samples);
@@ -1595,13 +1597,13 @@ pub fn verify(
     let expected_duration = plan.duration();
     let tol = plan.fps.frame_duration();
     let vdur = v.and_then(|v| v.duration);
-    if let Some(d) = vdur {
-        if d.saturating_sub(expected_duration).0.abs() > tol.0 {
-            problems.push(format!(
-                "video duration {} != expected {}",
-                d, expected_duration
-            ));
-        }
+    if let Some(d) = vdur
+        && d.saturating_sub(expected_duration).0.abs() > tol.0
+    {
+        problems.push(format!(
+            "video duration {} != expected {}",
+            d, expected_duration
+        ));
     }
     let audio = info.audio.as_ref();
     match audio {

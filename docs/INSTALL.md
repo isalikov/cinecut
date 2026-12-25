@@ -9,7 +9,7 @@ curl -fsSL https://raw.githubusercontent.com/isalikov/cinecut/master/install.sh 
 Give it to your agent or run it yourself; run it again to update. It works on macOS and Linux (Windows is not supported natively; WSL has not been tested). Steps ([install.sh](../install.sh)):
 
 1. **FFmpeg**: installed with Homebrew (macOS) or apt (Debian/Ubuntu, as root or with passwordless sudo) when `ffmpeg`/`ffprobe` are missing; otherwise it tells you what to install.
-2. **Cinecut**: the binary of the latest [GitHub release](https://github.com/isalikov/cinecut/releases) for macOS (Apple silicon, Intel) or Linux (x86_64, aarch64; static musl builds), checked against the release's `SHA256SUMS` — a mismatch stops the installer — and put into `~/.local/bin` (or `~/.cargo/bin` when an earlier source install is there). Where there is no release binary, it builds from source: a C linker (`build-essential` via apt) on Linux when `cc` is missing, the Xcode command line tools on macOS (`xcode-select --install`), Rust with rustup (minimal profile) when `cargo` is missing or older than 1.87, then `cargo install --locked --git https://github.com/isalikov/cinecut cinecut-cli` into `~/.cargo/bin`.
+2. **Cinecut**: the binary of the latest [GitHub release](https://github.com/isalikov/cinecut/releases) for macOS (Apple silicon, Intel) or Linux (x86_64, aarch64; static musl builds), checked against the release's `SHA256SUMS` — a mismatch stops the installer — and put into `~/.local/bin` (or `~/.cargo/bin` when an earlier source install is there). Where there is no release binary, it builds from source: a C linker (`build-essential` via apt) on Linux when `cc` is missing, the Xcode command line tools on macOS (`xcode-select --install`), Rust with rustup (minimal profile) when `cargo` is missing or older than 1.89, then `cargo install --locked --git https://github.com/isalikov/cinecut cinecut-cli` into `~/.cargo/bin`.
 3. **Check**: `cinecut doctor` (FFmpeg version, encoders, filters, HDR tone mapping, transcription, cache).
 4. **Agents**: when the `claude` CLI is installed, `claude mcp add --scope user cinecut -- <path to cinecut> mcp` and the skill in `~/.claude/skills/cinecut/SKILL.md`; when the `codex` CLI is installed, `codex mcp add cinecut -- <path to cinecut> mcp`. Otherwise it prints the configuration for any MCP client.
 
@@ -21,7 +21,7 @@ The MCP server writes only inside the folder the agent runs in (its working dire
 
 - **FFmpeg 6.0 or newer** with FFprobe on `PATH` (or `CINECUT_FFMPEG` / `CINECUT_FFPROBE`). Cinecut runs FFmpeg as a separate program; it does not link or bundle it. CI tests FFmpeg 6.1 (Ubuntu 24.04) and the current Homebrew release (macOS); older versions are not tested, and `cinecut doctor` warns when it finds one (a development build whose version is not a release number cannot be checked and gets a note instead).
 - **HDR sources** (PQ/HLG, such as iPhone HDR video) need an FFmpeg with `zscale` (libzimg) to be tone-mapped: Ubuntu's package has it, Homebrew's default formula does not (renders of HDR sources then fail with `HDR_UNSUPPORTED`; `cinecut doctor` says which you have).
-- **Building**: Rust 1.87 or newer.
+- **Building**: Rust 1.89 or newer.
 
 ## Manual install
 

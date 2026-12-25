@@ -178,9 +178,9 @@ build_from_source() {
   if ! have cargo; then
     say "installing Rust with rustup (minimal profile)"
     curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal >/dev/null
-  elif [ "$(rust_minor)" -lt 87 ] 2>/dev/null; then
-    have rustup || die "Rust $(rustc --version | cut -d' ' -f2) is too old (1.87 or newer is needed) and rustup is not installed"
-    say "installing the stable Rust toolchain (the default one is older than 1.87)"
+  elif [ "$(rust_minor)" -lt 89 ] 2>/dev/null; then
+    have rustup || die "Rust $(rustc --version | cut -d' ' -f2) is too old (1.89 or newer is needed) and rustup is not installed"
+    say "installing the stable Rust toolchain (the default one is older than 1.89)"
     rustup toolchain install stable --profile minimal >/dev/null </dev/null
     cargo_cmd="cargo +stable"
   fi

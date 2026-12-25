@@ -138,18 +138,18 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
             format!("sample rate {} must be within 8000..192000", s.sample_rate),
         ));
     }
-    if let Some(l) = s.loudness {
-        if !l.is_finite() || !(LOUDNESS_RANGE.0..=LOUDNESS_RANGE.1).contains(&l) {
-            out.push(Diagnostic::new(
-                Severity::Error,
-                "BAD_LOUDNESS",
-                "settings",
-                format!(
-                    "loudness target {l} LUFS must be within {}..{}",
-                    LOUDNESS_RANGE.0, LOUDNESS_RANGE.1
-                ),
-            ));
-        }
+    if let Some(l) = s.loudness
+        && (!l.is_finite() || !(LOUDNESS_RANGE.0..=LOUDNESS_RANGE.1).contains(&l))
+    {
+        out.push(Diagnostic::new(
+            Severity::Error,
+            "BAD_LOUDNESS",
+            "settings",
+            format!(
+                "loudness target {l} LUFS must be within {}..{}",
+                LOUDNESS_RANGE.0, LOUDNESS_RANGE.1
+            ),
+        ));
     }
     if let Some(d) = bad_look(s.look.as_ref(), "settings") {
         out.push(d);
@@ -257,15 +257,15 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
                     format!("track {} cannot hold {what}", track.id),
                 ));
             }
-            if let Item::Title { title, .. } = item {
-                if !p.titles.contains_key(title) {
-                    out.push(Diagnostic::new(
-                        Severity::Error,
-                        "UNKNOWN_TITLE",
-                        title.clone(),
-                        format!("track {} references a title that does not exist", track.id),
-                    ));
-                }
+            if let Item::Title { title, .. } = item
+                && !p.titles.contains_key(title)
+            {
+                out.push(Diagnostic::new(
+                    Severity::Error,
+                    "UNKNOWN_TITLE",
+                    title.clone(),
+                    format!("track {} references a title that does not exist", track.id),
+                ));
             }
             match item {
                 Item::Clip { clip } | Item::Placed { clip, .. } if !p.clips.contains_key(clip) => {
@@ -660,12 +660,12 @@ pub fn validate(p: &Project) -> Vec<Diagnostic> {
         if let Some(msg) = t.style.invalid() {
             bad(msg);
         }
-        if let crate::project::TitlePos::At { x, y } = t.pos {
-            if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
-                bad(format!(
-                    "position ({x}, {y}) must be fractions of the frame (0..1)"
-                ));
-            }
+        if let crate::project::TitlePos::At { x, y } = t.pos
+            && (!(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y))
+        {
+            bad(format!(
+                "position ({x}, {y}) must be fractions of the frame (0..1)"
+            ));
         }
         if t.fade_in.is_negative()
             || t.fade_out.is_negative()

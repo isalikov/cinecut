@@ -272,17 +272,18 @@ pub fn extract_source_frames(
             .windows(2)
             .all(|p| p[1].saturating_sub(p[0]) >= DENSE_MIN_GAP);
         let span = sorted[sorted.len() - 1].saturating_sub(sorted[0]);
-        if distinct && span.0 / (sorted.len() as i64) <= DENSE_SPACING.0 {
-            if let Some(images) = sequential(backend, path, &sorted, w, h, look, cancel) {
-                let mut out: Vec<Option<Image>> = (0..times.len()).map(|_| None).collect();
-                for (img, &i) in images.into_iter().zip(&order) {
-                    out[i] = Some(img);
-                }
-                return out
-                    .into_iter()
-                    .map(|i| i.ok_or_else(|| MediaError::Parse("frame missing".into())))
-                    .collect();
+        if distinct
+            && span.0 / (sorted.len() as i64) <= DENSE_SPACING.0
+            && let Some(images) = sequential(backend, path, &sorted, w, h, look, cancel)
+        {
+            let mut out: Vec<Option<Image>> = (0..times.len()).map(|_| None).collect();
+            for (img, &i) in images.into_iter().zip(&order) {
+                out[i] = Some(img);
             }
+            return out
+                .into_iter()
+                .map(|i| i.ok_or_else(|| MediaError::Parse("frame missing".into())))
+                .collect();
         }
     }
     extract_each(backend, path, times, w, h, look, cancel)
@@ -502,7 +503,9 @@ pub fn analyze_audio(
         &mut |buf| {
             samples.clear();
             samples.extend(
-                buf.chunks_exact(4)
+                buf.as_chunks::<4>()
+                    .0
+                    .iter()
                     .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
             );
             an.push(&samples);

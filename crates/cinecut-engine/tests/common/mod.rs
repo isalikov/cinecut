@@ -131,6 +131,37 @@ pub fn workdir(tag: &str) -> PathBuf {
     dir.canonicalize().expect("canonical workdir")
 }
 
+/// A stub `whisper-cli` and its model file for speech checks: it answers for the passes of a
+/// check from 1 s ("we run home"; every second pass has "walk"), whose cuts start at 0.7 s
+/// (three narrow passes) and 0 s (three wide ones), and logs one line per run to `runs.txt`.
+/// While a file `slow` exists beside it, it hangs.
+#[cfg(unix)]
+pub fn whisper_stub(dir: &Path) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let script = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "whisper.cpp version: 0.0-stub"; exit 0; fi
+dir=$(dirname "$0")
+echo run >> "$dir/runs.txt"
+[ -e "$dir/slow" ] && exec sleep 60
+word() { echo "{\"offsets\":{\"from\":$1,\"to\":$(($1 + 300))},\"text\":\" $2\"}"; }
+while [ $# -gt 0 ]; do
+  if [ "$1" = -f ]; then
+    case "$2" in *pass[012].wav) at=400 ;; *) at=1100 ;; esac
+    case "$2" in *pass[024].wav) verb=run ;; *) verb=walk ;; esac
+    echo "{\"transcription\":[$(word $at we),$(word $((at + 400)) $verb),$(word $((at + 800)) home)]}" > "$2.json"
+    shift
+  fi
+  shift
+done
+"#;
+    let bin = dir.join("whisper-cli");
+    std::fs::write(&bin, script).expect("stub");
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("stub mode");
+    let model = dir.join("ggml-stub.bin");
+    std::fs::write(&model, b"not a real model").expect("stub model");
+    (bin, model)
+}
+
 /// Decode the frame code (top-half bit blocks) from an RGB frame.
 pub fn read_framecode(img: &cinecut_perception::Image) -> u32 {
     let y = img.h / 4;
@@ -208,7 +239,9 @@ pub fn decode_audio(path: &Path, from: f64, dur: f64) -> Vec<f32> {
         .output()
         .expect("decode audio");
     out.stdout
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
         .collect()
 }

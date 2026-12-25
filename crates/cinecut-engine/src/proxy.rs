@@ -55,10 +55,10 @@ impl Engine {
             ));
         }
         let out = self.proxy_file(&a.fingerprint);
-        if let Some(dir) = out.parent() {
-            if let Err(e) = std::fs::create_dir_all(dir) {
-                return Reply::err(format!("ERR cannot create '{}': {e}", dir.display()));
-            }
+        if let Some(dir) = out.parent()
+            && let Err(e) = std::fs::create_dir_all(dir)
+        {
+            return Reply::err(format!("ERR cannot create '{}': {e}", dir.display()));
         }
         let backend = match self.need_backend() {
             Ok(b) => b,
@@ -99,12 +99,11 @@ impl Engine {
                 picture,
                 ..
             } = &mut seg.source
+                && let Some(proxy) = p.assets.get(asset).and_then(|a| self.proxy_of(a))
             {
-                if let Some(proxy) = p.assets.get(asset).and_then(|a| self.proxy_of(a)) {
-                    *path = proxy.to_string_lossy().into_owned();
-                    *picture = SourcePicture::default();
-                    n += 1;
-                }
+                *path = proxy.to_string_lossy().into_owned();
+                *picture = SourcePicture::default();
+                n += 1;
             }
         }
         for o in &mut plan.overlays {
