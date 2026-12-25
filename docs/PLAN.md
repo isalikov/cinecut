@@ -637,26 +637,37 @@ shaders (differ between machines).
   exists only inside effects and drawings. `text_width` comes through a trait like `Host`, because
   lang depends on core only. Accept: table tests, limits, error positions, every existing script
   evaluates as before.
-- [ ] **P12.3 Drawings as clips.** `draw(svg or file, dur=, name=value...)` makes a generated source:
+- [ ] **P12.3 Drawings as clips.** Built; open: the hashes of drawn frames on Linux (CI). `draw(svg or file, dur=, name=value...)` makes a generated source:
   a clip without sound for V1 (over black) and V2..V9, with trim, transform, keys, fades, grade,
   anchors, split, sequences and dissolves. The plan leaves its path to the engine, which draws at
   the render's size. First golden tests of old projects: framemd5 of a render, bytes of the JSON.
   Accept: hashes of drawn frames equal on macOS and Linux in CI; pixels of the exported file; a
   range and split parts equal the full render; preview and export show one composition; Cyrillic;
   reopened project; cancelling leaves no files.
-- [ ] **P12.4 Effects on clips.** `effect name(params) { }`, `| name(args)`, `import()`, layers
+- [ ] **P12.4 Effects on clips.** Built; open: FFmpeg 6.1 (CI). Long renders are split so that the
+  painted pictures of one part take at most about 2 GB. `effect name(params) { }`, `| name(args)`, `import()`, layers
   `picture` (with grade/LUT), `draw`, `fill`; `Clip.fx`; baking; `inspect q=effects` (parameters
   and uses; with `id=` the source, to copy and change). Accept: the viewfinder written only in
   Cine-Pipe; an effect that only passes `picture` through moves no pixel by more than the rounding
   measured in P12.1 and leaves the sound bit-identical; dissolves into and out of an effect clip;
   sped and rate-converted clips; `split` identical; clear errors for unknown, recursive and unused
   parameters or names.
-- [ ] **P12.5 Seeing and checking.** `watch target=<clip>` shows a clip with effects as it will look,
+- [ ] **P12.5 Seeing and checking.** Built; open: CI. Also `BAD_EFFECT` for a frame that cannot be
+  drawn between those eval checks, and one finding for one definition on many clips. `watch target=<clip>` shows a clip with effects as it will look,
   computing only the frames shown, without a render; `watch target="effect:name"` shows a definition
   with its default parameters over a neutral picture. Lint on computed frames:
   `TEXT_OUTSIDE_SAFE_AREA` and `TEXT_TOO_SMALL` for text inside drawings, `EFFECT_EMPTY` (draws
   nothing), `FLASHING` (more than three opposing brightness swings in a second). Unchanging frames
   are drawn once. The cache gets a size limit, least recently used first.
+- [ ] **P12.5b Long clips.** Footage that cannot be seeked to a frame (another rate than the timeline,
+  a changed speed) is decoded from the clip's start in every part, so an effect over one clip of n
+  parts (a part is about 45 s at 1080p) decodes about n²/2 parts. Measured (M2 Pro, 60 s of 2.7K HEVC
+  at 59.94 fps in a 30 fps film, 2 parts): 33 of 112 s go into frames that are dropped. Decode it once: `painted::jobs`
+  marks a job that continues the one of the previous part (same graph, `skip` = previous skip +
+  count); the decoder stays alive across parts and blocks on its full pipe between them. The frames
+  come from the one graph of a whole render, cut at the same numbers. A part taken from the cache
+  reads and drops its frames, or ends the decoder. Accept: frames equal to today's, bit by bit;
+  cancel and failures leave no process; time of a 5-minute 59.94 fps clip under an effect.
 - [ ] **P12.6 Treating the picture.** Operations on layers, all parameters over time:
   `transform(scale, pos, rotate, opacity, crop)`, `mask(svg | round=)`, `blend(mode)`, `blur`,
   `sharpen`, `pixelate`, `vignette`, `grain`, `shift` of colour channels. Accept: a picture in a
