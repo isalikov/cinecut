@@ -384,6 +384,7 @@ timeline(card, aside)
 
 - `draw(svg, dur=, name=value…)` makes a clip without sound over a new drawn asset (ids `d1`, `d2`, …). `svg` is inline SVG (text that starts with `<`; write it in `"""…"""`, where nothing is escaped) or the path of an `.svg` file. `dur=` is required (at least one frame). The names given are the template's values; each must be used.
 - The clip goes wherever a clip goes: V1 (over black), `place()` on V2..V9 (with its transparency), `sequence`, `split`, `trim`, `transform`, fades, `grade`, effects. A drawing with the same text, values and length is used again, so running a script twice adds nothing; drawings no clip uses are removed at the end of a run.
+- `watch target=` the clip or its asset draws the drawing directly, on grey where it is transparent; `watch target="timeline"` shows it in the cut.
 - The template sees its values and `w`, `h` (the project's frame size: draw in these units, previews scale them), `t` (seconds since the clip's start), `p` (0 at the first frame, 1 at the last), `dur`, `frame`, `fps`.
 - What an SVG may contain: shapes and paths, `text` and `tspan`, gradients, patterns, `mask`, `clipPath`, `use`, `style`, filters (blur, drop shadow, colour matrix, …), `image`. Fonts: the bundled Inter (`font-weight` 400, 500, 600, 700) or a file given with `font()`; no system fonts. Pictures come in as values (`href="{logo}"` with `logo=image("logo.png")`) or as `{image("logo.png")}`; an SVG reads no files or URLs itself. There is no `animate`: values follow time through `{…}`. No scripts, links or HTML. An element or attribute that cannot be drawn is an error that names it, never a silent gap. Limits (text size, elements, filter area, blur radius, …) are named in the message that meets them.
 
@@ -518,6 +519,8 @@ effect both() {
 }
 ERR line 2:13: 'tint' is an effect: a definition cannot use effects, also not itself; combine them on the clip: clip | both() | tint()
 ```
+
+Lint checks the files that shown drawings and effects name: a missing picture, font or LUT is an error (`MISSING_IMAGE`, `MISSING_FONT`, `MISSING_LUT`); a picture or font that changed since it was chosen is a warning and is drawn as it is now (`IMAGE_CHANGED`, `FONT_CHANGED`), a changed LUT an error (`LUT_CHANGED`), until the statement that names it runs again. Validation: `EFFECT_UNKNOWN`, `BAD_EFFECT`, `TOO_MANY_EFFECTS`, `TOO_MANY_DRAWINGS` (limits in [PROJECT_FORMAT.md](PROJECT_FORMAT.md#version-2-drawings-and-effects)).
 
 ## Loudness target
 

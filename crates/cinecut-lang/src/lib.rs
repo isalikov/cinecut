@@ -157,7 +157,7 @@ Packs: import("packs/x.cine") reads effect definitions and comments, nothing els
 In the script:
   import("packs/lower.cine")
   ann = place(strap(name="Ann Lee", role="Director", dur=4s), at=start(live) + 0.5s)
-Each run checks every new or changed drawing and effect use at its first, middle and last frame; an error points at the call and names the frame and the place inside (line:col of the script, pack or SVG file). Nothing invalid is stored. watch target="timeline" shows the result; inspect q=effects lists definitions and uses (id=NAME: the source). Errors met most:
+Each run checks every new or changed drawing and effect use at its first, middle and last frame; an error points at the call and names the frame and the place inside (line:col of the script, pack or SVG file). Nothing invalid is stored. watch target=<a drawing's clip or asset> draws it on grey, target="timeline" shows the cut; inspect q=effects lists definitions and uses (id=NAME: the source). Errors met most:
   x = talk | strap(name="A")
   ERR line 1:12: effect strap draws without a picture: use it as a clip of its own, strap(…, dur=3s)
   y = tag(dur=2s)
@@ -174,15 +174,15 @@ const TOPIC_COLOR: &str = r#"Colour (renders are SDR BT.709, limited range)
 - Lint: BAD_GRADE (out of range), MISSING_LUT, LUT_CHANGED (the file changed since lut() read it: run it again)."#;
 
 const TOPIC_LINT: &str = r#"Lint codes (ERROR blocks strict eval; WARN/INFO never block and can be ignored via lint_policy)
-ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN BAD_SPEED BAD_KEYS NO_VIDEO NO_AUDIO_STREAM AUDIO_OVERLAP BAD_PLACEMENT BAD_ITEM BAD_TRACK BAD_TRANSFORM VIDEO_OVERLAP BAD_TRANSITION TRANSITION_TOO_LONG BAD_TITLE UNKNOWN_TITLE BAD_SUBTITLES BAD_MARKER BAD_SEQUENCE UNKNOWN_SEQUENCE HDR_UNSUPPORTED BAD_GRADE MISSING_LUT LUT_CHANGED MISSING_FONT RENDER_TOO_COMPLEX BAD_LOUDNESS BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS
-WARN: SHORT_CLIP (below min_clip) BLACK_FRAMES FROZEN_FRAMES BLURRY_SHOT AUDIO_CLIPPING LOUD_AUDIO QUIET_AUDIO LOUDNESS_OFF_TARGET CUT_IN_SPEECH TEXT_OUTSIDE_SAFE_AREA TEXT_TOO_SMALL TEXT_MISSING_GLYPHS FONT_CHANGED SUBTITLE_OVERFLOW SUBTITLE_UNCONFIRMED OVERLAY_OUTSIDE_FRAME ANCHOR_LOST TEXT_HEAVY (titles and burned subtitles over 30% of a film of 1 min or more)
+ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN BAD_SPEED BAD_KEYS NO_VIDEO NO_AUDIO_STREAM AUDIO_OVERLAP BAD_PLACEMENT BAD_ITEM BAD_TRACK BAD_TRANSFORM VIDEO_OVERLAP BAD_TRANSITION TRANSITION_TOO_LONG BAD_TITLE UNKNOWN_TITLE BAD_SUBTITLES BAD_MARKER BAD_SEQUENCE UNKNOWN_SEQUENCE HDR_UNSUPPORTED BAD_GRADE MISSING_LUT LUT_CHANGED MISSING_FONT MISSING_IMAGE BAD_EFFECT EFFECT_UNKNOWN TOO_MANY_EFFECTS TOO_MANY_DRAWINGS RENDER_TOO_COMPLEX BAD_LOUDNESS BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS
+WARN: SHORT_CLIP (below min_clip) BLACK_FRAMES FROZEN_FRAMES BLURRY_SHOT AUDIO_CLIPPING LOUD_AUDIO QUIET_AUDIO LOUDNESS_OFF_TARGET CUT_IN_SPEECH TEXT_OUTSIDE_SAFE_AREA TEXT_TOO_SMALL TEXT_MISSING_GLYPHS FONT_CHANGED IMAGE_CHANGED SUBTITLE_OVERFLOW SUBTITLE_UNCONFIRMED OVERLAY_OUTSIDE_FRAME ANCHOR_LOST TEXT_HEAVY (titles and burned subtitles over 30% of a film of 1 min or more)
 INFO: NO_AUDIO RATE_CONVERSION VFR_SOURCE LETTERBOX GAP EMPTY_TIMELINE AUDIO_PAST_END TITLE_PAST_END VIDEO_PAST_END MARKER_PAST_END HDR_TONEMAPPED SUBTITLE_UNCHECKED
 Analysis-based checks (BLACK_FRAMES, FROZEN_FRAMES, BLURRY_SHOT, AUDIO_CLIPPING, LOUD_AUDIO, QUIET_AUDIO) run only for assets that have been analyzed (watch mode="shots" or `cinecut scan`); CUT_IN_SPEECH only for transcribed ones (inspect q=transcript).
 SUBTITLE_UNCONFIRMED: a cue has words that a speech check (inspect q=transcript verify=true) of the V1 sound under it does not confirm; it names them and what the passes heard; re-checking another range does not clear it, unless the word was at the edge of the checked range. SUBTITLE_UNCHECKED: burned transcript cues with words that no check covers, with the call to make. The line "subtitles: N of M cues compared with speech checks" above the findings says how many were compared. Lint never runs a check itself.
 Each finding names the object and its timeline range; fix it with trim/remove/volume or suppress it with lint_policy(ignore=[...])."#;
 
 const TOPIC_WATCH: &str = r#"watch: actual images of source footage or of the rendered timeline
-target: asset id, clip id, or "timeline" (renders a cached low-res preview of the current state first).
+target: asset id, clip id, or "timeline" (renders a cached low-res preview of the current state first). A drawing (its clip or asset) is drawn directly, on grey where it is transparent.
 mode: "sheet" (contact sheet, n frames, default) | "shots" (one frame per detected shot; analyzes on first use) | "frames" (individual larger frames at times=[...]) | "audio" (waveform, levels, silence).
 from/to: limit the range (asset/clip: source time; timeline: timeline time). sampling: "uniform" (default) or "shots".
 n: frames per sheet (1-48, default 12); size: frame width px (sheet 160-480, frames up to 1280).

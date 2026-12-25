@@ -314,3 +314,59 @@ fn every_example_of_the_effects_topic_runs() {
     let scripts = run_examples(&dir, &blocks, "topic effects");
     assert!(scripts >= 3, "only {scripts} examples");
 }
+
+/// The `.cube` file of the example of docs/PROJECT_FORMAT.md.
+const WARM_CUBE: &str = "LUT_3D_SIZE 2\n0.0 0.0 0.0\n1.0 0.0 0.0\n0.0 1.0 0.0\n1.0 1.0 0.0\n0.0 0.0 0.9\n1.0 0.0 0.9\n0.0 1.0 0.9\n1.0 1.0 0.9\n";
+
+#[test]
+fn the_example_of_the_project_format_is_what_the_engine_writes() {
+    let Some(dir) = example_dir("format") else {
+        return;
+    };
+    let text = include_str!("../../../docs/PROJECT_FORMAT.md").replace("\r\n", "\n");
+    let blocks = markdown_blocks(&text, "Version 2: drawings and effects");
+    let [script, json] = &blocks[..] else {
+        panic!(
+            "the section has {} code blocks, not a script and a file",
+            blocks.len()
+        );
+    };
+    let documented: serde_json::Value = serde_json::from_str(&json.join("\n")).unwrap();
+    // The drawing files are the texts the file keeps; the font, picture and LUT are the test's.
+    let svg = |v: &serde_json::Value| v.as_str().unwrap().to_string();
+    std::fs::write(
+        dir.join("card.svg"),
+        svg(&documented["assets"]["d1"]["drawing"]["source"]["text"]),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("badge.svg"),
+        svg(&documented["effects"]["tint"]["drawings"]["badge.svg"]),
+    )
+    .unwrap();
+    std::fs::write(dir.join("warm.cube"), WARM_CUBE).unwrap();
+    std::fs::copy(dir.join("fonts/Brand.ttf"), dir.join("Brand.ttf")).unwrap();
+
+    let mut e = engine(&dir);
+    eval(&mut e, &script.join("\n"), false);
+    drop(e);
+    // As if written in /abs/demo: paths moved, the fingerprints of drawings that name files
+    // made again, and the footage (encoded here by the FFmpeg at hand) taken from the document.
+    let file = std::fs::read_to_string(dir.join("edit.cinecut")).unwrap();
+    let file = file.replace(dir.to_str().unwrap(), "/abs/demo");
+    let mut p = cinecut_core::Project::from_json(&file).unwrap();
+    let settings = p.settings.clone();
+    for a in p.assets.values_mut() {
+        if let Some(d) = a.drawing.as_deref() {
+            let made =
+                cinecut_core::project::Asset::drawn("", d.clone(), a.media.duration, &settings);
+            a.fingerprint = made.fingerprint;
+        }
+    }
+    let mut written: serde_json::Value = serde_json::from_str(&p.to_json()).unwrap();
+    written["assets"]["talk"] = documented["assets"]["talk"].clone();
+    assert_eq!(
+        written, documented,
+        "PROJECT_FORMAT.md: the file the engine writes for the script differs from the document"
+    );
+}
