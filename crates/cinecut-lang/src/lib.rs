@@ -129,7 +129,7 @@ const TOPIC_EFFECTS: &str = r##"Drawings and effects: pictures from SVG, and eff
   effect tag(label="LIVE", color="#e03030") {
     k = ease_out(t, 0s, 0.3s)
     picture
-    draw("""<svg viewBox="0 0 {w} {h}"><g opacity="{k}"><rect x="{w * 0.04}" y="{h * 0.05}" width="{w * 0.14}" height="{h * 0.08}" rx="{h * 0.01}" fill="{color}"/><text x="{w * 0.11}" y="{h * 0.105}" font-size="{h * 0.045}" font-weight="700" fill="white" text-anchor="middle">{label}</text></g></svg>""")
+    draw("""<svg viewBox="0 0 {w} {h}"><g opacity="{k}"><rect x="{w * 0.04}" y="{h * 0.05}" width="{w * 0.14}" height="{h * 0.08}" fill="{color}"/><text x="{w * 0.11}" y="{h * 0.105}" font-size="{h * 0.045}" font-weight="700" fill="white" text-anchor="middle">{label}</text></g></svg>""")
   }
   live = talk | trim(2s, 6s) | tag(label="ON AIR")
   timeline(card, live)
@@ -145,7 +145,7 @@ Layers are drawn bottom first, each over the ones before, and take | opacity(0..
 - t: seconds since the clip's start; dur: its length; p: 0 at the first frame, 1 at the last; frame; fps; w, h: the project's frame (draw in these units). Times are seconds: 2s = 2, 500ms = 0.5, 10f = 10 frames.
 - split keeps the clock over both parts; trim, trim_in, trim_out, speed, slip, roll restart it. A second effect NAME replaces the first everywhere. A definition cannot use effects: combine them on the clip, clip | a() | b(x=1). Names: not a Cine-Pipe function, not a name or function below; effects and clips have separate names.
 Expressions: + - * / ("text" + x joins), == != < <= > >=, and or not, if(c, a, b), mod(a, b) (no %), lists [...].
-Functions: min max abs sign floor ceil sqrt exp sin cos pow(x, y) atan2(y, x) round(x, digits) clamp(x, lo=0, hi=1) lerp(a, b, k); ramp(x, from, to) progress 0..1; ease, ease_in, ease_out (x 0..1, or x, from, to); keys([(0s, 0), (1s, 1, "ease_out")], x=t); blink(x, period, on=0.5) true/false; random(seed, ...) 0..1, the same for the same seeds; noise(x, seed) smooth -1..1; timecode(x) HH:MM:SS:FF; fixed(x, digits); pad(n, width); upper lower len words chars lines slice(x, from, to) join(list, sep) item(list, i) range(n) range(a, b) (positions from 0); text_width(text, size, weight=, font=) and wrap(text, width, size, weight=, font=) in pixels of the frame; mix(color, color, k).
+Functions: min max abs sign floor ceil sqrt exp sin cos pow(x, y) atan2(y, x) round(x, digits) clamp(x, lo=0, hi=1) lerp(a, b, k); ramp(x, from, to) progress 0..1; ease, ease_in, ease_out (x 0..1, or x, from, to); keys([(0s, 0), (1s, 1, "ease_out")], x=t); blink(x, period, on=0.5) true/false; random(seed, ...) 0..1, fixed per seed; noise(x, seed) smooth -1..1; timecode(x) HH:MM:SS:FF; fixed(x, digits); pad(n, width); upper lower len words chars lines slice(x, from, to) join(list, sep) item(list, i) range(n) range(a, b) (positions from 0); text_width(text, size, weight=, font=) and wrap(text, width, size, weight=, font=) in pixels of the frame; mix(color, color, k).
 Templates (SVG): {expr} inserts numbers (up to 4 decimals), true/false as 1/0, texts XML-escaped; {for x in list}...{end}, {for i, x in list}...{end}, {if c}...{else}...{end}; {{ and }} are literal braces.
 SVG: shapes, paths, text, tspan, gradients, patterns, mask, clipPath, filters, use, style, image. Fonts: the bundled Inter (font-weight 400 500 600 700) or font-family="{font("fonts/My.ttf")}"; no system fonts. Pictures: href="{logo}" with logo=image("logo.png") (PNG, JPEG); an SVG reads no files or URLs itself. No animate (follow time with {...}), scripts or links. What cannot be drawn is an error that names it.
 Packs: import("packs/x.cine") reads effect definitions and comments, nothing else; imports do not nest. Paths in a pack (and its SVG files) are relative to the pack, in a script to the project folder.
@@ -157,7 +157,7 @@ Packs: import("packs/x.cine") reads effect definitions and comments, nothing els
 In the script:
   import("packs/lower.cine")
   ann = place(strap(name="Ann Lee", role="Director", dur=4s), at=start(live) + 0.5s)
-Each run checks every new or changed drawing and effect use at its first, middle and last frame; an error points at the call and names the frame and the place inside (line:col of the script, pack or SVG file). Nothing invalid is stored. watch target=<a drawing's clip or asset> draws it on grey, target="timeline" shows the cut; inspect q=effects lists definitions and uses (id=NAME: the source). Errors met most:
+Each run checks every new or changed drawing and effect use at its first, middle and last frame; an error names the call, the frame and the line:col inside the script, pack or SVG file. Nothing invalid is stored. To look while writing: watch target="effect:NAME" (3 s, defaults, over grey squares if it uses picture), a drawing's clip or asset (on grey), "timeline" (the cut). inspect q=effects lists definitions and uses (id=NAME: the source). Errors met most:
   x = talk | strap(name="A")
   ERR line 1:12: effect strap draws without a picture: use it as a clip of its own, strap(…, dur=3s)
   y = tag(dur=2s)
@@ -174,7 +174,7 @@ const TOPIC_COLOR: &str = r#"Colour (renders are SDR BT.709, limited range)
 - Lint: BAD_GRADE (out of range), MISSING_LUT, LUT_CHANGED (the file changed since lut() read it: run it again)."#;
 
 const TOPIC_LINT: &str = r#"Lint codes (ERROR blocks strict eval; WARN/INFO never block and can be ignored via lint_policy)
-ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN BAD_SPEED BAD_KEYS NO_VIDEO NO_AUDIO_STREAM AUDIO_OVERLAP BAD_PLACEMENT BAD_ITEM BAD_TRACK BAD_TRANSFORM VIDEO_OVERLAP BAD_TRANSITION TRANSITION_TOO_LONG BAD_TITLE UNKNOWN_TITLE BAD_SUBTITLES BAD_MARKER BAD_SEQUENCE UNKNOWN_SEQUENCE HDR_UNSUPPORTED BAD_GRADE MISSING_LUT LUT_CHANGED MISSING_FONT MISSING_IMAGE BAD_EFFECT EFFECT_UNKNOWN TOO_MANY_EFFECTS TOO_MANY_DRAWINGS RENDER_TOO_COMPLEX BAD_LOUDNESS BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS
+ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN BAD_SPEED BAD_KEYS NO_VIDEO NO_AUDIO_STREAM AUDIO_OVERLAP BAD_PLACEMENT BAD_ITEM BAD_TRACK BAD_TRANSFORM VIDEO_OVERLAP BAD_TRANSITION TRANSITION_TOO_LONG BAD_TITLE UNKNOWN_TITLE BAD_SUBTITLES BAD_MARKER BAD_SEQUENCE UNKNOWN_SEQUENCE HDR_UNSUPPORTED BAD_GRADE MISSING_LUT LUT_CHANGED MISSING_FONT MISSING_IMAGE BAD_EFFECT EFFECT_UNKNOWN TOO_MANY_EFFECTS TOO_MANY_DRAWINGS RENDER_TOO_COMPLEX BAD_LOUDNESS BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS TOO_MANY_ASSETS
 WARN: SHORT_CLIP (below min_clip) BLACK_FRAMES FROZEN_FRAMES BLURRY_SHOT AUDIO_CLIPPING LOUD_AUDIO QUIET_AUDIO LOUDNESS_OFF_TARGET CUT_IN_SPEECH TEXT_OUTSIDE_SAFE_AREA TEXT_TOO_SMALL TEXT_MISSING_GLYPHS FONT_CHANGED IMAGE_CHANGED EFFECT_EMPTY FLASHING SUBTITLE_OVERFLOW SUBTITLE_UNCONFIRMED OVERLAY_OUTSIDE_FRAME ANCHOR_LOST TEXT_HEAVY (titles and burned subtitles over 30% of a film of 1 min or more)
 INFO: NO_AUDIO RATE_CONVERSION VFR_SOURCE LETTERBOX GAP EMPTY_TIMELINE AUDIO_PAST_END TITLE_PAST_END VIDEO_PAST_END MARKER_PAST_END HDR_TONEMAPPED SUBTITLE_UNCHECKED
 Analysis-based checks (BLACK_FRAMES, FROZEN_FRAMES, BLURRY_SHOT, AUDIO_CLIPPING, LOUD_AUDIO, QUIET_AUDIO) run only for assets that have been analyzed (watch mode="shots" or `cinecut scan`); CUT_IN_SPEECH only for transcribed ones (inspect q=transcript).
@@ -183,7 +183,7 @@ SUBTITLE_UNCONFIRMED: a cue has words that a speech check (inspect q=transcript 
 Each finding names the object and its timeline range; fix it with trim/remove/volume or suppress it with lint_policy(ignore=[...])."#;
 
 const TOPIC_WATCH: &str = r#"watch: actual images of source footage or of the rendered timeline
-target: asset id, clip id, or "timeline" (renders a cached low-res preview of the current state first). A drawing (its clip or asset) is drawn directly, on grey where it is transparent.
+target: asset id, clip id, or "timeline" (renders a cached low-res preview of the current state first). A drawing (its clip or asset) is drawn directly, on grey where it is transparent; "effect:NAME" shows a definition alone, 3 s with its defaults, over a neutral picture of grey squares when it uses picture.
 mode: "sheet" (contact sheet, n frames, default) | "shots" (one frame per detected shot; analyzes on first use) | "frames" (individual larger frames at times=[...]) | "audio" (waveform, levels, silence).
 from/to: limit the range (asset/clip: source time; timeline: timeline time). sampling: "uniform" (default) or "shots".
 n: frames per sheet (1-48, default 12); size: frame width px (sheet 160-480, frames up to 1280).

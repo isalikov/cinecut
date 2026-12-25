@@ -416,6 +416,7 @@ blue = blue | remove_effects("viewfinder")          # remove_effects() takes all
 - A second `effect NAME` replaces the first everywhere; a use that no longer fits stops the run with an error at the definition. The text of a definition and of its drawings is stored in the project, so a changed or lost file never changes an old edit; pictures, fonts and LUTs stay files with fingerprints.
 - A definition does not use other effects, and not itself: effects are combined on the clip (`clip | a() | b(x=1)`). An effect's name is not a function or an operation of Cine-Pipe, nor a name or function of the language inside effects (`t`, `frame`, `lower`, `opacity`, …). Effects and clips have separate names.
 - `inspect q=effects` lists the definitions with their parameters and uses; `id=NAME` shows the source.
+- `watch target="effect:NAME"` shows a definition by itself, the quick way to look at an effect while writing it: 3 s with its defaults, over a neutral picture of grey squares when it shows `picture`, otherwise on grey. A parameter without a default is an error there that names it.
 
 ### Packs and files
 

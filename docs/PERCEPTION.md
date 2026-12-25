@@ -63,7 +63,11 @@ One run of a speech model writes plausible words where the sound is unclear, and
 
 ## Drawings
 
-`watch` of a drawn asset, or of a clip of one, draws its frames directly with the painter renders use, without a preview render, at the size asked for and on neutral grey (128) where the drawing is transparent, so what it covers can be seen. The header says what it draws and ends `drawn on grey` (`card (drawing: card.svg) 00:00.000-00:02.000 sheet, drawn on grey`); each frame is captioned with the clip time and the drawing's frame (`#1 card +00:00.240 | d1 frame 6`), and `structuredContent.frames[]` has `drawing` and `frame`. A drawing has no sound: `mode="audio"` is an error. On the timeline, drawings and clips with effects are part of the preview render, as in an export: on V1 over black, on V2..V9 over the tracks below.
+`watch` of a drawn asset, or of a clip of one, draws its frames directly with the painter renders use, without a preview render, at the size asked for and on neutral grey (128) where the drawing is transparent, so what it covers can be seen. The header says what it draws and ends `drawn on grey` (`card (drawing: card.svg) 00:00.000-00:02.000 sheet, drawn on grey`); each frame is captioned with the clip time and the drawing's frame (`#1 card +00:00.240 | d1 frame 6`), and `structuredContent.frames[]` has `drawing` and `frame`. A drawing has no sound: `mode="audio"` is an error.
+
+`watch target="effect:NAME"` shows a definition by itself, the quick way to look at an effect while writing it, before any clip uses it: three seconds of it with its default values. An effect that treats a picture is shown over a neutral one, squares of two greys a ninth of the frame's height across (Y' 112 and 136), so what it does to a picture can be seen; one without `picture` is drawn on grey like a drawing. The header names the defaults (`effect:tint (tint(color="#1060ff", amount=0.3) over a neutral picture) 00:00.000-00:03.000 sheet, drawn on grey`), and `structuredContent.frames[]` has `effect` and `frame`. A parameter without a default is an error that names it.
+
+On the timeline, drawings and clips with effects are part of the preview render, as in an export: on V1 over black, on V2..V9 over the tracks below.
 
 Lint judges what drawings and effects show, without a render.
 

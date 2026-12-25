@@ -667,7 +667,7 @@ timeline(card, badge(dur=1s), named(name="Ann", dur=1s))"##,
         !r3.ok
             && r3
                 .text
-                .contains("effect:named cannot be shown with its defaults: 'name' has none"),
+                .contains("effect:named cannot be shown with its defaults: 'name' has none; give it a default in the definition, or watch a clip that uses the effect"),
         "{}",
         r3.text
     );

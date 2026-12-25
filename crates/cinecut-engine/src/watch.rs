@@ -208,9 +208,10 @@ impl Engine {
             .collect();
         if !missing.is_empty() {
             return Err(format!(
-                "effect:{name} cannot be shown with its defaults: {} {} none",
+                "effect:{name} cannot be shown with its defaults: {} {} none; give {} a default in the definition, or watch a clip that uses the effect",
                 missing.join(", "),
-                if missing.len() == 1 { "has" } else { "have" }
+                if missing.len() == 1 { "has" } else { "have" },
+                if missing.len() == 1 { "it" } else { "them" }
             ));
         }
         let fps = self.project().settings.fps;
