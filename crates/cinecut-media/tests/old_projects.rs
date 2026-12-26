@@ -3,8 +3,10 @@
 //! any FFmpeg version, and a difference shows which filter changed. Nothing here runs FFmpeg or
 //! opens a file, and every path is made up, so the text is the same on every machine.
 //!
-//! `data/film-0.5.0.runs.txt` was recorded with commit d9fcd80. A change that is meant to alter how
-//! existing films look replaces it with the file named in the failure; nothing else does.
+//! `data/film-0.5.0.runs.txt` was recorded with commit d9fcd80 and replaced once, after 0.6.0,
+//! when overlays and titles were put on whole frames (they flashed at cuts at 59.94 fps). A change
+//! that is meant to alter how existing films look replaces it with the file named in the failure;
+//! nothing else does.
 
 use cinecut_core::Project;
 use cinecut_core::duck::duck_keys;

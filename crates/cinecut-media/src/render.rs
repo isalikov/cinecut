@@ -804,6 +804,14 @@ fn build(
         ));
     }
     let mut base = "vbase".to_string();
+    // `overlay` pairs pictures by timestamp. `concat` puts out microseconds and an offset in
+    // seconds is rounded too, so at 60000/1001 fps an item came a frame late or left a frame
+    // early and the picture below flashed at the cut. Every input is therefore put on the
+    // timeline's clock, where frame k is k.
+    if video && !(plan.overlays.is_empty() && plan.titles.is_empty()) {
+        graph.push(format!("[vbase]{}[vclock]", painted::clock(plan)));
+        base = "vclock".to_string();
+    }
     for (j, o) in plan.overlays.iter().enumerate().filter(|_| video) {
         let Some(r) = o.transform.rect(o.src_size, (w, h)) else {
             return Err(MediaError::Unsupported(format!(
@@ -910,10 +918,7 @@ fn build(
         if o.head > skip {
             c.push_str(&format!(",trim=start_frame={}", o.head - skip));
         }
-        c.push_str(&format!(
-            ",setpts=PTS-STARTPTS+{}/TB[o{j}]",
-            plan.fps.frames_to_time(o.offset).decimal_secs()
-        ));
+        c.push_str(&format!(",{}+{}[o{j}]", painted::clock(plan), o.offset));
         graph.push(c);
         let next = if j + 1 == plan.overlays.len() && plan.titles.is_empty() && !frame_look {
             "vout".to_string()
@@ -996,8 +1001,9 @@ fn build(
             // made it blend the whole picture in RGB, converting V1 with a matrix chosen by
             // the FFmpeg version.
             c.push_str(&format!(
-                ",scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,{SDR709},setpts=PTS-STARTPTS+{}/TB[t{j}]",
-                plan.fps.frames_to_time(t.offset).decimal_secs()
+                ",scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,{SDR709},{}+{}[t{j}]",
+                painted::clock(plan),
+                t.offset
             ));
             graph.push(c);
             let next = if j + 1 == plan.titles.len() {
@@ -2400,13 +2406,13 @@ mod tests {
         );
         let g = graph_of(&args);
         assert!(g.contains("concat=n=2:v=1:a=1[vbase][aout]"), "{g}");
-        assert!(g.contains(&format!("[1:v:0]trim=end_frame=30,format=rgba,fade=t=in:s=0:n=6:alpha=1,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,{SDR709},setpts=PTS-STARTPTS+0.500000000/TB[t0]")), "{g}");
+        assert!(g.contains(&format!("[1:v:0]trim=end_frame=30,format=rgba,fade=t=in:s=0:n=6:alpha=1,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,{SDR709},settb=expr=1/30,setpts=N+15[t0]")), "{g}");
         assert!(
-            g.contains(&format!("trim=start_frame=5,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,{SDR709},setpts=PTS-STARTPTS+0.000000000/TB[t1]")),
+            g.contains(&format!("trim=start_frame=5,scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,{SDR709},settb=expr=1/30,setpts=N+0[t1]")),
             "head cut: {g}"
         );
         assert!(
-            g.contains("[vbase][t0]overlay=x=10:y=20:eof_action=pass:format=auto[vt0];"),
+            g.contains("[vclock][t0]overlay=x=10:y=20:eof_action=pass:format=auto[vt0];"),
             "{g}"
         );
         assert!(
@@ -2474,11 +2480,11 @@ mod tests {
         let g = graph_of(&args);
         assert!(g.contains("concat=n=2:v=1:a=1[vbase][aout]"), "{g}");
         // 1920x540 after the crop, fitted into 1280x720 (1280x360) and halved: 640x180.
-        assert!(g.contains(&format!("[1:v:0]setpts=PTS-0.500000000/TB,fps=30/1:start_time=0,crop=1920:540:0:0,scale=640:180:flags=bicubic,setsar=1,format=yuva420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim=end_frame=30,fade=t=in:s=0:n=6:alpha=1,lut=a=val*0.5000,setpts=PTS-STARTPTS+0.500000000/TB[o0]")), "{g}");
+        assert!(g.contains(&format!("[1:v:0]setpts=PTS-0.500000000/TB,fps=30/1:start_time=0,crop=1920:540:0:0,scale=640:180:flags=bicubic,setsar=1,format=yuva420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim=end_frame=30,fade=t=in:s=0:n=6:alpha=1,lut=a=val*0.5000,settb=expr=1/30,setpts=N+15[o0]")), "{g}");
         // Seeked to frame 20: the fade-out (frames 24..30) starts at decoded frame 4.
-        assert!(g.contains("trim=end_frame=10,fade=t=out:s=4:n=6:alpha=1,lut=a=val*0.5000,setpts=PTS-STARTPTS+0.000000000/TB[o1]"), "{g}");
+        assert!(g.contains("trim=end_frame=10,fade=t=out:s=4:n=6:alpha=1,lut=a=val*0.5000,settb=expr=1/30,setpts=N+0[o1]"), "{g}");
         assert!(
-            g.contains("[vbase][o0]overlay=x=640:y=90:eof_action=pass:format=auto[vo0]"),
+            g.contains("[vclock][o0]overlay=x=640:y=90:eof_action=pass:format=auto[vo0]"),
             "{g}"
         );
         assert!(
@@ -2507,9 +2513,9 @@ mod tests {
         };
         let g =
             graph_of(&compile(&p, Profile::Final, "libx264", Path::new("/o.mp4"), &[img]).unwrap());
-        assert!(g.contains("trim=end_frame=30,fade=t=in:s=0:n=6:alpha=1,lut=a=val*0.5000,trim=start_frame=3,setpts"), "{g}");
+        assert!(g.contains("trim=end_frame=30,fade=t=in:s=0:n=6:alpha=1,lut=a=val*0.5000,trim=start_frame=3,settb"), "{g}");
         assert!(
-            g.contains("[vbase][o0]overlay=x=640:y=90:eof_action=pass:format=auto[vo0]"),
+            g.contains("[vclock][o0]overlay=x=640:y=90:eof_action=pass:format=auto[vo0]"),
             "{g}"
         );
         assert!(

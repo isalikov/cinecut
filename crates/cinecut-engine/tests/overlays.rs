@@ -229,3 +229,62 @@ over = place(red | trim(0, 1s) | transform(scale=0.5, pos=(0.25, 0.25), crop=(0,
         project.timeline
     );
 }
+
+/// At 59.94 fps no frame starts on a whole microsecond. Cutaways and a title that cover their
+/// clips exactly must do so on every frame: one frame of the picture below is a flash.
+#[test]
+fn items_cover_exactly_their_frames_at_59_94_fps() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = common::workdir("overlay_edges");
+    let mut e = engine(&dir, None);
+    let ranges = [
+        "0.53, 1.07",
+        "0, 0.4",
+        "0.11, 0.74",
+        "0.2, 0.61",
+        "0.93, 1.6",
+    ];
+    let mut code = String::from(
+        "project(fps=59.94, size=(320,180))\nred = load(\"red.mp4\")\nblue = load(\"blue.mp4\")\n",
+    );
+    for (i, r) in ranges.iter().enumerate() {
+        code.push_str(&format!("r{i} = red | trim({r})\n"));
+    }
+    code.push_str("timeline(r0, r1, r2, r3, r4)\n");
+    for (i, r) in ranges.iter().enumerate().filter(|(i, _)| *i != 3) {
+        code.push_str(&format!(
+            "b{i} = place(blue | trim({r}) | mute, at=start(r{i}))\n"
+        ));
+    }
+    code.push_str(
+        "t = title(\"IIII\", at=start(r3), dur=0.41s, pos=(0.5, 0.75), size=0.2, bg=\"#0000ff\", color=\"#0000ff\")\n",
+    );
+    eval(&mut e, &code);
+    export(&mut e, "edges.mp4", None);
+    let out = dir.join("edges.mp4");
+    let fps = Rate::new(60_000, 1001).unwrap();
+    let picture = |k: i64| {
+        extract_frame(
+            e.backend().unwrap(),
+            &out,
+            fps.frames_to_time(k),
+            320,
+            180,
+            &CancelToken::new(),
+        )
+        .unwrap()
+        .get(160, 135)
+    };
+    for (i, s) in cinecut_core::plan::plan(e.project(), None)
+        .unwrap()
+        .segments
+        .iter()
+        .enumerate()
+    {
+        for k in [s.timeline_start, s.timeline_start + s.frames - 1] {
+            near(picture(k), BLUE, 24, &format!("clip {i}, frame {k}"));
+        }
+    }
+}
