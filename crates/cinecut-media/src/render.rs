@@ -392,18 +392,36 @@ fn volume_keys(keys: &[Key], offset: f64) -> String {
     )
 }
 
+/// The frames a run keeps of a segment's graph: `skip..end` after resampling, of a source played
+/// at `speed`. A segment's own are `Cut::of`; footage that cannot be seeked to a frame is decoded
+/// through one graph from the clip's start whatever frames a part keeps (`painted::link`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Cut {
+    pub speed: Speed,
+    pub skip: i64,
+    pub end: i64,
+}
+
+impl Cut {
+    pub(crate) fn of(seg: &Segment) -> Cut {
+        Cut {
+            speed: seg.speed,
+            skip: seg.skip,
+            end: seg.skip + seg.frames,
+        }
+    }
+}
+
 /// The input of a segment's source, seeked before the first frame it needs, and how far
 /// before its in point the seek lands.
 pub(crate) fn segment_input(
     plan: &RenderPlan,
-    seg: &Segment,
+    cut: Cut,
     src_in: Time,
     path: &str,
 ) -> (Vec<OsString>, Time) {
     let (seek, off) = seek_point(src_in);
-    let seg_len = seg
-        .speed
-        .src(plan.fps.frames_to_time(seg.skip + seg.frames));
+    let seg_len = cut.speed.src(plan.fps.frames_to_time(cut.end));
     let mut args: Vec<OsString> = ["-protocol_whitelist", "file", "-ss"]
         .iter()
         .map(OsString::from)
@@ -428,7 +446,7 @@ pub(crate) fn segment_input(
 pub(crate) fn segment_picture(
     k: usize,
     plan: &RenderPlan,
-    seg: &Segment,
+    cut: Cut,
     picture: &SourcePicture,
     off: Time,
     (w, h): (u32, u32),
@@ -437,16 +455,16 @@ pub(crate) fn segment_picture(
     let fps = plan.fps.ratio();
     format!(
         "[{k}:v:0]{},fps={fps}:start_time=0,{}scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bicubic{},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,{}{look}setsar=1,format=yuv420p,{SDR709},tpad=stop_mode=clone:stop=-1,trim={}end_frame={},setpts=PTS-STARTPTS",
-        setpts(seg.speed, off),
+        setpts(cut.speed, off),
         stretch(picture),
         convert(picture),
         tonemap(picture),
-        if seg.skip > 0 {
-            format!("start_frame={}:", seg.skip)
+        if cut.skip > 0 {
+            format!("start_frame={}:", cut.skip)
         } else {
             String::new()
         },
-        seg.skip + seg.frames
+        cut.end
     )
 }
 
@@ -590,7 +608,7 @@ fn build(
                     Some(_) => sound && *has_audio,
                 };
                 let (k, off) = if need {
-                    let (a, off) = segment_input(plan, seg, *src_in, path);
+                    let (a, off) = segment_input(plan, Cut::of(seg), *src_in, path);
                     args.extend(a);
                     input += 1;
                     (input - 1, off)
@@ -608,7 +626,7 @@ fn build(
                         input += 1;
                         painted::segment_chain(input - 1, plan, seg, &look)
                     }
-                    None => segment_picture(k, plan, seg, picture, off, (w, h), &look),
+                    None => segment_picture(k, plan, Cut::of(seg), picture, off, (w, h), &look),
                 };
                 let a = if *has_audio {
                     let (ss, end) = (seg.skip_samples, seg.skip_samples + s);
@@ -1637,29 +1655,38 @@ fn uneven_delay(
     Ok(delays.iter().any(|&d| d != max).then_some(max))
 }
 
-/// Make one painted picture into `file`, or take it from the cache; true when it was written.
-/// With a cache it is written under a pending name and renamed when complete; a failed run
-/// leaves nothing behind.
+/// Make painted picture `at` (part, job) of `painting` into `file`, or take it from the cache;
+/// true when it was written. With a cache it is written under a pending name and renamed when
+/// complete; a failed run leaves nothing behind. A picture taken from the cache passes on the
+/// frames of a decoder that waits for it (`Painting::pass`).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a painted picture, where it goes, and who needs it"
+)]
 fn make_painted(
     backend: &Backend,
-    job: &painted::Job,
+    painting: &mut painted::Painting,
+    at: (usize, usize),
     file: &Path,
     cache: Option<&PartCache>,
     painters: &dyn Painters,
     cancel: &CancelToken,
+    needs: &dyn Fn((usize, usize)) -> bool,
 ) -> Result<bool, MediaError> {
     let Some(c) = cache else {
-        return painted::make(backend, job, file, painters, cancel)
+        return painting
+            .make(at, backend, file, painters, cancel, needs)
             .map(|()| true)
             .inspect_err(|_| {
                 let _ = std::fs::remove_file(file);
             });
     };
     if c.take(file) {
+        painting.pass(at, cancel, needs)?;
         return Ok(false);
     }
     let tmp = c.pending(file);
-    match painted::make(backend, job, &tmp, painters, cancel) {
+    match painting.make(at, backend, &tmp, painters, cancel, needs) {
         Ok(()) => std::fs::rename(&tmp, file).map(|()| true).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             MediaError::Io(e.to_string())
@@ -1734,8 +1761,12 @@ pub fn render_parts_painted(
     let mut finished: Vec<PathBuf> = Vec::new();
     // Each part's picture and its length in frames, for the join.
     let mut picture_files: Vec<(PathBuf, i64)> = Vec::new();
-    for (i, part) in parts.iter().enumerate() {
-        let mut wrote = false;
+    let mut painting = painted::Painting::new(parts, size, &looks)?;
+    // A part's runs, picture then sound: their arguments, the files they write and, with a cache,
+    // where the same run left its result; and where each of its painted pictures goes.
+    type Runs = Vec<(Vec<OsString>, PathBuf, Option<PathBuf>)>;
+    let prepare = |i: usize, jobs: &[painted::Job]| -> Result<(Vec<PathBuf>, Runs), MediaError> {
+        let part = &parts[i];
         let titles_dir = dir.path().join(format!("titles{i}"));
         std::fs::create_dir_all(&titles_dir).map_err(|e| MediaError::Io(e.to_string()))?;
         let titles = title_images(part, size, &titles_dir)?;
@@ -1743,7 +1774,6 @@ pub fn render_parts_painted(
         let audio = dir.path().join(format!("part{i}.wav"));
         // Painted pictures: where each is (or will be), and the names the part's key uses for
         // them instead of their files.
-        let jobs = painted::jobs(part, size, &looks)?;
         let mut files = PaintedFiles::new();
         let mut named = Vec::new();
         let mut made = Vec::new();
@@ -1759,7 +1789,7 @@ pub fn render_parts_painted(
                 named.push((file.display().to_string(), format!("#paint-{k}")));
             }
             files.insert(job.at, file.clone());
-            made.push((job, file));
+            made.push(file);
         }
         let runs = [
             (
@@ -1770,18 +1800,55 @@ pub fn render_parts_painted(
             ),
             (compile_part_sound(part, &audio)?, audio),
         ];
-        for (n, (mut args, file)) in runs.into_iter().enumerate() {
-            // With a cache, the run writes into it under a key of its arguments, unless an
-            // identical run already did.
-            let target = match cache {
-                Some(c) => {
+        // With a cache, a run writes into it under a key of its arguments, unless an identical
+        // run already did.
+        let runs = (runs.into_iter().enumerate())
+            .map(|(n, (args, file))| {
+                let hit = cache.map(|c| {
                     let ext = if n == 0 { "mp4" } else { "wav" };
                     let temp = [titles_dir.as_path(), look_dir.path()];
                     let key = c.key(backend, &args, &file, &temp, &named);
-                    let hit = c.dir.join(format!("{key}.{ext}"));
+                    c.dir.join(format!("{key}.{ext}"))
+                });
+                (args, file, hit)
+            })
+            .collect();
+        Ok((made, runs))
+    };
+    // A decoder that goes on from part to part asks whether later parts read its frames, so with
+    // a cache such a render prepares every part first; otherwise each part when it runs.
+    let ahead = cache.is_some() && painting.goes_on();
+    let mut prepared = Vec::new();
+    if ahead {
+        for i in 0..parts.len() {
+            prepared.push(Some(prepare(i, &painting.jobs[i])?));
+        }
+    }
+    // A job needs frames unless its part's picture or its own painted picture is cached.
+    let hits: Vec<Option<PathBuf>> = (prepared.iter().flatten())
+        .map(|(_, runs)| runs[0].2.clone())
+        .collect();
+    let painted_files: Vec<Vec<PathBuf>> = (prepared.iter().flatten())
+        .map(|(made, _)| made.clone())
+        .collect();
+    let needs = |(p, j): (usize, usize)| {
+        !ahead || !(painted_files[p][j].exists() || hits[p].as_ref().is_some_and(|h| h.exists()))
+    };
+    for (i, part) in parts.iter().enumerate() {
+        let (made, runs) = match prepared.get_mut(i).and_then(Option::take) {
+            Some(p) => p,
+            None => prepare(i, &painting.jobs[i])?,
+        };
+        let mut wrote = false;
+        for (n, (mut args, file, hit)) in runs.into_iter().enumerate() {
+            let target = match (cache, hit) {
+                (Some(c), Some(hit)) => {
                     if c.take(&hit) {
                         if n == 0 {
                             reused.0 += 1;
+                            for j in 0..made.len() {
+                                painting.pass((i, j), cancel, &needs)?;
+                            }
                         } else {
                             reused.1 += 1;
                         }
@@ -1797,15 +1864,24 @@ pub fn render_parts_painted(
                     }
                     Some((c.pending(&hit), hit))
                 }
-                None => None,
+                _ => None,
             };
             if n == 0 {
-                for (job, file) in &made {
-                    let new = make_painted(backend, job, file, cache, painters, cancel)?;
+                for (j, file) in made.iter().enumerate() {
+                    let new = make_painted(
+                        backend,
+                        &mut painting,
+                        (i, j),
+                        file,
+                        cache,
+                        painters,
+                        cancel,
+                        &needs,
+                    )?;
                     if let (true, Some(c)) = (new, cache) {
                         wrote = true;
                         let mut keep = finished.clone();
-                        keep.extend(made.iter().map(|(_, f)| f.clone()));
+                        keep.extend(made.iter().cloned());
                         c.trim_keeping(&keep);
                     }
                 }
@@ -1829,7 +1905,7 @@ pub fn render_parts_painted(
             });
             // Without a cache a part's painted pictures go as soon as it is done.
             if n == 0 && cache.is_none() {
-                for (_, file) in &made {
+                for file in &made {
                     let _ = std::fs::remove_file(file);
                 }
             }
@@ -1856,11 +1932,13 @@ pub fn render_parts_painted(
             }
             finished.push(written);
         }
+        painting.done_with(i);
         // The painted pictures of a finished part may go now, when the cap asks for it.
         if let (true, Some(c)) = (wrote, cache) {
             c.trim_keeping(&finished);
         }
     }
+    drop(painting);
     let (vlist, alist) = (
         dir.path().join("pictures.txt"),
         dir.path().join("sounds.txt"),

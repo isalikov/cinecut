@@ -10,6 +10,9 @@
 //!   renders, ranges and renders in parts.
 //! - Errors of painters, FFmpeg killed on either side and a cancel leave no process and no file.
 //! - The part cache keeps painted pictures under their own keys and a cached part paints nothing.
+//! - Footage that cannot be seeked to a frame is decoded once across the parts of a render, its
+//!   frames the same bit for bit as with a decoder in every part; cached parts pass its frames on
+//!   or end it, a bound limits the decoders that wait, and none outlives a failed render.
 
 use cinecut_media::painted::{self, NoPainters, Painter, Painters, Picture, Rect, frame_len};
 use cinecut_media::render::{self, PartCache, Profile};
@@ -20,7 +23,7 @@ use cinecut_model::look::{Grade, Look};
 use cinecut_model::plan::{Paint, RenderPlan, cache_parts_within, parts_within, plan};
 use cinecut_model::project::{Asset, Clip, Item, Transform, TransitionKind};
 use cinecut_model::time::{Rate, Speed, Time};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -186,6 +189,8 @@ enum Mode {
     KillAt(i64, String),
     /// Cancel at this clip frame.
     CancelAt(i64, CancelToken),
+    /// The mode for this clip; the others copy their picture.
+    In(String, Box<Mode>),
 }
 
 struct Test {
@@ -196,7 +201,11 @@ struct Test {
     insides: Mutex<BTreeMap<String, Rect>>,
     /// The first picture of each clip.
     first: Mutex<BTreeMap<String, Vec<u8>>>,
+    /// Hashes of the pictures each clip frame got (two when two decoders gave it different ones).
+    pictures: Mutex<Pictures>,
 }
+
+type Pictures = BTreeMap<(String, i64), BTreeSet<u64>>;
 
 impl Test {
     fn new(mode: Mode) -> Test {
@@ -206,6 +215,7 @@ impl Test {
             calls: AtomicUsize::new(0),
             insides: Mutex::new(BTreeMap::new()),
             first: Mutex::new(BTreeMap::new()),
+            pictures: Mutex::new(BTreeMap::new()),
         }
     }
 }
@@ -249,8 +259,19 @@ impl Painter for One<'_> {
                 let mut first = self.t.first.lock().expect("first");
                 first.insert(self.clip.clone(), p.yuv.to_vec());
             }
+            let mut pictures = self.t.pictures.lock().expect("pictures");
+            let hash = cinecut_model::project::fnv1a64(p.yuv);
+            pictures
+                .entry((self.clip.clone(), n))
+                .or_default()
+                .insert(hash);
         }
-        match &self.t.mode {
+        let mode = match &self.t.mode {
+            Mode::In(clip, mode) if *clip == self.clip => mode.as_ref(),
+            Mode::In(..) => &Mode::Identity,
+            mode => mode,
+        };
+        match mode {
             Mode::FailAt(k) if n == *k => return Err("no such layer".into()),
             Mode::PanicAt(k) if n == *k => panic!("a painter panics"),
             Mode::KillAt(k, pattern) if n == *k => {
@@ -260,7 +281,7 @@ impl Painter for One<'_> {
             Mode::CancelAt(k, tok) if n == *k => tok.cancel(),
             _ => {}
         }
-        match (&self.t.mode, picture) {
+        match (mode, picture) {
             (Mode::Code, _) => code(&self.clip, n, self.size, self.alpha, out),
             (_, Some(p)) => out.copy_from_slice(p.yuv),
             (_, None) => code(&self.clip, n, self.size, self.alpha, out),
@@ -989,13 +1010,13 @@ fn failures_leave_no_process_and_no_file() {
         (
             Mode::KillAt(10, format!("{source}.*rawvideo")),
             Box::new(
-                |e| matches!(e, MediaError::Failed { what, .. } if what == "decoding frames for painting"),
+                |e| matches!(e, MediaError::Failed { what, .. } if what == "clip 'x': decoding frames for painting"),
             ),
         ),
         (
             Mode::KillAt(10, format!("pipe:0.*{ours}")),
             Box::new(
-                |e| matches!(e, MediaError::Failed { what, .. } if what == "encoding painted frames"),
+                |e| matches!(e, MediaError::Failed { what, .. } if what == "clip 'x': encoding painted frames"),
             ),
         ),
         (
@@ -1221,4 +1242,430 @@ fn cache_file(dir: &Path, ext: &str) -> PathBuf {
         .map(|e| e.path())
         .find(|p| p.extension().is_some_and(|x| x == ext))
         .expect("a cached file")
+}
+
+/// `vfr.mp4` in `dir`: 320x180 at 30 fps but for a gap of 0.7 s (source frames 20 to 40 left
+/// out), so of a variable rate; the gap is longer than the 0.5 s an input runs past its last frame.
+fn vfr(dir: &Path) -> PathBuf {
+    let vfr = dir.join("vfr.mp4");
+    if !vfr.exists() {
+        ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=s=320x180:r=30:d=3,select='not(between(n,20,40))'",
+            "-fps_mode",
+            "vfr",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-pix_fmt",
+            "yuv420p",
+            &vfr.to_string_lossy(),
+        ]);
+    }
+    vfr
+}
+
+/// V1: `v` (footage at 1.5x, 30 frames), then `w` (footage of a variable rate from 0.3 s, 30
+/// frames), with a dissolve of 6 frames between them or none. V2: `o` (25 fps footage, fading in
+/// and out over 6 frames, smaller) at 9..45. All with effects; none can be seeked to a frame.
+fn unseekable(b: &Backend, dir: &Path, dissolve: bool) -> Project {
+    let mut p = project(b, dir);
+    p.assets.insert("vfr".into(), footage(b, "vfr", &vfr(dir)));
+    let mut v = Clip::new("v", "red", ms(0), ms(1500));
+    v.fx = fx();
+    v.speed = Speed::new(3, 2).expect("a speed");
+    let mut w = Clip::new("w", "vfr", ms(300), ms(1300));
+    w.fx = fx();
+    let mut o = Clip::new("o", "pal", ms(0), ms(1200));
+    o.fx = fx();
+    o.fade_in = ms(200);
+    o.fade_out = ms(200);
+    o.transform = Some(Transform {
+        scale: 0.5,
+        x: 0.7,
+        y: 0.6,
+        ..Transform::default()
+    });
+    for c in [v, w, o] {
+        add(&mut p, c);
+    }
+    let mut items = vec![Item::Clip { clip: "v".into() }];
+    if dissolve {
+        items.push(Item::Transition {
+            kind: TransitionKind::Dissolve,
+            duration: ms(200),
+        });
+    }
+    items.push(Item::Clip { clip: "w".into() });
+    p.main_track_mut().items = items;
+    p.overlay_track_mut("V2").items.push(Item::Placed {
+        clip: "o".into(),
+        at: ms(300),
+    });
+    p
+}
+
+/// The pictures painters get in the parts `plans` at `profile` when every part decodes its
+/// footage itself, as every render in parts did before P12.5b.
+fn pictures_by_part(b: &Backend, plans: &[RenderPlan], profile: Profile, dir: &Path) -> Pictures {
+    let t = Test::new(Mode::Identity);
+    for (i, plan) in plans.iter().enumerate() {
+        let work = dir.join(format!("by-part{i}"));
+        std::fs::create_dir_all(&work).expect("a folder");
+        let looks = render::bake_looks(std::slice::from_ref(plan), &work).expect("looks");
+        painted::make_pictures(b, plan, profile, &looks, &work, &t, &CancelToken::new())
+            .expect("painted pictures");
+        let _ = std::fs::remove_dir_all(&work);
+    }
+    t.pictures.into_inner().expect("pictures")
+}
+
+/// The clip frames whose pictures differ between `a` and `b` (the first few).
+fn differences(a: &Pictures, b: &Pictures) -> Vec<(String, i64)> {
+    let keys: BTreeSet<&(String, i64)> = a.keys().chain(b.keys()).collect();
+    keys.into_iter()
+        .filter(|k| a.get(*k) != b.get(*k))
+        .take(8)
+        .cloned()
+        .collect()
+}
+
+/// `b` with an FFmpeg that writes its arguments into the returned log, a line for each run.
+fn logging(b: &Backend, dir: &Path) -> (Backend, PathBuf) {
+    let log = dir.join("ffmpeg.log");
+    let script = dir.join("ffmpeg-logged");
+    let text = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+        log.display(),
+        b.ffmpeg.display()
+    );
+    std::fs::write(&script, text).expect("a script");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(&script, mode).expect("mode");
+    }
+    // The system checks a new program once: before anything that has a deadline runs it.
+    let out = Command::new(&script)
+        .arg("-version")
+        .output()
+        .expect("it runs");
+    assert!(out.status.success());
+    let _ = std::fs::remove_file(&log);
+    let logged = Backend {
+        ffmpeg: script,
+        ..b.clone()
+    };
+    (logged, log)
+}
+
+/// The decoders of `source` (a file name) in the log: runs that write raw frames of it.
+fn decoders(log: &Path, source: &str) -> Vec<String> {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.contains("rawvideo") && l.contains(source))
+        .map(String::from)
+        .collect()
+}
+
+#[test]
+fn footage_that_cannot_be_seeked_is_decoded_once_across_parts() {
+    let Some(b) = backend() else { return };
+    let dir = workdir("once");
+    let (logged, log) = logging(&b, &dir);
+    let cancel = CancelToken::new();
+    // Cut inside the overlay's fade in, between the V1 clips (inside their dissolve), in the gap
+    // of the footage of a variable rate, inside the overlay's fade out.
+    for (dissolve, cuts) in [
+        (false, vec![(0, 14), (14, 30), (30, 44), (44, 60)]),
+        (true, vec![(0, 14), (14, 27), (27, 38), (38, 54)]),
+    ] {
+        let p = unseekable(&b, &dir, dissolve);
+        let whole = plan(&p, None).expect("a plan");
+        assert_eq!(whole.total_frames, cuts[cuts.len() - 1].1);
+        let unseekable = |paint: &Option<Box<Paint>>| {
+            paint
+                .as_ref()
+                .is_some_and(|p| p.inputs.iter().all(|i| !i.seekable))
+        };
+        assert!(whole.segments.iter().all(|s| unseekable(&s.paint)));
+        assert!(!whole.overlays[0].seekable);
+        let plans: Vec<RenderPlan> = cuts
+            .iter()
+            .map(|&c| plan(&p, Some(c)).expect("a part"))
+            .collect();
+        let want = pictures_by_part(&b, &plans, Profile::Final, &dir);
+        let _ = std::fs::remove_file(&log);
+        let t = Test::new(Mode::Identity);
+        let out = dir.join("out/once.mp4");
+        let r = render::render_parts_painted(
+            &logged,
+            &whole,
+            &plans,
+            Profile::Final,
+            &out,
+            None,
+            &t,
+            &cancel,
+        )
+        .expect("a render");
+        assert!(r.ok(), "{:?}", r.problems);
+        assert_eq!(r.parts, cuts.len());
+        let got = t.pictures.into_inner().expect("pictures");
+        assert!(got.values().all(|h| h.len() == 1), "dissolve {dissolve}");
+        assert!(
+            got == want,
+            "dissolve {dissolve}: {:?}",
+            differences(&got, &want)
+        );
+        // Decoders of each clip (a decoder in every part: 2, 2, 4 and 3, 3, 4). Without the
+        // dissolve the V1 clips are decoded once; the overlay's part after its fade in continues
+        // into the next, but its first part and the one inside its fade out overlap their
+        // neighbours. With it, the parts at the dissolve read its frames before their own.
+        let counts = if dissolve { [2, 2, 2] } else { [1, 1, 3] };
+        for (source, n) in ["red.mp4", "vfr.mp4", "pal.mp4"].into_iter().zip(counts) {
+            let d = decoders(&log, source);
+            assert_eq!(d.len(), n, "dissolve {dissolve}, {source}: {d:#?}");
+        }
+        std::fs::remove_file(&out).expect("the render");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 25 fps footage with an effect on the 30 fps timeline: 60 frames on V1, as `v`.
+fn rate_converted(b: &Backend, dir: &Path) -> Project {
+    let mut p = project(b, dir);
+    let mut v = Clip::new("v", "pal", ms(0), ms(2000));
+    v.fx = fx();
+    add(&mut p, v);
+    p.main_track_mut().items = vec![Item::Clip { clip: "v".into() }];
+    p
+}
+
+#[test]
+fn a_cached_part_passes_the_frames_of_a_decoder_on_or_ends_it() {
+    let Some(b) = backend() else { return };
+    let dir = workdir("pass");
+    let (logged, log) = logging(&b, &dir);
+    let p = rate_converted(&b, &dir);
+    let cancel = CancelToken::new();
+    let plans = |cuts: &[(i64, i64)]| -> Vec<RenderPlan> {
+        cuts.iter()
+            .map(|&c| plan(&p, Some(c)).expect("a part"))
+            .collect()
+    };
+    let render = |cuts: &[(i64, i64)], cache: &PartCache, t: &Test| {
+        let range = (cuts[0].0, cuts[cuts.len() - 1].1);
+        let whole = plan(&p, Some(range)).expect("a plan");
+        let out = dir.join("out/pass.mp4");
+        let r = render::render_parts_painted(
+            &logged,
+            &whole,
+            &plans(cuts),
+            Profile::Preview,
+            &out,
+            Some(cache),
+            t,
+            &cancel,
+        )
+        .expect("a render");
+        assert!(r.ok(), "{cuts:?}: {:?}", r.problems);
+        std::fs::remove_file(&out).expect("the render");
+        r
+    };
+    let frames = |pictures: &Pictures| -> Vec<i64> { pictures.keys().map(|(_, n)| *n).collect() };
+    // Part 14..30 is cached; the decoder of 0..14 has decoded 14 frames, so it passes the 16 of
+    // the cached part on to 30..45 rather than a new decoder decoding 30 again.
+    let cuts = [(0, 14), (14, 30), (30, 45), (45, 60)];
+    let want = pictures_by_part(&b, &plans(&cuts), Profile::Preview, &dir);
+    let cache = PartCache::new(dir.join("cache-pass"), 1 << 30);
+    render(&cuts[1..2], &cache, &Test::new(Mode::Identity));
+    let _ = std::fs::remove_file(&log);
+    let t = Test::new(Mode::Identity);
+    let r = render(&cuts, &cache, &t);
+    assert_eq!(r.reused.0, 1);
+    let got = t.pictures.into_inner().expect("pictures");
+    assert_eq!(frames(&got), (0..14).chain(30..60).collect::<Vec<i64>>());
+    assert!(got.iter().all(|(k, h)| want.get(k) == Some(h)));
+    let d = decoders(&log, "pal.mp4");
+    assert_eq!(d.len(), 1, "{d:#?}");
+    // Its pictures cached as well, no part needs frames: no decoder starts.
+    std::fs::remove_dir_all(&cache.dir).expect("the cache");
+    let cache = PartCache::new(dir.join("cache-pictures"), 1 << 30);
+    render(&cuts, &cache, &Test::new(Mode::Identity));
+    for f in std::fs::read_dir(&cache.dir)
+        .expect("cache")
+        .filter_map(Result::ok)
+    {
+        if f.path().extension().is_some_and(|x| x != "mkv") {
+            std::fs::remove_file(f.path()).expect("a part");
+        }
+    }
+    let _ = std::fs::remove_file(&log);
+    let t = Test::new(Mode::Identity);
+    assert_eq!(render(&cuts, &cache, &t).reused.0, 0);
+    assert_eq!(t.calls.load(Ordering::Relaxed), 0);
+    assert_eq!(decoders(&log, "pal.mp4").len(), 0);
+    // Part 4..30 cached after 4 frames decoded: passing 26 costs more than decoding 30 again, so
+    // the decoder of 0..4 stops there, as before.
+    let cuts = [(0, 4), (4, 30), (30, 60)];
+    let want = pictures_by_part(&b, &plans(&cuts), Profile::Preview, &dir);
+    let cache = PartCache::new(dir.join("cache-end"), 1 << 30);
+    render(&cuts[1..2], &cache, &Test::new(Mode::Identity));
+    let _ = std::fs::remove_file(&log);
+    let t = Test::new(Mode::Identity);
+    assert_eq!(render(&cuts, &cache, &t).reused.0, 1);
+    let got = t.pictures.into_inner().expect("pictures");
+    assert_eq!(frames(&got), (0..4).chain(30..60).collect::<Vec<i64>>());
+    assert!(got.iter().all(|(k, h)| want.get(k) == Some(h)));
+    let d = decoders(&log, "pal.mp4");
+    assert_eq!(d.len(), 2, "{d:#?}");
+    assert!(d[0].contains("trim=end_frame=4,"), "{}", d[0]);
+    assert!(
+        d[1].contains("trim=start_frame=30:end_frame=60,"),
+        "{}",
+        d[1]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn decoders_waiting_between_parts_are_bounded() {
+    let Some(b) = backend() else { return };
+    let dir = workdir("bound");
+    let (logged, log) = logging(&b, &dir);
+    // V1: footage at 1.5x; V2 to V6: 25 fps footage, small, side by side. Six clips that cannot be
+    // seeked to a frame cross both part boundaries, two more than may wait at once.
+    let mut p = project(&b, &dir);
+    let mut v = Clip::new("v", "red", ms(0), ms(3000));
+    v.fx = fx();
+    v.speed = Speed::new(3, 2).expect("a speed");
+    add(&mut p, v);
+    p.main_track_mut().items = vec![Item::Clip { clip: "v".into() }];
+    for k in 0..5 {
+        let id = format!("o{k}");
+        let mut o = Clip::new(&id, "pal", ms(0), ms(2000));
+        o.fx = fx();
+        o.transform = Some(Transform {
+            scale: 0.2,
+            x: 0.1 + 0.2 * k as f64,
+            y: 0.5,
+            ..Transform::default()
+        });
+        add(&mut p, o);
+        p.overlay_track_mut(&format!("V{}", k + 2))
+            .items
+            .push(Item::Placed {
+                clip: id,
+                at: ms(0),
+            });
+    }
+    let whole = plan(&p, None).expect("a plan");
+    assert_eq!((whole.total_frames, whole.overlays.len()), (60, 5));
+    let plans: Vec<RenderPlan> = [(0, 20), (20, 40), (40, 60)]
+        .iter()
+        .map(|&c| plan(&p, Some(c)).expect("a part"))
+        .collect();
+    let want = pictures_by_part(&b, &plans, Profile::Final, &dir);
+    let _ = std::fs::remove_file(&log);
+    let t = Test::new(Mode::Identity);
+    let out = dir.join("out/bound.mp4");
+    let r = render::render_parts_painted(
+        &logged,
+        &whole,
+        &plans,
+        Profile::Final,
+        &out,
+        None,
+        &t,
+        &CancelToken::new(),
+    )
+    .expect("a render");
+    assert!(r.ok(), "{:?}", r.problems);
+    let got = t.pictures.into_inner().expect("pictures");
+    assert!(got == want, "{:?}", differences(&got, &want));
+    // V1 and the first three overlays keep their decoders (V1's costs most to start again); the
+    // last two decode from their start in every part, as before.
+    assert_eq!(decoders(&log, "red.mp4").len(), 1);
+    assert_eq!(decoders(&log, "pal.mp4").len(), 3 + 2 * 3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_decoder_waiting_between_parts_ends_with_the_render() {
+    let Some(b) = backend() else { return };
+    let dir = workdir("waiting");
+    // V1 (25 fps) and V2 (BT.709 footage at 1.5x) across two parts: the V1 decoder waits for the
+    // second part while the overlay's picture is made.
+    let mut p = rate_converted(&b, &dir);
+    let mut o = Clip::new("o", "hd", ms(0), ms(3000));
+    o.fx = fx();
+    o.speed = Speed::new(3, 2).expect("a speed");
+    o.transform = Some(Transform {
+        scale: 0.5,
+        ..Transform::default()
+    });
+    add(&mut p, o);
+    p.overlay_track_mut("V2").items.push(Item::Placed {
+        clip: "o".into(),
+        at: ms(0),
+    });
+    let whole = plan(&p, None).expect("a plan");
+    let plans: Vec<RenderPlan> = [(0, 30), (30, 60)]
+        .iter()
+        .map(|&c| plan(&p, Some(c)).expect("a part"))
+        .collect();
+    let out = dir.join("out/film.mp4");
+    let pal = format!("{}.*rawvideo", regex(&dir.join("pal.mp4")));
+    let ours = regex(&dir);
+    let cancel = CancelToken::new();
+    let at_o = |m: Mode| Mode::In("o".into(), Box::new(m));
+    type Expect = Box<dyn Fn(&MediaError) -> bool>;
+    let cases: Vec<(Mode, Expect)> = vec![
+        // Killed while it waits: the next part reads what it had written, then its end.
+        (
+            at_o(Mode::KillAt(10, pal.clone())),
+            Box::new(|e| {
+                matches!(e, MediaError::Failed { what, stderr, .. }
+                    if what == "clip 'v': decoding frames for painting" && stderr.contains("signal 9"))
+            }),
+        ),
+        (
+            at_o(Mode::PanicAt(10)),
+            Box::new(|e| matches!(e, MediaError::Painter { clip, frame: 10, .. } if clip == "o")),
+        ),
+        (
+            at_o(Mode::FailAt(40)),
+            Box::new(|e| matches!(e, MediaError::Painter { clip, frame: 40, .. } if clip == "o")),
+        ),
+        // Last: it cancels the token for good.
+        (
+            at_o(Mode::CancelAt(10, cancel.clone())),
+            Box::new(|e| *e == MediaError::Cancelled),
+        ),
+    ];
+    for (mode, ok) in cases {
+        let t = Test::new(mode);
+        let r = render::render_parts_painted(
+            &b,
+            &whole,
+            &plans,
+            Profile::Final,
+            &out,
+            None,
+            &t,
+            &cancel,
+        );
+        let e = r.expect_err("a failure");
+        assert!(ok(&e), "{e:?}");
+        assert_gone(&ours);
+        let left: Vec<_> = std::fs::read_dir(dir.join("out")).expect("out").collect();
+        assert!(left.is_empty(), "left: {left:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

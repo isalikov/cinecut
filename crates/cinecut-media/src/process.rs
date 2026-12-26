@@ -455,7 +455,191 @@ pub fn run_piped(
     cancel: &CancelToken,
     paint: &PaintFn,
 ) -> Result<Piped, MediaError> {
-    pipe(program, Some(decode), encode, frames, limits, cancel, paint)
+    if frames.bytes_in == 0 || frames.bytes_out == 0 {
+        return Err(empty_frames());
+    }
+    let mut decoder = Decoder::start(program, decode)?;
+    pipe(
+        program,
+        Some((&mut decoder, true)),
+        encode,
+        frames,
+        limits,
+        cancel,
+        paint,
+    )
+}
+
+/// [`run_piped`] with a decoder that outlives the pipe: its next `frames.count` frames are
+/// painted and encoded. With `last` the decoder must end after them, as in `run_piped`; otherwise
+/// it gives more for a later pipe and is left running, blocked on its full output. The deadline
+/// counts this pipe's work only. An error ends the decoder too.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "run_piped with its decoder and whether it ends"
+)]
+pub fn run_continued(
+    program: &Path,
+    decoder: &mut Decoder,
+    last: bool,
+    encode: &[OsString],
+    frames: Frames,
+    limits: Limits,
+    cancel: &CancelToken,
+    paint: &PaintFn,
+) -> Result<Piped, MediaError> {
+    pipe(
+        program,
+        Some((decoder, last)),
+        encode,
+        frames,
+        limits,
+        cancel,
+        paint,
+    )
+}
+
+/// A decoder of raw frames that outlives a pipe: footage that cannot be seeked to a frame is read
+/// through one decoder, part after part of a render ([`run_continued`]). Between pipes it waits,
+/// blocked on its full output, and no deadline runs. Dropping it ends it: its process group is
+/// killed and the process reaped, so it never outlives its owner, whatever ends the render.
+pub struct Decoder {
+    proc: Proc,
+    out: std::process::ChildStdout,
+}
+
+impl Decoder {
+    /// Starts `program` with `args`, which write raw frames to stdout.
+    pub fn start(program: &Path, args: &[OsString]) -> Result<Decoder, MediaError> {
+        let mut proc = spawn_proc(program, args, DECODER, Stdio::null(), Stdio::piped())?;
+        match proc.child.stdout.take() {
+            Some(out) => Ok(Decoder { proc, out }),
+            None => {
+                kill_tree(&mut proc.child);
+                let _ = proc.child.wait();
+                Err(MediaError::Io("missing stdout pipe".into()))
+            }
+        }
+    }
+
+    /// Kills it unless it was seen ended, and reaps it within the grace killed processes get (one
+    /// stuck in the kernel is left to the system, as in [`pipe`]).
+    fn end(&mut self) {
+        if self.proc.done {
+            return;
+        }
+        kill_tree(&mut self.proc.child);
+        let until = Instant::now() + KILL_GRACE;
+        while let Ok(None) = self.proc.child.try_wait() {
+            if Instant::now() >= until {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        self.proc.done = true;
+    }
+}
+
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// Reads and drops the next `count` frames of `bytes` each from `decoder`, which goes on to a
+/// later pipe: a part whose painted picture is cached needs none of them, but the decoder has to
+/// pass them. The deadline counts this work only; a cancel, the deadline or a decoder that ends
+/// early ends it, and its status explains an early end as in [`run_piped`].
+pub fn skip_frames(
+    decoder: &mut Decoder,
+    count: u64,
+    bytes: usize,
+    limits: Limits,
+    cancel: &CancelToken,
+) -> Result<(), MediaError> {
+    let deadline = Instant::now() + limits.timeout;
+    let total = count.saturating_mul(bytes as u64);
+    let mut cause = None;
+    let Decoder { proc, out } = &mut *decoder;
+    thread::scope(|s| {
+        let (tx, rx) = mpsc::channel::<Result<(), String>>();
+        s.spawn(move || {
+            let mut buf = vec![0u8; bytes.clamp(1, 1 << 20)];
+            let mut left = total;
+            let r = loop {
+                if left == 0 {
+                    break Ok(());
+                }
+                let want = usize::try_from(left).map_or(buf.len(), |l| l.min(buf.len()));
+                match out.read(&mut buf[..want]) {
+                    Ok(0) => {
+                        let read = (total - left) / (bytes.max(1) as u64);
+                        break Err(format!("{read} frames instead of {count}"));
+                    }
+                    Ok(k) => left -= k as u64,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(e) => break Err(format!("reading frames to drop: {e}")),
+                }
+            };
+            let _ = tx.send(r);
+        });
+        loop {
+            match rx.recv_timeout(POLL) {
+                Ok(Ok(())) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(Err(e)) => {
+                    cause = Some(Cause::Pipe(DECODER, e));
+                    break;
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            if cancel.is_cancelled() {
+                cause = Some(Cause::Cancelled);
+                break;
+            } else if Instant::now() >= deadline {
+                cause = Some(Cause::Timeout);
+                break;
+            }
+        }
+        if let Some(Cause::Pipe(side, _)) = cause
+            && let Some(stop) = settle(&mut [&mut *proc], side, PIPE_GRACE, cancel, deadline)
+        {
+            cause = Some(stop);
+        }
+        // Killing the decoder also ends a read that waits for it.
+        if cause.is_some() {
+            kill(&mut [&mut *proc]);
+        }
+    });
+    let Some(cause) = cause else {
+        return Ok(());
+    };
+    let own = decoder.proc.own;
+    decoder.end();
+    let tail = decoder
+        .proc
+        .tail
+        .recv_timeout(STDERR_GRACE_KILLED)
+        .unwrap_or_default();
+    Err(match cause {
+        Cause::Cancelled => MediaError::Cancelled,
+        Cause::Timeout => MediaError::Timeout {
+            secs: limits.timeout.as_secs(),
+            stderr: tail,
+        },
+        // A decoder that failed by itself explains why its frames ended.
+        Cause::Pipe(_, e) | Cause::Painter(_, e) => match own.filter(|s| !s.success()) {
+            Some(status) => MediaError::Failed {
+                what: DECODER.to_string(),
+                code: status.code(),
+                stderr: with_signal(&tail, status),
+            },
+            None => MediaError::Io(e),
+        },
+    })
+}
+
+fn empty_frames() -> MediaError {
+    MediaError::Unsupported("a pipe of empty frames".into())
 }
 
 const DECODER: &str = "decoding frames for painting";
@@ -586,46 +770,51 @@ fn read_frame(r: &mut impl Read, buf: &mut [u8], n: u64) -> Result<bool, String>
 // - The caller's thread only watches. On an error, the deadline or a cancel it kills both
 //   process groups, which turns every blocked read into end-of-file and every blocked write
 //   into a broken pipe; stderr is drained by threads of its own.
+// - A decoder that goes on to a later pipe (`last` false) is not awaited after a success: it
+//   stays blocked on its full output, and its owner ends it.
 fn pipe(
     program: &Path,
-    decode: Option<&[OsString]>,
+    decoder: Option<(&mut Decoder, bool)>,
     encode: &[OsString],
     frames: Frames,
     limits: Limits,
     cancel: &CancelToken,
     paint: &PaintFn,
 ) -> Result<Piped, MediaError> {
-    if frames.bytes_out == 0 || (decode.is_some() && frames.bytes_in == 0) {
-        return Err(MediaError::Unsupported("a pipe of empty frames".into()));
+    let (decoder, last) = match decoder {
+        Some((d, last)) => (Some(d), last),
+        None => (None, true),
+    };
+    // A failure before the frames flow ends the decoder, as any failure of the pipe does.
+    let fail = |decoder: Option<&mut Decoder>, e: MediaError| {
+        if let Some(d) = decoder {
+            d.end();
+        }
+        Err(e)
+    };
+    if frames.bytes_out == 0 || (decoder.is_some() && frames.bytes_in == 0) {
+        return fail(decoder, empty_frames());
     }
     let start = Instant::now();
     let deadline = start + limits.timeout;
-    let mut procs: Vec<Proc> = Vec::with_capacity(2);
-    let mut decoded = None;
-    if let Some(args) = decode {
-        let mut p = spawn_proc(program, args, DECODER, Stdio::null(), Stdio::piped())?;
-        decoded = p.child.stdout.take();
-        procs.push(p);
-    }
     let mut enc = match spawn_proc(program, encode, ENCODER, Stdio::piped(), Stdio::null()) {
         Ok(p) => p,
-        Err(e) => {
-            for p in &mut procs {
-                kill_tree(&mut p.child);
-                let _ = p.child.wait();
-            }
-            return Err(e);
-        }
+        Err(e) => return fail(decoder, e),
     };
-    let enc_in = enc.child.stdin.take();
-    procs.push(enc);
-    let (Some(mut enc_in), true) = (enc_in, decode.is_none() || decoded.is_some()) else {
-        for p in &mut procs {
-            kill_tree(&mut p.child);
-            let _ = p.child.wait();
-        }
-        return Err(MediaError::Io("missing stdin/stdout pipe".into()));
+    let Some(mut enc_in) = enc.child.stdin.take() else {
+        kill_tree(&mut enc.child);
+        let _ = enc.child.wait();
+        return fail(decoder, MediaError::Io("missing stdin/stdout pipe".into()));
     };
+    // The decoder's process and its output, borrowed apart: the reader thread reads the one, the
+    // watching thread may kill the other.
+    let (dec_proc, decoded) = match decoder {
+        Some(Decoder { proc, out }) => (Some(proc), Some(out)),
+        None => (None, None),
+    };
+    let mut procs: Vec<&mut Proc> = dec_proc.into_iter().collect();
+    procs.push(&mut enc);
+    let decoding = decoded.is_some();
 
     let cores = thread::available_parallelism().map_or(2, |n| n.get());
     let workers = frames.threads.clamp(1, cores);
@@ -650,13 +839,15 @@ fn pipe(
         let work_rx = Arc::new(std::sync::Mutex::new(work_rx));
         let out_free_rx = Arc::new(std::sync::Mutex::new(out_free_rx));
 
-        // Reader: whole frames in order, exactly `count`, then end-of-file.
+        // Reader: whole frames in order, exactly `count`, then end-of-file, unless the decoder
+        // goes on to a later pipe.
         let end = end_tx.clone();
+        let mut decoded = decoded;
         s.spawn(move || {
             let mut n = 0u64;
             let r = loop {
                 if n == frames.count {
-                    let Some(r) = decoded.as_mut() else {
+                    let Some(r) = decoded.as_mut().filter(|_| last) else {
                         break Ok(());
                     };
                     let mut more = [0u8; 1];
@@ -771,7 +962,7 @@ fn pipe(
         let written = written.unwrap_or(0);
         if cause.is_none() && written != frames.count {
             // The frames ended early: the decoder's side (or, without one, the encoder's).
-            let side = if decode.is_some() { DECODER } else { ENCODER };
+            let side = if decoding { DECODER } else { ENCODER };
             cause = Some(Cause::Pipe(
                 side,
                 format!("{written} frames instead of {}", frames.count),
@@ -790,10 +981,12 @@ fn pipe(
         }
     });
 
-    // Every thread has ended; the processes end on their own or were killed.
+    // Every thread has ended; the processes end on their own or were killed. A decoder that goes
+    // on to a later pipe is not awaited unless the pipe failed.
+    let awaited = |p: &Proc, killed: Option<Instant>| killed.is_some() || last || p.what != DECODER;
     loop {
         let mut running = false;
-        for p in procs.iter_mut().filter(|p| !p.done) {
+        for p in procs.iter_mut().filter(|p| !p.done && awaited(p, killed)) {
             match p.child.try_wait() {
                 Ok(Some(s)) => {
                     p.done = true;
@@ -835,13 +1028,20 @@ fn pipe(
     } else {
         STDERR_GRACE
     };
+    // A decoder that goes on has no tail yet: its stderr is read until it ends.
     let tails: Vec<String> = procs
         .iter()
-        .map(|p| p.tail.recv_timeout(grace).unwrap_or_default())
+        .map(|p| {
+            if awaited(p, killed) {
+                p.tail.recv_timeout(grace).unwrap_or_default()
+            } else {
+                String::new()
+            }
+        })
         .collect();
     // The first process that failed, in the order started, the one doing `first` before the other.
     let failure = |first: Option<&str>| {
-        let mut order: Vec<(&Proc, &String)> = procs.iter().zip(&tails).collect();
+        let mut order: Vec<(&Proc, &String)> = procs.iter().map(|p| &**p).zip(&tails).collect();
         order.sort_by_key(|(p, _)| Some(p.what) != first);
         order.into_iter().find_map(|(p, tail)| {
             let s = p.own.filter(|s| !s.success())?;
@@ -895,7 +1095,7 @@ fn pipe(
 /// reader stopped dies of its broken pipe). A cancel or the run's `deadline` ends the wait at
 /// once, and is then the cause to report.
 fn settle(
-    procs: &mut [Proc],
+    procs: &mut [&mut Proc],
     side: &str,
     grace: Duration,
     cancel: &CancelToken,
@@ -929,7 +1129,7 @@ fn settle(
     }
 }
 
-fn kill(procs: &mut [Proc]) {
+fn kill(procs: &mut [&mut Proc]) {
     for p in procs.iter_mut().filter(|p| !p.done) {
         kill_tree(&mut p.child);
     }
@@ -1242,6 +1442,172 @@ mod tests {
         let got = std::fs::read(&file).unwrap();
         assert_eq!(got, (0..7u8).flat_map(|k| [k; 8]).collect::<Vec<_>>());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One decoder read by several pipes in turn, with frames dropped between them: each pipe
+    /// gets the frames after the previous one's, the last one checks that nothing follows.
+    #[test]
+    fn a_decoder_goes_on_from_pipe_to_pipe() {
+        let dir = scratch("continued");
+        let none = CancelToken::new();
+        let (p, dec) = sh(&frames_script(40));
+        let file = |k: usize| dir.join(format!("out{k}.raw"));
+        let enc = |k: usize| sh(&format!("cat > '{}'", file(k).display())).1;
+        let mut d = Decoder::start(&p, &dec).unwrap();
+        let limits = Limits::secs(10);
+        let piped = run_continued(
+            &p,
+            &mut d,
+            false,
+            &enc(0),
+            frames(10),
+            limits,
+            &none,
+            &plus_one,
+        );
+        assert!(piped.unwrap().decoder_tail.is_empty());
+        skip_frames(&mut d, 5, 8, limits, &none).unwrap();
+        run_continued(
+            &p,
+            &mut d,
+            false,
+            &enc(1),
+            frames(15),
+            limits,
+            &none,
+            &plus_one,
+        )
+        .unwrap();
+        run_continued(
+            &p,
+            &mut d,
+            true,
+            &enc(2),
+            frames(10),
+            limits,
+            &none,
+            &plus_one,
+        )
+        .unwrap();
+        let plus = |r: std::ops::Range<u8>| r.flat_map(|k| [k + 1; 8]).collect::<Vec<_>>();
+        assert_eq!(std::fs::read(file(0)).unwrap(), plus(0..10));
+        assert_eq!(std::fs::read(file(1)).unwrap(), plus(15..30));
+        assert_eq!(std::fs::read(file(2)).unwrap(), plus(30..40));
+        // The last pipe of a decoder with more frames: as in `run_piped`.
+        let mut d = Decoder::start(&p, &dec).unwrap();
+        run_continued(
+            &p,
+            &mut d,
+            false,
+            &enc(0),
+            frames(30),
+            limits,
+            &none,
+            &plus_one,
+        )
+        .unwrap();
+        let r = run_continued(
+            &p,
+            &mut d,
+            true,
+            &enc(1),
+            frames(5),
+            limits,
+            &none,
+            &plus_one,
+        );
+        assert_eq!(
+            r.err(),
+            Some(MediaError::Io("the decoder gave more than 5 frames".into()))
+        );
+        // Fewer frames than dropped: the count is the error.
+        let mut d = Decoder::start(&p, &dec).unwrap();
+        let r = skip_frames(&mut d, 41, 8, limits, &none);
+        assert_eq!(
+            r.err(),
+            Some(MediaError::Io("40 frames instead of 41".into()))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Between pipes a decoder waits on its full output, under no deadline, until its owner ends
+    /// it; one killed meanwhile is the next pipe's error, and so is a failure of that pipe for the
+    /// decoder too.
+    #[test]
+    fn a_waiting_decoder_lives_as_long_as_its_owner_only() {
+        let none = CancelToken::new();
+        let marker = own("cinecut-pipe-waiting-marker-");
+        let (p, dec) = sh(&format!("yes {marker}; :"));
+        let (_, enc) = sh("cat > /dev/null; :");
+        let ok = |_: u64, _: Option<&[u8]>, _: &mut [u8]| Ok(());
+        let short = Limits {
+            timeout: Duration::from_millis(500),
+            max_stdout: 0,
+        };
+        let mut d = Decoder::start(&p, &dec).unwrap();
+        run_continued(&p, &mut d, false, &enc, frames(5), short, &none, &ok).unwrap();
+        thread::sleep(Duration::from_millis(800));
+        assert_eq!(running(&marker), Some(true));
+        skip_frames(&mut d, 20_000, 8, short, &none).unwrap();
+        thread::sleep(Duration::from_millis(800));
+        run_continued(&p, &mut d, false, &enc, frames(5), short, &none, &ok).unwrap();
+        assert_eq!(running(&marker), Some(true));
+        drop(d);
+        assert_gone(&marker);
+        // Killed while it waits: what its status says, once the frames it had written are read.
+        for drops in [false, true] {
+            let mut d = Decoder::start(&p, &dec).unwrap();
+            run_continued(&p, &mut d, false, &enc, frames(5), short, &none, &ok).unwrap();
+            let _ = Command::new("pkill").args(["-9", "-f", &marker]).status();
+            let r = if drops {
+                skip_frames(&mut d, 1_000_000, 8, Limits::secs(10), &none)
+            } else {
+                let many = frames(1_000_000);
+                run_continued(&p, &mut d, true, &enc, many, Limits::secs(10), &none, &ok).map(drop)
+            };
+            match &r {
+                Err(MediaError::Failed {
+                    what,
+                    code: None,
+                    stderr,
+                }) if what == DECODER => assert!(stderr.contains("signal 9"), "{stderr}"),
+                other => panic!("{other:?}"),
+            }
+            assert_gone(&marker);
+        }
+        // A painter's error or a cancel in a pipe whose decoder would go on ends the decoder.
+        let fail = |n: u64, _: Option<&[u8]>, _: &mut [u8]| match n {
+            3 => Err("no such layer".to_string()),
+            _ => Ok(()),
+        };
+        let mut d = Decoder::start(&p, &dec).unwrap();
+        let r = run_continued(&p, &mut d, false, &enc, frames(10), short, &none, &fail);
+        assert!(
+            matches!(r, Err(MediaError::Painter { frame: 3, .. })),
+            "{r:?}"
+        );
+        assert_gone(&marker);
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        let mut d = Decoder::start(&p, &dec).unwrap();
+        let r = run_continued(&p, &mut d, false, &enc, frames(10), short, &cancelled, &ok);
+        assert_eq!(r.err(), Some(MediaError::Cancelled));
+        assert_gone(&marker);
+        let mut d = Decoder::start(&p, &dec).unwrap();
+        let r = skip_frames(&mut d, 1_000_000_000, 8, short, &cancelled);
+        assert_eq!(r.err(), Some(MediaError::Cancelled));
+        assert_gone(&marker);
+        // Dropping frames is bound by its own deadline.
+        let mut d = Decoder::start(&p, &dec).unwrap();
+        let t0 = Instant::now();
+        let r = skip_frames(&mut d, u64::MAX / 16, 8, short, &none);
+        assert!(matches!(r, Err(MediaError::Timeout { .. })), "{r:?}");
+        assert!(
+            t0.elapsed() < Duration::from_secs(3),
+            "took {:?}",
+            t0.elapsed()
+        );
+        assert_gone(&marker);
     }
 
     #[test]

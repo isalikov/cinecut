@@ -15,6 +15,11 @@
 //! fades need (`render::graph_skip`), so fades and keys work on them as on a source. Footage that
 //! cannot be seeked to a frame is decoded from the item's start, but only those frames are kept.
 //!
+//! In a render in parts such footage is decoded once ([`Painting`]): the decoder of a part's
+//! picture goes on to the next part's, which starts where it ended and is cut from the same graph
+//! ([`link`]), and waits between them, blocked on its full pipe. A new decoder in every part would
+//! decode all the parts before it again, about n²/2 parts for a clip across n.
+//!
 //! Effects are computed on a picture of the project's frame, whatever an overlay's scale: its
 //! source is cropped, fitted to the frame and padded with transparency, and the graph then
 //! scales the painted frame to the overlay's size and places it. Under an effect that changes
@@ -26,9 +31,14 @@
 
 use crate::backend::Backend;
 use crate::error::MediaError;
-use crate::process::{self, CancelToken, Frames, Limits};
+use crate::process::{self, CancelToken, Decoder, Frames, Limits};
 use crate::render::{self, LookFiles, PartCache, Profile, SDR709};
-use cinecut_model::plan::{Paint, PlannedOverlay, RenderPlan, Segment, SegmentSource};
+use cinecut_model::plan::{
+    Paint, PlannedOverlay, RenderPlan, Segment, SegmentSource, SourcePicture,
+};
+use cinecut_model::project::OverlayRect;
+use cinecut_model::time::Time;
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;
@@ -142,7 +152,60 @@ pub(crate) struct Job<'a> {
     /// FFmpeg arguments that write the clip's own picture as raw frames to stdout (footage);
     /// `None` for a drawn source.
     pub decode: Option<Vec<OsString>>,
+    /// Frames `decode` drops before the first: footage that cannot be seeked to a frame is decoded
+    /// from the clip's start.
+    pub dropped: i64,
+    /// For footage that cannot be seeked to a frame, the graph it is decoded through, from which
+    /// any run of its frames can be cut ([`link`]).
+    graph: Option<Graph<'a>>,
     fps: String,
+}
+
+/// The one graph through which footage that cannot be seeked to a frame is decoded: from the
+/// clip's start (an overlay's: its item's), whichever of its frames a render keeps. A range or a
+/// part keeps a run of them (`skip`, `trim`), so frame k is the same in every run that has it.
+enum Graph<'a> {
+    Segment {
+        plan: &'a RenderPlan,
+        seg: &'a Segment,
+        src_in: Time,
+        path: &'a str,
+        picture: &'a SourcePicture,
+        look: String,
+    },
+    Overlay {
+        plan: &'a RenderPlan,
+        o: &'a PlannedOverlay,
+        r: OverlayRect,
+        look: String,
+    },
+}
+
+impl Graph<'_> {
+    /// The decoder of its frames `first..end` (clip frames; an overlay's item frames).
+    fn decode(&self, size: (u32, u32), first: i64, end: i64) -> Vec<OsString> {
+        match self {
+            Graph::Segment {
+                plan,
+                seg,
+                src_in,
+                path,
+                picture,
+                look,
+            } => {
+                let cut = render::Cut {
+                    speed: seg.speed,
+                    skip: first,
+                    end,
+                };
+                segment_decode(plan, cut, *src_in, path, picture, size, look)
+            }
+            Graph::Overlay { plan, o, r, look } => raw_out(
+                head(overlay_decode(plan, o, first, end - first, size, r, look)),
+                true,
+            ),
+        }
+    }
 }
 
 /// The painted pictures a plan's picture run needs, at the frame size `size`.
@@ -158,7 +221,7 @@ pub(crate) fn jobs<'a>(
             continue;
         };
         let footage = (!paint.inputs.is_empty()).then_some(&seg.source);
-        let (decode, inside) = match footage {
+        let (decode, inside, graph) = match footage {
             Some(SegmentSource::Media {
                 path,
                 src_in,
@@ -170,12 +233,21 @@ pub(crate) fn jobs<'a>(
                     .or(paint.inputs.first().map(|p| p.size))
                     .unwrap_or(size);
                 let look = render::look_filter(paint.look.as_ref(), looks, false)?;
-                let (mut args, off) = render::segment_input(plan, seg, *src_in, path);
-                let chain = render::segment_picture(0, plan, seg, picture, off, size, &look);
-                args.extend(["-filter_complex".into(), format!("{chain}[p]").into()]);
-                (Some(raw_out(head(args), false)), fitted(source, size))
+                let cut = render::Cut::of(seg);
+                let decode = segment_decode(plan, cut, *src_in, path, picture, size, &look);
+                // Decoded from the clip's start, `skip` being the segment's first clip frame.
+                let unseekable = paint.inputs.first().is_some_and(|p| !p.seekable);
+                let graph = unseekable.then(|| Graph::Segment {
+                    plan,
+                    seg,
+                    src_in: *src_in,
+                    path,
+                    picture,
+                    look,
+                });
+                (Some(decode), fitted(source, size), graph)
             }
-            _ => (None, full(size)),
+            _ => (None, full(size), None),
         };
         out.push(Job {
             at: At::Segment(i),
@@ -186,6 +258,8 @@ pub(crate) fn jobs<'a>(
             alpha: false,
             inside,
             decode,
+            dropped: seg.skip,
+            graph,
             fps: fps.clone(),
         });
     }
@@ -195,8 +269,8 @@ pub(crate) fn jobs<'a>(
         };
         let skip = render::graph_skip(o);
         let count = o.head - skip + o.frames;
-        let (decode, inside) = if paint.inputs.is_empty() {
-            (None, full(size))
+        let (decode, inside, graph) = if paint.inputs.is_empty() {
+            (None, full(size), None)
         } else {
             let r = paint.picture_rect(size).ok_or_else(|| {
                 MediaError::Unsupported(format!("overlay '{}' has an empty picture", o.clip))
@@ -209,7 +283,8 @@ pub(crate) fn jobs<'a>(
                 w: r.w,
                 h: r.h,
             };
-            (Some(raw_out(head(args), true)), inside)
+            let graph = (!o.seekable).then_some(Graph::Overlay { plan, o, r, look });
+            (Some(raw_out(head(args), true)), inside, graph)
         };
         out.push(Job {
             at: At::Overlay(j),
@@ -220,10 +295,29 @@ pub(crate) fn jobs<'a>(
             alpha: true,
             inside,
             decode,
+            dropped: skip - render::overlay_skip(o).min(skip),
+            graph,
             fps: fps.clone(),
         });
     }
     Ok(out)
+}
+
+/// A V1 clip's footage as its picture before effects, as raw frames: frames `cut` of the graph
+/// the render uses for the clip without effects (speed, rate, fit, conversions, look).
+fn segment_decode(
+    plan: &RenderPlan,
+    cut: render::Cut,
+    src_in: Time,
+    path: &str,
+    picture: &SourcePicture,
+    size: (u32, u32),
+    look: &str,
+) -> Vec<OsString> {
+    let (mut args, off) = render::segment_input(plan, cut, src_in, path);
+    let chain = render::segment_picture(0, plan, cut, picture, off, size, look);
+    args.extend(["-filter_complex".into(), format!("{chain}[p]").into()]);
+    raw_out(head(args), false)
 }
 
 fn full((w, h): (u32, u32)) -> Rect {
@@ -436,14 +530,28 @@ fn threads(job: &Job) -> usize {
     fit.saturating_sub(2).clamp(1, 6)
 }
 
-/// Make the painted picture `job` into `out`. The painter's errors name the clip and its frame.
+/// A decoder of footage that cannot be seeked to a frame, at the first frame of a job of a render
+/// in parts, which goes on from part to part ([`Painting`]).
+pub(crate) struct Reading {
+    pub decoder: Decoder,
+    /// Where its frames end: at the end of the last job of the clip it goes on to.
+    pub end: i64,
+    /// Frames it decodes and drops before this job's: all before them when it starts here,
+    /// none when it comes from the part before.
+    pub dropped: i64,
+}
+
+/// Make the painted picture `job` into `out`, its footage read by `reading` (a decoder that goes
+/// on from part to part) or else by a decoder of its own. Returns `reading`'s decoder when its
+/// frames go on beyond this job's. Errors name the clip, a painter's its frame too.
 pub(crate) fn make(
     backend: &Backend,
     job: &Job,
     out: &Path,
     painters: &dyn Painters,
     cancel: &CancelToken,
-) -> Result<(), MediaError> {
+    reading: Option<Reading>,
+) -> Result<Option<Decoder>, MediaError> {
     let clip = job.paint.clip.clone();
     let failed = |frame: i64, message: String| MediaError::Painter {
         clip: clip.clone(),
@@ -461,8 +569,10 @@ pub(crate) fn make(
         bytes_out: bytes,
         threads: threads(job),
     };
-    let limits = Limits {
-        timeout: Duration::from_secs(60 + frames.count / 2),
+    // The deadline counts the work of this picture: its frames and those its decoder drops
+    // before them, never the time a decoder waited between parts.
+    let work = |dropped: i64| Limits {
+        timeout: Duration::from_secs(60 + (frames.count + u64::try_from(dropped).unwrap_or(0)) / 2),
         max_stdout: 0,
     };
     let first = job.first;
@@ -478,22 +588,55 @@ pub(crate) fn make(
         painter.paint(first + n as i64, picture, out)
     };
     let encode = encode_args(job, out);
-    let ran = match &job.decode {
-        Some(decode) => process::run_piped(
+    let ran = match (&job.decode, reading) {
+        (None, _) => process::run_fed(&backend.ffmpeg, &encode, frames, work(0), cancel, &paint)
+            .map(|_| None),
+        (Some(decode), None) => process::run_piped(
             &backend.ffmpeg,
             decode,
             &encode,
             frames,
-            limits,
+            work(job.dropped),
             cancel,
             &paint,
-        ),
-        None => process::run_fed(&backend.ffmpeg, &encode, frames, limits, cancel, &paint),
+        )
+        .map(|_| None),
+        (Some(_), Some(mut r)) => {
+            let last = r.end <= job.first + job.count;
+            process::run_continued(
+                &backend.ffmpeg,
+                &mut r.decoder,
+                last,
+                &encode,
+                frames,
+                work(r.dropped),
+                cancel,
+                &paint,
+            )
+            .map(|_| (!last).then_some(r.decoder))
+        }
     };
     match process::writing(ran, out) {
-        Ok(_) => Ok(()),
+        Ok(onward) => Ok(onward),
         Err(MediaError::Painter { frame, message, .. }) => Err(failed(first + frame, message)),
-        Err(e) => Err(e),
+        Err(e) => Err(of_clip(e, &clip)),
+    }
+}
+
+/// `e`, saying whose picture was being painted (stderr stays as FFmpeg wrote it).
+fn of_clip(e: MediaError, clip: &str) -> MediaError {
+    match e {
+        MediaError::Failed { what, code, stderr } => MediaError::Failed {
+            what: format!("clip '{clip}': {what}"),
+            code,
+            stderr,
+        },
+        MediaError::Io(m) => MediaError::Io(format!("clip '{clip}': {m}")),
+        MediaError::Timeout { secs, stderr } => MediaError::Timeout {
+            secs,
+            stderr: format!("{stderr}\npainting clip '{clip}'"),
+        },
+        e => e,
     }
 }
 
@@ -513,12 +656,264 @@ pub fn make_pictures(
     let mut files = PaintedFiles::new();
     for (n, job) in jobs(plan, size, looks)?.iter().enumerate() {
         let file = dir.join(format!("paint{n}.mkv"));
-        make(backend, job, &file, painters, cancel).inspect_err(|_| {
+        make(backend, job, &file, painters, cancel, None).inspect_err(|_| {
             let _ = std::fs::remove_file(&file);
         })?;
         files.insert(job.at, file);
     }
     Ok(files)
+}
+
+/// How the decoder of a job of a render in parts goes on ([`link`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Link {
+    /// The job of the next part that continues this one's decoder.
+    pub next: Option<usize>,
+    /// The first job (part, index) of the clip that this one continues, whose graph its decoders
+    /// run: itself when it continues none.
+    pub head: (usize, usize),
+    /// Where the frames of the decoder end: at the end of the last job that continues it.
+    pub end: i64,
+}
+
+/// Links the jobs of consecutive parts that read their footage through one decoder. Footage that
+/// cannot be seeked to a frame is decoded from the clip's start, so a decoder of its own in every
+/// part would decode all the parts before it again.
+///
+/// A job continues one of the part before that ends where it starts when the first job of that
+/// one's clip (the head) has the same arguments for the frames from its first to this job's end.
+/// Every decoder of the clip runs the head's graph, from the first frame it is needed for to the
+/// last job's end. Frame k of a graph does not depend on where it starts and ends cutting (it
+/// decodes from the clip's start, and its input runs 0.5 s of source past its last frame), so each
+/// job gets the frames its own decoder gives it. A job that overlaps the one before (a part
+/// boundary inside an overlay's fade or a dissolve) starts a decoder of its own, as before.
+pub(crate) fn link(parts: &[Vec<Job>]) -> Vec<Vec<Link>> {
+    let mut links: Vec<Vec<Link>> = (parts.iter().enumerate())
+        .map(|(i, jobs)| {
+            (jobs.iter().enumerate())
+                .map(|(j, job)| Link {
+                    next: None,
+                    head: (i, j),
+                    end: job.first + job.count,
+                })
+                .collect()
+        })
+        .collect();
+    for i in 1..parts.len() {
+        for (b, job) in parts[i].iter().enumerate() {
+            let Some(graph) = &job.graph else {
+                continue;
+            };
+            let end = job.first + job.count;
+            let continues = |a: usize| {
+                let (prev, link) = (&parts[i - 1][a], links[i - 1][a]);
+                let head = &parts[link.head.0][link.head.1];
+                link.next.is_none()
+                    && prev.first + prev.count == job.first
+                    && head.graph.as_ref().is_some_and(|g| {
+                        g.decode(head.size, head.first, end)
+                            == graph.decode(job.size, head.first, end)
+                    })
+            };
+            if let Some(a) = (0..parts[i - 1].len()).find(|&a| continues(a)) {
+                links[i - 1][a].next = Some(b);
+                links[i][b].head = links[i - 1][a].head;
+            }
+        }
+    }
+    for i in (0..parts.len().saturating_sub(1)).rev() {
+        for a in 0..links[i].len() {
+            if let Some(b) = links[i][a].next {
+                links[i][a].end = links[i + 1][b].end;
+            }
+        }
+    }
+    links
+}
+
+/// Most decoders that wait between parts at once. A waiting FFmpeg uses no processor but keeps
+/// the frames of its decoder and filters (measured: about 180 MB for 1080p H.264). Beyond this,
+/// the decoders that cost least to start again end, and the parts that need them decode from the
+/// clip's start, as every part did before ([`Painting::wait`]).
+const MAX_WAITING: usize = 4;
+
+/// A decoder waiting at a job that needs none of its frames (its picture or its part is cached)
+/// passes them on, read and dropped, when that costs less than starting a new one where frames
+/// are needed again. Passing costs decoding and a trip through the pipe per frame; a new decoder
+/// decodes every frame from the clip's start again, since the footage cannot be seeked to a frame.
+/// A frame costs about twice as much to decode as to pass through the pipe (measured for P12.5b
+/// on light 1080p H.264 at 59.94 fps into a 30 fps film: about 2.3 and 1.1 ms; camera footage
+/// costs more to decode), so passing n frames is worth it for a decoder that has decoded at least
+/// n / 2 so far.
+const PASS_PER_DECODED: i64 = 2;
+
+/// The painted pictures of a render in parts: the jobs of every part, how their decoders go on
+/// from part to part ([`link`]), and the decoders waiting between parts, each blocked on its full
+/// pipe. Dropping it ends them, whatever ends the render.
+pub(crate) struct Painting<'a> {
+    pub jobs: Vec<Vec<Job<'a>>>,
+    links: Vec<Vec<Link>>,
+    /// Decoders by the job (part, index) at whose first frame they wait, with what starting them
+    /// again would cost: the source time from the clip's start.
+    waiting: BTreeMap<(usize, usize), (Decoder, Time)>,
+}
+
+impl<'a> Painting<'a> {
+    pub(crate) fn new(
+        parts: &'a [RenderPlan],
+        size: (u32, u32),
+        looks: &LookFiles,
+    ) -> Result<Painting<'a>, MediaError> {
+        let jobs = (parts.iter())
+            .map(|p| jobs(p, size, looks))
+            .collect::<Result<Vec<_>, _>>()?;
+        let links = link(&jobs);
+        Ok(Painting {
+            jobs,
+            links,
+            waiting: BTreeMap::new(),
+        })
+    }
+
+    /// Whether a decoder may go on from part to part: some job continues one of the part before.
+    pub(crate) fn goes_on(&self) -> bool {
+        self.links.iter().flatten().any(|l| l.next.is_some())
+    }
+
+    /// Make job `at` (part, index) into `out`, with the decoder that waits for it if there is one;
+    /// its decoder waits for the next part's job of the clip if that is worth it. `needs` says
+    /// whether a job will need frames (neither its picture nor its part is cached).
+    pub(crate) fn make(
+        &mut self,
+        at: (usize, usize),
+        backend: &Backend,
+        out: &Path,
+        painters: &dyn Painters,
+        cancel: &CancelToken,
+        needs: &dyn Fn((usize, usize)) -> bool,
+    ) -> Result<(), MediaError> {
+        let waiting = self.waiting.remove(&at);
+        let link = self.links[at.0][at.1];
+        let next = (link.next.map(|b| (at.0 + 1, b)))
+            .filter(|&n| self.worth(n, self.jobs[n.0][n.1].first, needs) && self.room(n));
+        let job = &self.jobs[at.0][at.1];
+        let reading = match waiting {
+            Some((decoder, _)) => Some(Reading {
+                decoder,
+                end: link.end,
+                dropped: 0,
+            }),
+            None => match (next, &self.jobs[link.head.0][link.head.1].graph) {
+                (Some(_), Some(graph)) => {
+                    let args = graph.decode(job.size, job.first, link.end);
+                    let decoder = Decoder::start(&backend.ffmpeg, &args)
+                        .map_err(|e| of_clip(e, &job.paint.clip))?;
+                    Some(Reading {
+                        decoder,
+                        end: link.end,
+                        dropped: job.dropped,
+                    })
+                }
+                _ => None,
+            },
+        };
+        let onward = make(backend, job, out, painters, cancel, reading)?;
+        if let (Some(decoder), Some(n)) = (onward, next) {
+            self.wait(n, decoder);
+        }
+        Ok(())
+    }
+
+    /// Job `at` needs no frames: its picture or its part is cached. A decoder that waits for it
+    /// passes its frames on to the next part's job of the clip, or ends ([`PASS_PER_DECODED`]).
+    pub(crate) fn pass(
+        &mut self,
+        at: (usize, usize),
+        cancel: &CancelToken,
+        needs: &dyn Fn((usize, usize)) -> bool,
+    ) -> Result<(), MediaError> {
+        let Some((mut decoder, _)) = self.waiting.remove(&at) else {
+            return Ok(());
+        };
+        let job = &self.jobs[at.0][at.1];
+        let next = (self.links[at.0][at.1].next.map(|b| (at.0 + 1, b)))
+            .filter(|&n| self.worth(n, job.first, needs) && self.room(n));
+        let Some(next) = next else {
+            return Ok(());
+        };
+        let count = u64::try_from(job.count).unwrap_or(0);
+        let limits = Limits {
+            timeout: Duration::from_secs(60 + count / 2),
+            max_stdout: 0,
+        };
+        let bytes = frame_len(job.size, job.alpha);
+        process::skip_frames(&mut decoder, count, bytes, limits, cancel)
+            .map_err(|e| of_clip(e, &job.paint.clip))?;
+        self.wait(next, decoder);
+        Ok(())
+    }
+
+    /// Lets `decoder` wait at the first frame of job `at`, in place of the decoder cheapest to start
+    /// again of those that wait for a later part than the one being made, when [`MAX_WAITING`]
+    /// wait already and that one costs less; otherwise it ends.
+    fn wait(&mut self, at: (usize, usize), decoder: Decoder) {
+        let cost = self.cost(at);
+        if self.waiting.len() >= MAX_WAITING {
+            match self.cheapest_later(at) {
+                Some((k, c)) if c < cost => drop(self.waiting.remove(&k)),
+                _ => return,
+            }
+        }
+        self.waiting.insert(at, (decoder, cost));
+    }
+
+    /// Whether a decoder may wait at the first frame of job `at` ([`Painting::wait`]).
+    fn room(&self, at: (usize, usize)) -> bool {
+        self.waiting.len() < MAX_WAITING
+            || self
+                .cheapest_later(at)
+                .is_some_and(|(_, c)| c < self.cost(at))
+    }
+
+    /// Of the decoders that wait for a part from `at`'s on, the one cheapest to start again. Those
+    /// that wait for the part being made are about to be read.
+    fn cheapest_later(&self, at: (usize, usize)) -> Option<((usize, usize), Time)> {
+        (self.waiting.iter())
+            .filter(|(k, _)| k.0 >= at.0)
+            .map(|(k, (_, c))| (*k, *c))
+            .min_by_key(|&(_, c)| c)
+    }
+
+    /// What starting a decoder again at the first frame of job `at` costs: the source time from
+    /// the clip's start that it decodes.
+    fn cost(&self, at: (usize, usize)) -> Time {
+        let job = &self.jobs[at.0][at.1];
+        (job.paint.speed).src(job.paint.fps.frames_to_time(job.first))
+    }
+
+    /// Whether a decoder that has decoded `decoded` frames of its clip, about to give the first
+    /// frame of job `at`, is worth keeping: a job of the clip from `at` on needs frames, and
+    /// passing those before it costs less than decoding them again ([`PASS_PER_DECODED`]).
+    fn worth(
+        &self,
+        at: (usize, usize),
+        decoded: i64,
+        needs: &dyn Fn((usize, usize)) -> bool,
+    ) -> bool {
+        let mut t = at;
+        while !needs(t) {
+            match self.links[t.0][t.1].next {
+                Some(b) => t = (t.0 + 1, b),
+                None => return false,
+            }
+        }
+        self.jobs[t.0][t.1].first - decoded <= PASS_PER_DECODED * decoded
+    }
+
+    /// After part `part`: no decoder waits for its jobs any more.
+    pub(crate) fn done_with(&mut self, part: usize) {
+        self.waiting.retain(|&(p, _), _| p > part);
+    }
 }
 
 /// The picture chain of a painted segment in the render's graph: the intermediate, read from

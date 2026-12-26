@@ -198,7 +198,7 @@ Lint warnings do not stop a run; `BAD_EFFECT` is an error:
 
 ## Cost
 
-Clips with drawings or effects are computed frame by frame first, so exporting them takes about twice as long (8 s of 1080p: 3.0 s, not 1.4 s). The frames wait beside the output, lossless (about 20 MB per second of 1080p, at most about 2 GB at a time), deleted as the export goes; previews keep them in the cache (2 GiB at most). Other clips cost what they did.
+Clips with drawings or effects are computed frame by frame first, so exporting them takes about twice as long (8 s of 1080p: 3.0 s, not 1.4 s). The frames wait beside the output, lossless (about 20 MB per second of 1080p, at most about 2 GB at a time), deleted as the export goes; previews keep them in the cache (2 GiB at most). Long clips cost in proportion to their length, also footage at another frame rate than the film's or at another speed: 5 minutes of 1080p at 59.94 fps under an effect in a 30 fps film export in about 92 s. Other clips cost what they did.
 
 ## Details
 

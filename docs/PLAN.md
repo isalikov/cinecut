@@ -659,7 +659,7 @@ shaders (differ between machines).
   `TEXT_OUTSIDE_SAFE_AREA` and `TEXT_TOO_SMALL` for text inside drawings, `EFFECT_EMPTY` (draws
   nothing), `FLASHING` (more than three opposing brightness swings in a second). Unchanging frames
   are drawn once. The cache gets a size limit, least recently used first.
-- [ ] **P12.5b Long clips.** Footage that cannot be seeked to a frame (another rate than the timeline,
+- [x] **P12.5b Long clips.** Footage that cannot be seeked to a frame (another rate than the timeline,
   a changed speed) is decoded from the clip's start in every part, so an effect over one clip of n
   parts (a part is about 45 s at 1080p) decodes about n²/2 parts. Measured (M2 Pro, 60 s of 2.7K HEVC
   at 59.94 fps in a 30 fps film, 2 parts): 33 of 112 s go into frames that are dropped. Decode it once: `painted::jobs`
@@ -668,6 +668,25 @@ shaders (differ between machines).
   come from the one graph of a whole render, cut at the same numbers. A part taken from the cache
   reads and drops its frames, or ends the decoder. Accept: frames equal to today's, bit by bit;
   cancel and failures leave no process; time of a 5-minute 59.94 fps clip under an effect.
+  Done (D49): `painted::link` and `painted::Painting`, `process::Decoder`, `run_continued`,
+  `skip_frames`. Frames of V1 segments and overlays are those of a decoder per part, bit for bit,
+  for every split tested (1.5x, variable rate with a gap, 25 fps, fades, dissolves); a decoder
+  that waits ends with the render on an error, a panic, a cancel or a killed FFmpeg, and when
+  Cinecut is killed. At most 4 wait (about 180 MB each at 1080p); a cached part passes the frames
+  on when they are at most twice those decoded, else ends the decoder. Measured (M2 Pro, release,
+  5 minutes of 1080p H.264 at 59.94 fps under an effect in a 30 fps film, export in 7 parts,
+  same output bytes): 107.7 s → 91.6 s, processor time 654 → 521 s. Decoding this light footage
+  once takes 4.8 s (39 s of processor time), and 7 parts decoded it 4 times over; the gain grows
+  with the number of parts and with what the footage costs to decode. Not changed: the sound of such
+  clips, music, and such footage without effects across parts are still decoded from their start in
+  every part (an overlay of 2 minutes of that clip over 4 parts of a preview: 8.4 s, against 5.1 s
+  for the same overlay cut at the parts; music: under 0.1 s); see P13.1.
+- [ ] **P12.5c A seam that fails verification.** Found while testing P12.5b, older than it: a render
+  in parts can end with "frame rate 30.01 != expected 30". The edit list of one part says 666 ms
+  where its header says 667, so the joined picture is 0.65 ms short. Seen without effects: V1 25 fps
+  footage 0-1000 ms, then a clip of a variable rate 300-1300 ms; V2 a clip at 1.5x with 200 ms fades,
+  scale 0.5, from 300 ms; parts of 20 frames. Accept: that film renders in parts with the exact rate
+  and frame count, on FFmpeg 6.1 and 9.1.
 - [ ] **P12.6 Treating the picture.** Operations on layers, all parameters over time:
   `transform(scale, pos, rotate, opacity, crop)`, `mask(svg | round=)`, `blend(mode)`, `blur`,
   `sharpen`, `pixelate`, `vignette`, `grain`, `shift` of colour channels. Accept: a picture in a
@@ -696,6 +715,17 @@ After P12.5 the engine is useful on its own: propose a release to the owner ther
 **Not in P12:** a collection, tracking of moving objects, cutting people out of the background, 3D,
 simulations with state, Lottie or After Effects import, sound effects. A finished video with
 transparency from any tool still goes in through `place()`.
+
+### P13 — After the effects (opened 2026-12-26)
+
+- [ ] **P13.1 Exact seeking of footage at a constant rate.** Footage at another constant rate than the
+  timeline's is decoded from the clip's start, because a seek does not say which frame it lands on.
+  The plan knows both rates, so it can compute the source frame shown at each timeline frame and
+  start there, with timestamps relative to the clip. That ends the repeated decoding of P12.5b's
+  leftovers (plain overlays, plain clips split by a render with effects, sound) and the slow start of
+  a range inside such a clip. Changed speeds and variable rates stay as they are. Accept: frames
+  equal to today's, bit by bit, for 24, 25, 29.97, 50 and 59.94 fps footage in films of 24, 25, 30
+  and 60 fps, ranges and parts included.
 
 ---
 
