@@ -4,7 +4,7 @@
 //! moved to the strongest onset near its grid point. Audio without a clear periodic pulse
 //! (speech, a steady tone) gets no tempo and no beats.
 
-use cinecut_core::time::Time;
+use cinecut_model::time::Time;
 
 /// Onset envelope frames per second.
 pub const ONSET_RATE: u32 = 100;

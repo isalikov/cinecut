@@ -1,7 +1,7 @@
 {
   "mcpServers": {
-    "cinecut": {
-      "command": "/absolute/path/to/cinecut/target/release/cinecut",
+    "cinecut-core": {
+      "command": "/absolute/path/to/cinecut-core/target/release/cinecut-core",
       "args": ["mcp", "--root", "/absolute/path/to/footage-and-project", "--project", "/absolute/path/to/footage-and-project/edit.cinecut"]
     }
   }

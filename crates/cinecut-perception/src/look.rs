@@ -1,8 +1,8 @@
-//! Colour grading arithmetic: the grade of `cinecut_core::look::Grade`, `.cube` LUTs (1D and
+//! Colour grading arithmetic: the grade of `cinecut_model::look::Grade`, `.cube` LUTs (1D and
 //! 3D), and baking a grade, a LUT and its mix into one 3D LUT that FFmpeg's `lut3d` applies.
 //! All values are BT.709-encoded RGB in 0..1 (SDR video, after the source conversions).
 
-use cinecut_core::look::Grade;
+use cinecut_model::look::Grade;
 
 /// Grid size of baked LUTs (33³ points, the common size for grading LUTs).
 pub const BAKE_SIZE: usize = 33;

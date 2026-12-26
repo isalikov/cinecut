@@ -11,8 +11,8 @@
 
 use crate::Engine;
 use crate::fs::write_atomic;
-use cinecut_core::Project;
-use cinecut_core::history::{HISTORY_FORMAT, HISTORY_VERSION, HistoryIndex};
+use cinecut_model::Project;
+use cinecut_model::history::{HISTORY_FORMAT, HISTORY_VERSION, HistoryIndex};
 use std::path::{Path, PathBuf};
 
 /// Largest total size of the stored states (the project file itself not counted).

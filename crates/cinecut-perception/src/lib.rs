@@ -23,4 +23,4 @@ pub use text::{Align, PixelStyle, RgbaImage};
 pub use video::{Shot, VideoAnalysis, VideoAnalyzer, VideoParams};
 
 /// Flicks in one 100 ms loudness block.
-pub(crate) const FLICKS_PER_BLOCK: i64 = cinecut_core::time::FLICKS / 10;
+pub(crate) const FLICKS_PER_BLOCK: i64 = cinecut_model::time::FLICKS / 10;

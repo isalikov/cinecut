@@ -7,10 +7,10 @@
     reason = "integration-test helpers fail loudly by design"
 )]
 
-use cinecut_core::fx::ImageFile;
-use cinecut_core::text::FontFile;
 use cinecut_effects::{Canvas, Library, check_drawing, draw};
 use cinecut_lang::fx::{Drawn, font_ref, image_ref};
+use cinecut_model::fx::ImageFile;
+use cinecut_model::text::FontFile;
 
 const FRAME: (u32, u32) = (320, 180);
 const NS: &str = r#"xmlns="http://www.w3.org/2000/svg""#;

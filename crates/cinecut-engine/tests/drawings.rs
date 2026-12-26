@@ -4,16 +4,16 @@
 //!
 //! No FFmpeg: the project is written as a file and opened, and fingerprints are read directly.
 
-use cinecut_core::Project;
-use cinecut_core::effect::{Drawing, DrawingSource, EffectDef, EffectUse};
-use cinecut_core::fx::{FxValue, ImageFile, LutFile};
-use cinecut_core::project::{Asset, Clip, Item, MediaInfo, VideoInfo};
-use cinecut_core::text::FontFile;
-use cinecut_core::time::{Rate, Time};
 use cinecut_engine::fs::FsPolicy;
 use cinecut_engine::{Config, Engine, InspectReq, Reply, WatchReq};
 use cinecut_media::CancelToken;
 use cinecut_media::probe::fingerprint;
+use cinecut_model::Project;
+use cinecut_model::effect::{Drawing, DrawingSource, EffectDef, EffectUse};
+use cinecut_model::fx::{FxValue, ImageFile, LutFile};
+use cinecut_model::project::{Asset, Clip, Item, MediaInfo, VideoInfo};
+use cinecut_model::text::FontFile;
+use cinecut_model::time::{Rate, Time};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 

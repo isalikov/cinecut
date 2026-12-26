@@ -9,11 +9,11 @@
 
 mod common;
 
-use cinecut_core::Rate;
 use cinecut_engine::fs::FsPolicy;
 use cinecut_engine::{Config, Engine, EvalOpts, ExportReq};
 use cinecut_media::CancelToken;
 use cinecut_media::decode::extract_frame;
+use cinecut_model::Rate;
 use std::path::Path;
 
 fn engine(dir: &Path) -> Engine {

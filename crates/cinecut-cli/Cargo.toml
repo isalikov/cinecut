@@ -1,6 +1,6 @@
 [package]
 name = "cinecut-cli"
-description = "cinecut: command-line interface and MCP server entry point"
+description = "cinecut-core: command-line interface and MCP server entry point"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "cinecut"
+name = "cinecut-core"
 path = "src/main.rs"
 
 [dependencies]
@@ -23,4 +23,4 @@ workspace = true
 
 [dev-dependencies]
 cinecut-perception.workspace = true
-cinecut-core.workspace = true
+cinecut-model.workspace = true

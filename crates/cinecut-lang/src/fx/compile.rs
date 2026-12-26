@@ -10,8 +10,8 @@ use super::{Files, FontRef, Kind, Param};
 use crate::ast::{BinOp, Call, EffectDecl, Expr, ExprKind, Span, StmtKind};
 use crate::error::{LangError, suggest};
 use crate::eval::parse_clock;
-use cinecut_core::fx::{ImageFile, LutFile};
-use cinecut_core::text::{FaceChoice, FontFile};
+use cinecut_model::fx::{ImageFile, LutFile};
+use cinecut_model::text::{FaceChoice, FontFile};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 

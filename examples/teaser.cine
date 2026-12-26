@@ -1,7 +1,7 @@
 # The 13 s teaser from docs/DEMO.md. Media paths are relative to the project file's directory.
 #   scripts/make_demo_media.sh demo/media
-#   cinecut eval examples/teaser.cine --root demo --project demo/teaser.cinecut --preview demo/sheet.jpg
-#   cinecut export demo/teaser.cinecut --root demo --out demo/teaser.mp4
+#   cinecut-core eval examples/teaser.cine --root demo --project demo/teaser.cinecut --preview demo/sheet.jpg
+#   cinecut-core export demo/teaser.cinecut --root demo --out demo/teaser.mp4
 project("Teaser", fps=30, size=(1280,720))
 
 alpha = load("media/alpha.mp4")      # black 0-1.5s, colour-bar slate 1.5-3.5s, fractal zoom after

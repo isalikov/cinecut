@@ -1,11 +1,11 @@
 ---
-name: cinecut
-description: Edit video as an agent with Cinecut — watch real frames of raw footage, build a frame-accurate timeline in Cine-Pipe, make effects and motion graphics, preview, critique and export a verified MP4. Use when asked to cut, trim, assemble, review or export video.
+name: cinecut-core
+description: Edit video as an agent with Cinecut Core — watch real frames of raw footage, build a frame-accurate timeline in Cine-Pipe, make effects and motion graphics, preview, critique and export a verified MP4. Use when asked to cut, trim, assemble, review or export video.
 ---
 
-# Cinecut skill
+# Cinecut Core skill
 
-Cinecut is a headless video editor driven through MCP (`eval`, `inspect`, `watch`, `tx`, `export`) or the `cinecut` CLI. You decide what to cut by **looking at the frames it returns**; Cinecut executes, validates and renders.
+Cinecut Core is a headless video editor driven through MCP (`eval`, `inspect`, `watch`, `tx`, `export`) or the `cinecut-core` CLI. You decide what to cut by **looking at the frames it returns**; Cinecut executes, validates and renders.
 
 ## Loop
 
@@ -67,7 +67,7 @@ effect tag(label="LIVE") {
 live = a | trim(2s, 6s) | tag(label="ON AIR")
 ```
 
-Draw in `w`, `h` units (the frame), text at least `h * 0.035`. No blur, masks, freeze or split screen yet. Details: `inspect {"q":"spec","topic":"effects"}` and [docs/EFFECTS.md](https://github.com/isalikov/cinecut/blob/master/docs/EFFECTS.md).
+Draw in `w`, `h` units (the frame), text at least `h * 0.035`. No blur, masks, freeze or split screen yet. Details: `inspect {"q":"spec","topic":"effects"}` and [docs/EFFECTS.md](https://github.com/isalikov/cinecut-core/blob/master/docs/EFFECTS.md).
 
 ## Rules that save turns
 

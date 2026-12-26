@@ -6,8 +6,8 @@
 
 #![allow(clippy::unwrap_used, reason = "tests fail loudly by design")]
 
-use cinecut_core::project::{Asset, PROJECT_VERSION};
-use cinecut_core::{Project, validate};
+use cinecut_model::project::{Asset, PROJECT_VERSION};
+use cinecut_model::{Project, validate};
 use serde_json::Value;
 
 const DOC: &str = include_str!("../../../docs/PROJECT_FORMAT.md");

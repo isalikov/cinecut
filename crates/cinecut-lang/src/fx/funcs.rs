@@ -6,8 +6,8 @@ use super::run::Cx;
 use super::value::{MAX_LIST, MAX_TEXT, V, a, num_text};
 use super::{Kind, TextMeasure};
 use crate::eval::parse_color;
-use cinecut_core::project::{Curve, Ease};
-use cinecut_core::time::Time;
+use cinecut_model::project::{Curve, Ease};
+use cinecut_model::time::Time;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Func {
@@ -574,7 +574,7 @@ fn measure_args(
     (
         f64,
         u16,
-        Option<std::sync::Arc<cinecut_core::text::FontFile>>,
+        Option<std::sync::Arc<cinecut_model::text::FontFile>>,
     ),
     String,
 > {
@@ -772,7 +772,7 @@ pub(crate) fn measured(
     text: &str,
     size: f64,
     weight: u16,
-    font: Option<&cinecut_core::text::FontFile>,
+    font: Option<&cinecut_model::text::FontFile>,
 ) -> Result<f64, String> {
     let w = m.width(text, size, weight, font)?;
     if !w.is_finite() || w < 0.0 {

@@ -14,7 +14,7 @@
 //!   of two unrelated pictures has less contrast than either; an exposure ramp does not). A
 //!   gradual transition splits shots at its middle.
 
-use cinecut_core::time::Time;
+use cinecut_model::time::Time;
 use serde::{Deserialize, Serialize};
 
 pub const ANALYSIS_VERSION: u32 = 3;
@@ -245,7 +245,7 @@ impl VideoAnalyzer {
     }
 
     /// Assign uniform frame times at `rate` (fallback when per-frame times are unavailable).
-    pub fn retime_uniform(&mut self, rate: cinecut_core::Rate) {
+    pub fn retime_uniform(&mut self, rate: cinecut_model::Rate) {
         for (i, s) in self.stats.iter_mut().enumerate() {
             s.pts = rate.frames_to_time(i as i64);
         }
@@ -563,7 +563,7 @@ pub struct Flashing {
 /// least [`FLASH_CHANGE`] since the last turn, and a move counts when its darker end is below
 /// [`FLASH_DARK`]; a move happens at the frame that reaches its end. Saturated red flashes are
 /// not judged. Overlapping seconds are merged.
-pub fn flashes(grids: &[Grid], fps: cinecut_core::Rate) -> Vec<Flashing> {
+pub fn flashes(grids: &[Grid], fps: cinecut_model::Rate) -> Vec<Flashing> {
     let n = grids.len();
     if n < 2 || fps.num == 0 || fps.den == 0 {
         return Vec::new();
@@ -691,7 +691,7 @@ fn transitions(series: impl Iterator<Item = f32>) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cinecut_core::Rate;
+    use cinecut_model::Rate;
 
     /// Grids where the cells in `cells` take `level(k)` at frame k and the rest stay at 0.2.
     fn series(n: usize, cells: &[usize], level: impl Fn(usize) -> f32) -> Vec<Grid> {
@@ -923,7 +923,7 @@ mod tests {
 
     #[test]
     fn finds_cuts_black_and_freeze() {
-        let fps = cinecut_core::Rate::fps(30);
+        let fps = cinecut_model::Rate::fps(30);
         let mut a = VideoAnalyzer::new(W, H);
         let mut k = 0i64;
         // shot 1: 2 s of noisy mid-grey (motion), shot 2: 1 s black, shot 3: 2 s frozen bright frame.
@@ -957,7 +957,7 @@ mod tests {
 
     #[test]
     fn steady_noise_is_one_shot() {
-        let fps = cinecut_core::Rate::fps(25);
+        let fps = cinecut_model::Rate::fps(25);
         let mut a = VideoAnalyzer::new(W, H);
         for i in 0..100 {
             a.push(fps.frames_to_time(i as i64), &frame(i, 100, 30));
@@ -969,7 +969,7 @@ mod tests {
 
     #[test]
     fn flash_is_not_two_cuts() {
-        let fps = cinecut_core::Rate::fps(30);
+        let fps = cinecut_model::Rate::fps(30);
         let mut a = VideoAnalyzer::new(W, H);
         for i in 0..90 {
             let level = if (40..42).contains(&i) { 240 } else { 60 };

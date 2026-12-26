@@ -20,12 +20,12 @@ pub mod speech;
 pub mod watch;
 
 use cache::Cache;
-use cinecut_core::project::{Item, PlacedKind, Project};
-use cinecut_core::time::Time;
-use cinecut_core::validate::{self, Diagnostic, Severity};
-use cinecut_core::{Session, plan};
 use cinecut_media::render::{self, Profile, RenderReport};
 use cinecut_media::{Backend, CancelToken, Transcriber, VersionCheck, WhisperCpp};
+use cinecut_model::project::{Item, PlacedKind, Project};
+use cinecut_model::time::Time;
+use cinecut_model::validate::{self, Diagnostic, Severity};
+use cinecut_model::{Session, plan};
 use fs::FsPolicy;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -543,7 +543,7 @@ impl Engine {
         let gaps = count(|k| matches!(k, PlacedKind::Gap));
         let dissolves = count(|k| matches!(k, PlacedKind::Transition { .. }));
         let only_dissolves = layout.iter().all(|x| {
-            !matches!(x.kind, PlacedKind::Transition { kind, .. } if kind != cinecut_core::project::TransitionKind::Dissolve)
+            !matches!(x.kind, PlacedKind::Transition { kind, .. } if kind != cinecut_model::project::TransitionKind::Dissolve)
         });
         let total = layout.last().map(|x| x.end()).unwrap_or(0);
         let music = p.audio_layout().len();
@@ -600,7 +600,7 @@ impl Engine {
                 )
             }
         );
-        let d = cinecut_core::diff::diff(before, p);
+        let d = cinecut_model::diff::diff(before, p);
         if d.is_empty() {
             t.push_str("\ndiff: none");
         } else {
@@ -778,7 +778,7 @@ impl Engine {
                     self.sync_library(&before);
                 }
                 if changed && !matches!(action, "save" | "open") {
-                    let d = cinecut_core::diff::diff(&before, self.project());
+                    let d = cinecut_model::diff::diff(&before, self.project());
                     if !d.is_empty() {
                         t.push_str(&format!("\ndiff: {}", d.join(" ")));
                     }
@@ -815,7 +815,7 @@ impl Engine {
             return;
         }
         let key = self.library_key();
-        fn notes_of<'p>(proj: &'p Project, asset: &str) -> Vec<&'p cinecut_core::Annotation> {
+        fn notes_of<'p>(proj: &'p Project, asset: &str) -> Vec<&'p cinecut_model::Annotation> {
             proj.annotations
                 .values()
                 .filter(|n| n.asset == asset)
@@ -968,7 +968,7 @@ impl Engine {
             };
         }
         if kind == "edl" {
-            return match self.export_text(req, "edl", cinecut_core::edl::to_edl(self.project())) {
+            return match self.export_text(req, "edl", cinecut_model::edl::to_edl(self.project())) {
                 Ok(t) => Reply::ok(t),
                 Err(e) => Reply::err(format!("ERR {e}")),
             };
@@ -977,7 +977,7 @@ impl Engine {
             return match self.export_text(
                 req,
                 "fcpxml",
-                cinecut_core::fcpxml::to_fcpxml(self.project()),
+                cinecut_model::fcpxml::to_fcpxml(self.project()),
             ) {
                 Ok(t) => Reply::ok(t),
                 Err(e) => Reply::err(format!("ERR {e}")),
@@ -1098,7 +1098,7 @@ impl Engine {
             .as_deref()
             .ok_or("export kind=otio needs out=\"name.otio\"")?;
         let path = self.fs.output(&self.base_dir, out, &["otio"], &[])?;
-        let doc = cinecut_core::otio::to_otio(self.project());
+        let doc = cinecut_model::otio::to_otio(self.project());
         let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
         fs::write_atomic(&path, text.as_bytes())?;
         let tracks = doc["tracks"]["children"].as_array().map_or(0, |t| t.len());
@@ -1127,9 +1127,9 @@ impl Engine {
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("vtt"));
         let text = if vtt {
-            cinecut_core::subtitle::to_vtt(&st.cues, origin, end)
+            cinecut_model::subtitle::to_vtt(&st.cues, origin, end)
         } else {
-            cinecut_core::subtitle::to_srt(&st.cues, origin, end)
+            cinecut_model::subtitle::to_srt(&st.cues, origin, end)
         };
         let n = st
             .cues
@@ -1161,10 +1161,10 @@ impl Engine {
             .filter_map(|s| s.look.font.as_ref())
             .map(|f| (f.path.as_str(), f.fingerprint.as_str()))
             .collect();
-        let drawn = cinecut_core::effect::named_files(p);
+        let drawn = cinecut_model::effect::named_files(p);
         let drawn = drawn
             .iter()
-            .filter(|f| f.kind != cinecut_core::effect::FileKind::Lut)
+            .filter(|f| f.kind != cinecut_model::effect::FileKind::Lut)
             .map(|f| (f.path.as_str(), f.fingerprint.as_str()));
         let files: std::collections::BTreeSet<(&str, &str)> =
             fonts.into_iter().chain(drawn).collect();
@@ -1953,8 +1953,12 @@ impl Engine {
 
     /// `inspect q=asset` of a drawing: what draws it, its arguments and files, its uses. Never a
     /// path: it has no file.
-    fn inspect_drawing(&self, a: &cinecut_core::Asset, d: &cinecut_core::effect::Drawing) -> Reply {
-        use cinecut_core::effect::DrawingSource;
+    fn inspect_drawing(
+        &self,
+        a: &cinecut_model::Asset,
+        d: &cinecut_model::effect::Drawing,
+    ) -> Reply {
+        use cinecut_model::effect::DrawingSource;
         let p = self.project();
         let mut t = asset_line(a);
         match &d.source {
@@ -1991,7 +1995,7 @@ impl Engine {
         if !d.args.is_empty() {
             t.push_str(&format!(
                 "\narguments: {}",
-                clipped(&cinecut_core::effect::args_text(&d.args), 400)
+                clipped(&cinecut_model::effect::args_text(&d.args), 400)
             ));
         }
         t.push_str("\nno sound; drawn at the size of the render, so it needs no proxy or analysis");
@@ -2019,7 +2023,7 @@ impl Engine {
     /// Cached audio analysis of an asset, computed on first use. `true` when computed now.
     pub(crate) fn audio_analysis(
         &self,
-        a: &cinecut_core::Asset,
+        a: &cinecut_model::Asset,
         cancel: &CancelToken,
     ) -> Result<(cinecut_perception::audio::AudioAnalysis, bool), String> {
         if let Some(r) = self.cache.audio(&a.fingerprint) {
@@ -2121,7 +2125,7 @@ impl Engine {
 
     pub fn doctor(&self) -> Reply {
         // Cinecut's own version first: an agent learns from it what this build can do.
-        let mut t = format!("cinecut {}\n", env!("CARGO_PKG_VERSION"));
+        let mut t = format!("cinecut-core {}\n", env!("CARGO_PKG_VERSION"));
         match &self.backend {
             Some(b) => {
                 let c = &b.caps;
@@ -2226,7 +2230,7 @@ impl Engine {
 
 /// Gain, mute and fades of a positioned audio clip, e.g. `["-18.0dB", "fade_in 1s"]`.
 /// Keyframed properties of a clip, e.g. `["volume -20.0→0.0dB (2 keys)", "keys: scale, pos"]`.
-fn key_flags(c: &cinecut_core::Clip) -> Vec<String> {
+fn key_flags(c: &cinecut_model::Clip) -> Vec<String> {
     let k = &c.keys;
     let mut f = Vec::new();
     if let (Some(a), Some(b)) = (k.volume.first(), k.volume.last()) {
@@ -2252,7 +2256,7 @@ fn key_flags(c: &cinecut_core::Clip) -> Vec<String> {
     f
 }
 
-fn audio_flags(c: &cinecut_core::Clip) -> Vec<String> {
+fn audio_flags(c: &cinecut_model::Clip) -> Vec<String> {
     let mut f = vec![if c.mute {
         "mute".to_string()
     } else if !c.keys.volume.is_empty() {
@@ -2332,7 +2336,7 @@ fn pct(v: f64) -> String {
 
 /// Transform, sound and fades of an overlay clip, e.g.
 /// `["40%", "(0.75, 0.25)", "opacity 50%", "mute"]`; without a transform, `full frame`.
-fn overlay_flags(c: &cinecut_core::Clip) -> Vec<String> {
+fn overlay_flags(c: &cinecut_model::Clip) -> Vec<String> {
     let mut f = Vec::new();
     match &c.transform {
         None => f.push("full frame".to_string()),
@@ -2401,8 +2405,8 @@ fn overlay_lines(p: &Project) -> Vec<String> {
 }
 
 /// The ready-made style and the font of a text, when they are not the defaults.
-fn style_flags(s: &cinecut_core::text::TextStyle) -> Vec<String> {
-    use cinecut_core::text::Preset;
+fn style_flags(s: &cinecut_model::text::TextStyle) -> Vec<String> {
+    use cinecut_model::text::Preset;
     let preset = s.look.preset;
     let mut f = Vec::new();
     if preset != Preset::Classic {
@@ -2413,8 +2417,8 @@ fn style_flags(s: &cinecut_core::text::TextStyle) -> Vec<String> {
 }
 
 /// Position, size, box and fades of a title, e.g. `["bottom", "7.0%", "box", "fade 0.3s"]`.
-fn title_flags(t: &cinecut_core::project::Title) -> Vec<String> {
-    use cinecut_core::project::TitlePos;
+fn title_flags(t: &cinecut_model::project::Title) -> Vec<String> {
+    use cinecut_model::project::TitlePos;
     let mut f = vec![
         match t.pos {
             TitlePos::Center => "center".to_string(),
@@ -2440,7 +2444,7 @@ fn title_flags(t: &cinecut_core::project::Title) -> Vec<String> {
 
 /// `subtitles: 12 cues from the transcripts of V1 (burned in, 5.5%)`.
 fn subtitles_line(p: &Project) -> Option<String> {
-    use cinecut_core::subtitle::SubtitleSource;
+    use cinecut_model::subtitle::SubtitleSource;
     let st = p.subtitles.as_ref()?;
     let source = match &st.source {
         SubtitleSource::File { path, offset } => format!(
@@ -2565,7 +2569,7 @@ pub(crate) fn page(what: &str, total: usize, offset: usize, lines: Vec<String>) 
 }
 
 /// Why an asset has no sound to work with.
-pub(crate) fn no_audio(a: &cinecut_core::Asset) -> String {
+pub(crate) fn no_audio(a: &cinecut_model::Asset) -> String {
     if a.is_drawn() {
         format!("'{}' is a drawing and has no sound", a.id)
     } else {
@@ -2585,7 +2589,7 @@ fn clipped(s: &str, max: usize) -> String {
     format!("{}…", &s[..end])
 }
 
-pub fn asset_line(a: &cinecut_core::Asset) -> String {
+pub fn asset_line(a: &cinecut_model::Asset) -> String {
     if let Some(d) = &a.drawing {
         let v = a
             .media

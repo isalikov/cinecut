@@ -31,14 +31,14 @@
 //!   why); a project without drawings and effects costs nothing here.
 
 use crate::Engine;
-use cinecut_core::effect::DrawingSource;
-use cinecut_core::plan::{Paint, paint_of};
-use cinecut_core::project::{Clip, PlacedKind, Project, Transform};
-use cinecut_core::time::Rate;
-use cinecut_core::validate::{self, Diagnostic, Severity};
 use cinecut_effects::{Composer, Facts, FrameError, Library, Shows, sample_frames};
 use cinecut_lang::fx::{FxError, Place};
 use cinecut_media::CancelToken;
+use cinecut_model::effect::DrawingSource;
+use cinecut_model::plan::{Paint, paint_of};
+use cinecut_model::project::{Clip, PlacedKind, Project, Transform};
+use cinecut_model::time::Rate;
+use cinecut_model::validate::{self, Diagnostic, Severity};
 use cinecut_perception::video::{FLASH_CELLS, Flashing, Grid, flashes};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};

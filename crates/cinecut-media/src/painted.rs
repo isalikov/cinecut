@@ -28,7 +28,7 @@ use crate::backend::Backend;
 use crate::error::MediaError;
 use crate::process::{self, CancelToken, Frames, Limits};
 use crate::render::{self, LookFiles, PartCache, Profile, SDR709};
-use cinecut_core::plan::{Paint, PlannedOverlay, RenderPlan, Segment, SegmentSource};
+use cinecut_model::plan::{Paint, PlannedOverlay, RenderPlan, Segment, SegmentSource};
 use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;
@@ -260,7 +260,7 @@ fn overlay_decode(
     skip: i64,
     count: i64,
     (w, h): (u32, u32),
-    r: &cinecut_core::project::OverlayRect,
+    r: &cinecut_model::project::OverlayRect,
     look: &str,
 ) -> Vec<OsString> {
     let fps = plan.fps.ratio();
@@ -424,7 +424,7 @@ pub(crate) fn key(
         decode,
         encode.join("\n")
     );
-    let h = |salt: &str| cinecut_core::project::fnv1a64(format!("{salt}{data}").as_bytes());
+    let h = |salt: &str| cinecut_model::project::fnv1a64(format!("{salt}{data}").as_bytes());
     format!("{:016x}{:016x}", h(""), h("second half "))
 }
 

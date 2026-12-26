@@ -18,10 +18,10 @@ use crate::lock::ModelLock;
 use crate::probe;
 use crate::process::{self, CancelToken, Limits};
 use crate::tmp::TempDir;
-use cinecut_core::hearing::Pass;
-use cinecut_core::project::fnv1a64;
-use cinecut_core::time::Time;
-use cinecut_core::transcript::{TRANSCRIPT_VERSION, Transcript, Word, map_back};
+use cinecut_model::hearing::Pass;
+use cinecut_model::project::fnv1a64;
+use cinecut_model::time::Time;
+use cinecut_model::transcript::{TRANSCRIPT_VERSION, Transcript, Word, map_back};
 use serde_json::Value;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -413,7 +413,7 @@ fn drop_credits(words: Vec<Word>) -> Vec<Word> {
         })
         .collect();
     let credits = |part: &[Word]| {
-        let (kept, _) = cinecut_core::transcript::drop_hallucinations(part.to_vec());
+        let (kept, _) = cinecut_model::transcript::drop_hallucinations(part.to_vec());
         kept.first() != part.first()
     };
     let mut kept = Vec::new();
@@ -731,7 +731,7 @@ impl Transcriber for WhisperCpp {
             })
             .collect();
         (transcript.words, transcript.dropped) =
-            cinecut_core::transcript::drop_hallucinations(words);
+            cinecut_model::transcript::drop_hallucinations(words);
         Ok(transcript)
     }
 
@@ -1186,7 +1186,7 @@ done
                 println!("  word|{name}|{a:.2}|{b:.2}|{}", w.text);
             }
         }
-        for slot in cinecut_core::hearing::agree(&passes, s(v[2]), s(v[1])) {
+        for slot in cinecut_model::hearing::agree(&passes, s(v[2]), s(v[1])) {
             println!(
                 "slot| {:.2}-{:.2} {:?} {}/{} {:?}",
                 slot.start.as_secs_f64(),

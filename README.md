@@ -1,20 +1,20 @@
 <p align="center">
-  <img src="assets/logo.svg" alt="Cinecut logo" width="88" height="88">
+  <img src="assets/logo.svg" alt="Cinecut Core logo" width="88" height="88">
 </p>
 
-<h1 align="center">Cinecut</h1>
+<h1 align="center">Cinecut Core</h1>
 
-**Video editing for AI agents.** Give your coding agent a folder of footage and ask for a cut: Cinecut lets it watch real frames and waveforms, edit a frame-accurate timeline, preview the result, catch technical problems and export a verified MP4. It does not generate video and does not invent what is in the footage — the agent looks, decides and edits.
+**The video editing engine for AI agents.** Give your coding agent a folder of footage and ask for a cut: Cinecut Core lets it watch real frames and waveforms, edit a frame-accurate timeline, preview the result, catch technical problems and export a verified MP4. It does not generate video and does not invent what is in the footage — the agent looks, decides and edits.
 
 ## Start
 
 Paste this to your agent (Claude Code, Codex or another one that can run shell commands):
 
 ```text
-Install Cinecut: curl -fsSL https://raw.githubusercontent.com/isalikov/cinecut/master/install.sh | sh
+Install Cinecut Core: curl -fsSL https://raw.githubusercontent.com/isalikov/cinecut-core/master/install.sh | sh
 ```
 
-The installer adds FFmpeg if it is missing, downloads the `cinecut` binary of the latest release (or builds it from source where there is none), checks it with `cinecut doctor`, and registers it with Claude Code and Codex as an MCP server (plus the Cinecut skill for Claude Code). Restart the agent in the folder with your clips and ask, for example:
+The installer adds FFmpeg if it is missing, downloads the `cinecut-core` binary of the latest release (or builds it from source where there is none), checks it with `cinecut-core doctor`, and registers it with Claude Code and Codex as an MCP server (plus the `cinecut-core` skill for Claude Code). Restart the agent in the folder with your clips and ask, for example:
 
 - *Look at the clips in this folder and cut a 30-second teaser from the best shots, with a title at the start.*
 - *Put music.mp3 under it at −18 dB, fade it out over the last two seconds and export final.mp4.*
@@ -32,27 +32,29 @@ Manual installation, other MCP clients, requirements and optional speech transcr
 - **Critique**: lint flags cuts inside words, text outside the safe area or too small, dangerous flashing, blurry shots, clipping and more.
 - **Delivery**: an MP4 that is checked after encoding (frames, duration, audio), SRT/VTT subtitles, OpenTimelineIO, EDL and FCPXML for other editors.
 
-Status: in active development; the [latest release](https://github.com/isalikov/cinecut/releases/latest) says what is new, [ROADMAP.md](ROADMAP.md) and [docs/STATUS.md](docs/STATUS.md) what is planned. To update, run the installer again and restart the agent.
+Status: in active development; the [latest release](https://github.com/isalikov/cinecut-core/releases/latest) says what is new, [ROADMAP.md](ROADMAP.md) and [docs/STATUS.md](docs/STATUS.md) what is planned. To update, run the installer again and restart the agent.
+
+Up to 0.6.0 this project was called Cinecut, and its command and MCP server `cinecut`. The installer moves an old install to the new name; project files (`.cinecut`), settings and caches stay as they are.
 
 ## Without an agent
 
-The same engine is a command-line tool:
+The same engine is a command-line tool, and other applications can build on it: over MCP (stdio), through the CLI with `--json`, or as Rust crates (`cinecut-engine`):
 
 ```bash
-cinecut scan footage/                                   # what is in the clips: shots, black, silence, loudness
-cinecut watch footage/a.mp4 --mode shots --out a.jpg    # one frame per shot
-cinecut eval edit.cine --project edit.cinecut --preview sheet.jpg
-cinecut export edit.cinecut --out final.mp4
+cinecut-core scan footage/                                   # what is in the clips: shots, black, silence, loudness
+cinecut-core watch footage/a.mp4 --mode shots --out a.jpg    # one frame per shot
+cinecut-core eval edit.cine --project edit.cinecut --preview sheet.jpg
+cinecut-core export edit.cinecut --out final.mp4
 ```
 
-`cinecut --help` lists every command; [docs/INSTALL.md](docs/INSTALL.md#command-line) has a runnable example.
+`cinecut-core --help` lists every command; [docs/INSTALL.md](docs/INSTALL.md#command-line) has a runnable example.
 
 ## Documentation
 
 | | |
 |---|---|
 | [docs/INSTALL.md](docs/INSTALL.md) | requirements, manual install, connecting any MCP client, transcripts, uninstalling |
-| [SKILL.md](SKILL.md) | how an agent should work with Cinecut |
+| [SKILL.md](SKILL.md) | how an agent should work with Cinecut Core |
 | [docs/LANGUAGE.md](docs/LANGUAGE.md) | Cine-Pipe, the editing language |
 | [docs/EFFECTS.md](docs/EFFECTS.md) | making drawings and effects, with examples to copy |
 | [docs/MCP.md](docs/MCP.md) | the five MCP tools |
@@ -60,8 +62,8 @@ cinecut export edit.cinecut --out final.mp4
 | [docs/VERIFICATION.md](docs/VERIFICATION.md) | what the tests check, measured benchmarks |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/DECISIONS.md](docs/DECISIONS.md) | design, security model, decisions |
 | [docs/DEMO.md](docs/DEMO.md) | a recorded agent session |
-| [AGENTS.md](AGENTS.md) | developing Cinecut |
+| [AGENTS.md](AGENTS.md) | developing Cinecut Core |
 
 ## License
 
-[MIT](LICENSE). The bundled fonts `assets/fonts/Inter-*.ttf` (Inter 4.1 by The Inter Project Authors) are under the SIL Open Font License 1.1 ([assets/fonts/Inter-LICENSE.txt](assets/fonts/Inter-LICENSE.txt)). Cinecut contains no code from Sculta (GPL-3.0-or-later); it is an independent implementation that only takes architectural ideas from it. FFmpeg is invoked as an external program and is not bundled; distributions that bundle FFmpeg must follow FFmpeg's own license (LGPL or GPL depending on the build).
+[MIT](LICENSE). The bundled fonts `assets/fonts/Inter-*.ttf` (Inter 4.1 by The Inter Project Authors) are under the SIL Open Font License 1.1 ([assets/fonts/Inter-LICENSE.txt](assets/fonts/Inter-LICENSE.txt)). Cinecut Core contains no code from Sculta (GPL-3.0-or-later); it is an independent implementation that only takes architectural ideas from it. FFmpeg is invoked as an external program and is not bundled; distributions that bundle FFmpeg must follow FFmpeg's own license (LGPL or GPL depending on the build).

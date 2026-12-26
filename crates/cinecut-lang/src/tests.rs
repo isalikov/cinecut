@@ -1,13 +1,13 @@
 use super::*;
 use crate::fx::{Bound, FxError, LayerKind, TextMeasure};
-use cinecut_core::effect::{DrawingSource, EffectPart};
-use cinecut_core::fx::{FxValue, ImageFile};
-use cinecut_core::project::{
+use cinecut_model::effect::{DrawingSource, EffectPart};
+use cinecut_model::fx::{FxValue, ImageFile};
+use cinecut_model::project::{
     Asset, AudioInfo, Item, MediaInfo, PlacedKind, Scalar, TrackKind, TransitionKind, VideoInfo,
 };
-use cinecut_core::text::{FaceChoice, FontFile};
-use cinecut_core::time::{Rate, Time};
-use cinecut_core::validate;
+use cinecut_model::text::{FaceChoice, FontFile};
+use cinecut_model::time::{Rate, Time};
+use cinecut_model::validate;
 use std::collections::BTreeMap;
 
 struct FakeHost {
@@ -88,8 +88,8 @@ impl Host for FakeHost {
         })
     }
 
-    fn transcript(&mut self, asset: &Asset) -> Option<cinecut_core::transcript::Transcript> {
-        use cinecut_core::transcript::{TRANSCRIPT_VERSION, Transcript, Word};
+    fn transcript(&mut self, asset: &Asset) -> Option<cinecut_model::transcript::Transcript> {
+        use cinecut_model::transcript::{TRANSCRIPT_VERSION, Transcript, Word};
         if !self.analyzed || !asset.path.contains("talk") {
             return None;
         }
@@ -290,7 +290,7 @@ fn reassignment_updates_clip_in_place() {
         "timeline keeps the stable id"
     );
     assert_eq!(p.total_frames(), 90 + 30 + 240);
-    let d = cinecut_core::diff::diff(&base, &p);
+    let d = cinecut_model::diff::diff(&base, &p);
     assert_eq!(d, vec!["~intro"]);
 }
 
@@ -560,7 +560,7 @@ fn music_places_a_bed_on_a2() {
     );
     assert_eq!(moved.clips["bed"].gain_db, -12.0);
     assert_eq!(
-        cinecut_core::diff::diff(&p, &moved),
+        cinecut_model::diff::diff(&p, &moved),
         vec!["~bed", "~timeline"]
     );
     assert!(codes(&moved).is_empty());
@@ -808,7 +808,7 @@ fn phrase_selects_spoken_words() {
 
 #[test]
 fn titles_on_t1() {
-    use cinecut_core::project::{TEXT_TRACK, TitlePos};
+    use cinecut_model::project::{TEXT_TRACK, TitlePos};
     let src = "project(fps=30)\nhello = title(\"Hello\", at=1s, dur=2s, pos=\"bottom\", size=0.08, color=\"#ffd60a\", bg=\"#00000080\", fade=0.25s)\ntitle(\"Corner\", pos=(0.1, 0.9))";
     let out = run(src).unwrap();
     assert!(out.notes.is_empty(), "{:?}", out.notes);
@@ -865,7 +865,7 @@ fn titles_on_t1() {
         60
     );
     assert_eq!(
-        cinecut_core::diff::diff(&p, &q),
+        cinecut_model::diff::diff(&p, &q),
         vec!["~hello", "~timeline"]
     );
     let q = eval_source(
@@ -901,7 +901,7 @@ fn titles_on_t1() {
 
 #[test]
 fn subtitles_from_files_and_transcripts() {
-    use cinecut_core::subtitle::SubtitleSource;
+    use cinecut_model::subtitle::SubtitleSource;
     let p = run("subtitles(\"subs.srt\", offset=0.5s, burn=false)")
         .unwrap()
         .project;
@@ -955,7 +955,7 @@ fn subtitles_from_files_and_transcripts() {
         .unwrap()
         .project;
     assert!(q.subtitles.is_none());
-    assert_eq!(cinecut_core::diff::diff(&p, &q), vec!["-subtitles"]);
+    assert_eq!(cinecut_model::diff::diff(&p, &q), vec!["-subtitles"]);
     // Errors.
     let mut err = |s: &str| eval_source(&p, s, &mut host).unwrap_err();
     assert!(err("subtitles()").contains("needs a file"));
@@ -1025,7 +1025,7 @@ fn place_and_transform_overlays() {
     let t = moved.clips["pip"].transform.unwrap();
     assert_eq!((t.scale, t.crop), (0.4, [0.1, 0.0, 0.1, 0.2]));
     assert_eq!(
-        cinecut_core::diff::diff(&p, &moved),
+        cinecut_model::diff::diff(&p, &moved),
         vec!["~pip", "~timeline"]
     );
     // An unbound place() of a named clip uses that clip; an asset becomes a whole-file clip.
@@ -1079,7 +1079,7 @@ fn overlay_errors() {
 
 #[test]
 fn speed_changes_timeline_length_exactly() {
-    use cinecut_core::time::Speed;
+    use cinecut_model::time::Speed;
     let out = run(r#"
 project(fps=30)
 city = load("city.mp4")
@@ -1424,7 +1424,7 @@ d = dur(s)
             Item::Clip { clip: "a_a".into() },
             Item::Clip { clip: "a_b".into() },
             Item::Transition {
-                kind: cinecut_core::project::TransitionKind::Dissolve,
+                kind: cinecut_model::project::TransitionKind::Dissolve,
                 duration: Time::from_millis(500)
             },
             Item::Clip { clip: "b".into() },
@@ -1465,7 +1465,7 @@ d = dur(s)
 
 #[test]
 fn grades_and_luts_on_clips_and_the_whole_frame() {
-    use cinecut_core::look::{Grade, Lut};
+    use cinecut_model::look::{Grade, Lut};
     let src = "a = load(\"a.mp4\")\nc = a | trim(0, 2s) | grade(exposure=0.5, saturation=120%) | lut(\"look.cube\", mix=0.8)\nd = c | grade(contrast=1.1)\ntimeline(c, d)\ngrade(temp=-0.2)\nlut(\"look.cube\")";
     let p = run(src).unwrap().project;
     let c = p.clips["c"].look.clone().unwrap();
@@ -1714,7 +1714,7 @@ pip = place(city | trim(10s, 11s), at=start(b), track="V2")
 
 #[test]
 fn titles_and_subtitles_take_a_weight_or_a_font_file() {
-    use cinecut_core::text::Weight;
+    use cinecut_model::text::Weight;
     let p = run(
         "a = title(\"x\", weight=\"medium\")\nb = title(\"x\", font=\"many.ttc\", face=\"Medium\")\nsubtitles(\"subs.srt\", font=\"many.ttc\", face=2)",
     )
@@ -1740,7 +1740,7 @@ fn titles_and_subtitles_take_a_weight_or_a_font_file() {
 
 #[test]
 fn text_look_parameters() {
-    use cinecut_core::text::Shadow;
+    use cinecut_model::text::Shadow;
     for call in [
         "t = title(\"x\", pos=\"bottom\", ",
         "subtitles(\"subs.srt\", ",
@@ -1791,7 +1791,7 @@ fn text_look_parameters() {
 
 #[test]
 fn styles_fill_in_what_is_not_given() {
-    use cinecut_core::text::{Preset, Shadow, Weight};
+    use cinecut_model::text::{Preset, Shadow, Weight};
     let p = run(
         "a = title(\"x\", style=\"clean\")\nb = title(\"x\", style=\"clean\", size=0.1, weight=\"bold\", outline=0.02, shadow=false, bg=\"black\")\nc = title(\"x\", style=\"boxed\")\nd = title(\"x\", style=\"boxed\", bg=false, radius=0.1)",
     );
@@ -1889,7 +1889,7 @@ fn hosts_without_drawings_say_so() {
         fn shots(&mut self, _: &Asset) -> Option<Vec<(Time, Time)>> {
             None
         }
-        fn transcript(&mut self, _: &Asset) -> Option<cinecut_core::transcript::Transcript> {
+        fn transcript(&mut self, _: &Asset) -> Option<cinecut_model::transcript::Transcript> {
             None
         }
         fn read_subtitles(&mut self, path: &str) -> Result<(String, String), String> {
@@ -2078,7 +2078,7 @@ fn effects_are_defined_and_put_on_clips() {
     assert!(def.source.ends_with("</svg>\"\"\")\n}"));
     assert_eq!(
         p.clips["aside"].fx,
-        vec![cinecut_core::effect::EffectUse::new(
+        vec![cinecut_model::effect::EffectUse::new(
             "viewfinder",
             BTreeMap::from([("label".to_string(), FxValue::Text("CAM".into()))])
         )]

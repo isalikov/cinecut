@@ -5,12 +5,12 @@
     reason = "integration-test helpers fail loudly by design"
 )]
 
-use cinecut_core::effect::{Drawing, DrawingSource, EffectDef, EffectUse};
-use cinecut_core::fx::LutFile;
-use cinecut_core::look::{Grade, Look, Lut};
-use cinecut_core::plan::{Paint, PaintInput, SourcePicture};
-use cinecut_core::time::{Rate, Speed, Time};
 use cinecut_effects::{Composer, Library, Picture, Planes, Rect, yuv};
+use cinecut_model::effect::{Drawing, DrawingSource, EffectDef, EffectUse};
+use cinecut_model::fx::LutFile;
+use cinecut_model::look::{Grade, Look, Lut};
+use cinecut_model::plan::{Paint, PaintInput, SourcePicture};
+use cinecut_model::time::{Rate, Speed, Time};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 

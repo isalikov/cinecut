@@ -2,11 +2,11 @@
 """Measure Cinecut on the synthetic demo media (standard library only).
 
 Every number printed is measured on the current machine; nothing is estimated. Peak memory
-comes from getrusage via /usr/bin/time and is the maximum over the `cinecut` process and the
+comes from getrusage via /usr/bin/time and is the maximum over the `cinecut-core` process and the
 FFmpeg/FFprobe children it waited for, so it is dominated by FFmpeg during decode/encode.
 
     scripts/make_demo_media.sh            # once
-    benchmarks/run.py [--bin target/release/cinecut] [--media demo/media]
+    benchmarks/run.py [--bin target/release/cinecut-core] [--media demo/media]
 """
 import argparse
 import json
@@ -48,7 +48,7 @@ def mb(b):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--bin", default="target/release/cinecut")
+    ap.add_argument("--bin", default="target/release/cinecut-core")
     ap.add_argument("--media", default="demo/media")
     ap.add_argument("--runs", type=int, default=3)
     a = ap.parse_args()
@@ -157,7 +157,7 @@ def main():
     print(f"| eval 4-clip timeline script (process start to saved project) | {results['eval_4clip_s'] * 1000:.0f} ms |")
     print(f"| preview render, 13 s timeline at 640x360 (incl. verification) | {results['preview_13s_s']:.2f} s ({duration / results['preview_13s_s']:.1f}x realtime) |")
     print(f"| final render, 13 s at 1280x720 libx264 crf 18 (incl. verification) | {results['final_13s_720p_s']:.2f} s ({duration / results['final_13s_720p_s']:.1f}x realtime) |")
-    print(f"| peak RSS, max over cinecut + FFmpeg children: probe / scan / sheet / preview / final | {mb(results['probe_peak_rss'])} / {mb(results['scan_peak_rss'])} / {mb(results['sheet12_peak_rss'])} / {mb(results['preview_peak_rss'])} / {mb(results['final_peak_rss'])} |")
+    print(f"| peak RSS, max over cinecut-core + FFmpeg children: probe / scan / sheet / preview / final | {mb(results['probe_peak_rss'])} / {mb(results['scan_peak_rss'])} / {mb(results['sheet12_peak_rss'])} / {mb(results['preview_peak_rss'])} / {mb(results['final_peak_rss'])} |")
 
 
 if __name__ == "__main__":

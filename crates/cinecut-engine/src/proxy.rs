@@ -3,11 +3,11 @@
 //! renders read the original (`cinecut_media::proxy`).
 
 use crate::{Engine, Reply};
-use cinecut_core::Project;
-use cinecut_core::plan::{RenderPlan, SegmentSource, SourcePicture, source_picture};
-use cinecut_core::project::Asset;
 use cinecut_media::CancelToken;
 use cinecut_media::proxy::{PROXY_VERSION, make_proxy, proxy_size};
+use cinecut_model::Project;
+use cinecut_model::plan::{RenderPlan, SegmentSource, SourcePicture, source_picture};
+use cinecut_model::project::Asset;
 use std::path::PathBuf;
 
 /// A source is heavy — worth a proxy — above 1920x1080 or above 8 bits per sample. A drawing
@@ -151,10 +151,10 @@ impl Engine {
 mod tests {
     use crate::fs::FsPolicy;
     use crate::{Config, Engine};
-    use cinecut_core::Project;
-    use cinecut_core::effect::{EffectDef, EffectUse};
-    use cinecut_core::project::{Asset, Clip, Item, drawn_media};
-    use cinecut_core::time::Time;
+    use cinecut_model::Project;
+    use cinecut_model::effect::{EffectDef, EffectUse};
+    use cinecut_model::project::{Asset, Clip, Item, drawn_media};
+    use cinecut_model::time::Time;
     use std::collections::BTreeMap;
 
     #[test]
@@ -186,8 +186,8 @@ mod tests {
         c.fx = vec![EffectUse::new("soft", BTreeMap::new())];
         p.clips.insert("c".into(), c);
         p.main_track_mut().items = vec![Item::Clip { clip: "c".into() }];
-        let plan = cinecut_core::plan::plan(&p, None).expect("a plan");
-        let key = |plan: &cinecut_core::plan::RenderPlan| plan.paints().map(|x| x.key()).next();
+        let plan = cinecut_model::plan::plan(&p, None).expect("a plan");
+        let key = |plan: &cinecut_model::plan::RenderPlan| plan.paints().map(|x| x.key()).next();
 
         // No proxy: nothing changes.
         let mut same = plan.clone();

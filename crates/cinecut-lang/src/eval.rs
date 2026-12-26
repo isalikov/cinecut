@@ -7,18 +7,18 @@
 use crate::ast::{Arg, BinOp, Call, Expr, ExprKind, Program, Span, StmtKind};
 use crate::error::{LangError, suggest};
 use crate::fx::{Bound, FxError, Place};
-use cinecut_core::duck::{DUCK_FADE, Duck};
-use cinecut_core::fx::ImageFile;
-use cinecut_core::look::{Grade, Look, Lut};
-use cinecut_core::project::{
+use cinecut_model::duck::{DUCK_FADE, Duck};
+use cinecut_model::fx::ImageFile;
+use cinecut_model::look::{Grade, Look, Lut};
+use cinecut_model::project::{
     AUDIO_TRACK, Anchor, Annotation, Asset, Clip, Curve, Ease, Item, Key, MAX_AUDIO_TRACK,
     MAX_VIDEO_TRACK, PosKey, Project, Scalar, TEXT_TRACK, Title, TitlePos, TrackKind,
     TransitionKind, audio_track_number, overlay_track_number,
 };
-use cinecut_core::subtitle::{self, SubtitleSource, Subtitles};
-use cinecut_core::text::{FaceChoice, FontFile, Preset, Shadow, TextLook, TextStyle, Weight};
-use cinecut_core::time::{Rate, Speed, Time, div_round};
-use cinecut_core::transcript::{Transcript, find_phrase};
+use cinecut_model::subtitle::{self, SubtitleSource, Subtitles};
+use cinecut_model::text::{FaceChoice, FontFile, Preset, Shadow, TextLook, TextStyle, Weight};
+use cinecut_model::time::{Rate, Speed, Time, div_round};
+use cinecut_model::transcript::{Transcript, find_phrase};
 
 mod effects;
 
@@ -91,7 +91,7 @@ pub enum TextFile {
 impl TextFile {
     /// The largest file, in bytes.
     pub fn max_bytes(self) -> usize {
-        cinecut_core::effect::MAX_SOURCE_BYTES
+        cinecut_model::effect::MAX_SOURCE_BYTES
     }
 
     /// The extensions it may have, lower case.
@@ -942,7 +942,7 @@ impl Ev<'_> {
             .p
             .layout()
             .into_iter()
-            .find(|x| matches!(&x.kind, cinecut_core::project::PlacedKind::Clip { clip, .. } if *clip == id))
+            .find(|x| matches!(&x.kind, cinecut_model::project::PlacedKind::Clip { clip, .. } if *clip == id))
         {
             self.p.settings.fps.frames_to_time(x.start)
         } else {
@@ -2215,7 +2215,7 @@ impl Ev<'_> {
                 .layout()
                 .iter()
                 .filter_map(|x| match &x.kind {
-                    cinecut_core::project::PlacedKind::Clip { asset, .. } => Some(asset.clone()),
+                    cinecut_model::project::PlacedKind::Clip { asset, .. } => Some(asset.clone()),
                     _ => None,
                 })
                 .collect()
@@ -2772,7 +2772,7 @@ impl Ev<'_> {
         let at = self.to_time(&first, fsp, "marker time")?;
         let (lv, lsp) = a.req(1, "label")?;
         let label = self.to_str(&lv, lsp, "marker label")?.to_string();
-        let m = cinecut_core::project::Marker { at, label };
+        let m = cinecut_model::project::Marker { at, label };
         if !self.p.markers.contains(&m) {
             self.p.markers.push(m);
             self.p
@@ -3370,7 +3370,7 @@ fn only_in_effects(span: Span) -> LangError {
 
 fn not_analyzed(id: &str) -> String {
     format!(
-        "'{id}' has no shot index yet; run watch(target=\"{id}\", mode=\"shots\") or `cinecut scan` first"
+        "'{id}' has no shot index yet; run watch(target=\"{id}\", mode=\"shots\") or `cinecut-core scan` first"
     )
 }
 

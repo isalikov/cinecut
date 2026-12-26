@@ -1,4 +1,4 @@
-//! cinecut-core: the timeline kernel.
+//! cinecut-model: the timeline kernel.
 //!
 //! Exact time (`time`), the versioned project model (`project`), transactional history
 //! (`history`), structural validation and analysis-free lint (`validate`), state diffs

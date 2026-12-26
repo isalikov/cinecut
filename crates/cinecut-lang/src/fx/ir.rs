@@ -6,8 +6,8 @@ use super::text::TextMap;
 use super::value::V;
 use super::{Kind, Param};
 use crate::ast::{BinOp, Span};
-use cinecut_core::fx::{ImageFile, LutFile};
-use cinecut_core::text::FontFile;
+use cinecut_model::fx::{ImageFile, LutFile};
+use cinecut_model::text::FontFile;
 use std::sync::Arc;
 
 /// A place: a file of the effect (0: the definition, or the drawing of `Effect::drawing`) and a

@@ -4,18 +4,18 @@
 
 mod common;
 
-use cinecut_core::Project;
-use cinecut_core::effect::{Drawing, DrawingSource, EffectDef, EffectUse};
-use cinecut_core::fx::{FxValue, ImageFile, LutFile};
-use cinecut_core::project::{Asset, Clip, Item};
-use cinecut_core::text::{FontFile, Weight};
-use cinecut_core::time::{Rate, Time};
 use cinecut_engine::fs::FsPolicy;
 use cinecut_engine::fx::{MAX_IMAGE_FILE, Shelf, read_image, read_text};
 use cinecut_engine::{Config, Engine, InspectReq, Reply};
 use cinecut_lang::fx::{Bound, Effect, Files, Stage};
 use cinecut_media::CancelToken;
 use cinecut_media::probe::fingerprint;
+use cinecut_model::Project;
+use cinecut_model::effect::{Drawing, DrawingSource, EffectDef, EffectUse};
+use cinecut_model::fx::{FxValue, ImageFile, LutFile};
+use cinecut_model::project::{Asset, Clip, Item};
+use cinecut_model::text::{FontFile, Weight};
+use cinecut_model::time::{Rate, Time};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -437,7 +437,7 @@ fn prepared_paints_key_their_pictures_by_the_files_as_they_are_now() {
     p.main_track_mut().items = vec![Item::Clip {
         clip: "card".into(),
     }];
-    let plan = cinecut_core::plan::plan(&p, None).expect("a plan");
+    let plan = cinecut_model::plan::plan(&p, None).expect("a plan");
     let paint = plan.segments[0].paint.as_deref().expect("a paint").clone();
     let mut shelf = Shelf::new();
     let a = shelf.prepare(&fs, &dir, [&paint]).expect("prepared");
@@ -512,7 +512,7 @@ fn prepared_paints_load_the_luts_their_effects_use() {
     p.main_track_mut().items = vec![Item::Clip {
         clip: "card".into(),
     }];
-    let plan = cinecut_core::plan::plan(&p, None).expect("a plan");
+    let plan = cinecut_model::plan::plan(&p, None).expect("a plan");
     let paint = plan.segments[0].paint.as_deref().expect("a paint").clone();
     assert_eq!(paint.files().luts.len(), 1);
 

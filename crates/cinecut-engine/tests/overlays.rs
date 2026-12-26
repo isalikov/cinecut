@@ -12,11 +12,11 @@
 
 mod common;
 
-use cinecut_core::Rate;
 use cinecut_engine::fs::FsPolicy;
 use cinecut_engine::{Config, Engine, EvalOpts, ExportReq, WatchReq};
 use cinecut_media::CancelToken;
 use cinecut_media::decode::extract_frame;
+use cinecut_model::Rate;
 use cinecut_perception::Image;
 use serde_json::json;
 use std::path::Path;
@@ -277,7 +277,7 @@ fn items_cover_exactly_their_frames_at_59_94_fps() {
         .unwrap()
         .get(160, 135)
     };
-    for (i, s) in cinecut_core::plan::plan(e.project(), None)
+    for (i, s) in cinecut_model::plan::plan(e.project(), None)
         .unwrap()
         .segments
         .iter()

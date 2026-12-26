@@ -1,6 +1,6 @@
 # Effects and drawings
 
-How to make titles, lower thirds, looks and simple motion graphics with Cinecut. The reference is [LANGUAGE.md](LANGUAGE.md#drawings-and-effects). Every script here runs as written with a clip `talk.mp4` (a test runs them).
+How to make titles, lower thirds, looks and simple motion graphics with Cinecut Core. The reference is [LANGUAGE.md](LANGUAGE.md#drawings-and-effects). Every script here runs as written with a clip `talk.mp4` (a test runs them).
 
 ## What you can make, and what not yet
 
@@ -33,7 +33,7 @@ Nothing is escaped in `"""…"""`; inside it, `{…}` is an expression. `w` and 
 - `watch target="effect:warm"`: the definition alone, 3 s with its defaults (each parameter needs one), over grey squares if it uses `picture`.
 - `watch target="sunny"` or `"hello"`: a clip with its effects, or a drawing, alone and without a render.
 - `watch target="timeline"`: the rendered cut, with positions, scale and fades.
-- From a shell: `cinecut watch edit.cinecut --target effect:warm --out look.jpg`, `cinecut lint edit.cinecut`.
+- From a shell: `cinecut-core watch edit.cinecut --target effect:warm --out look.jpg`, `cinecut-core lint edit.cinecut`.
 
 1. `eval`. Each run checks the first, middle and last frame of every new use, and texts about 5 times a second; an error names the line and the frame.
 2. `watch`, and look: is the text readable, inside the frame, on time?

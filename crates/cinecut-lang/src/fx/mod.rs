@@ -21,10 +21,10 @@ pub use error::{FxError, Place};
 
 use crate::ast::{EffectDecl, Expr, ExprKind, Span, StmtKind};
 use crate::parser::parse_effect;
-use cinecut_core::fx::{FxValue, ImageFile, LutFile};
-use cinecut_core::look::{Grade, Lut};
-use cinecut_core::text::{FaceChoice, FontFile};
-use cinecut_core::time::{Rate, Time};
+use cinecut_model::fx::{FxValue, ImageFile, LutFile};
+use cinecut_model::look::{Grade, Lut};
+use cinecut_model::text::{FaceChoice, FontFile};
+use cinecut_model::time::{Rate, Time};
 pub(crate) use compile::is_reserved;
 use compile::{Compiler, Fail, collect};
 use ir::Inner;

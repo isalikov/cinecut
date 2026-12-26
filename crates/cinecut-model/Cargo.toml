@@ -1,5 +1,5 @@
 [package]
-name = "cinecut-core"
+name = "cinecut-model"
 description = "Cinecut timeline kernel: exact time, project model, transactions, validation and render planning"
 version.workspace = true
 edition.workspace = true

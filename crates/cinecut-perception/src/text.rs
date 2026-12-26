@@ -10,7 +10,7 @@
 //! Output is straight-alpha RGBA (`RgbaImage`), for overlaying on video.
 
 use ab_glyph::{Font as _, FontRef, GlyphId, PxScale, ScaleFont, point};
-use cinecut_core::text::{FaceChoice, MARGIN, Shadow, TextStyle, Weight};
+use cinecut_model::text::{FaceChoice, MARGIN, Shadow, TextStyle, Weight};
 use std::borrow::Cow;
 use ttf_parser::gpos::{PairAdjustment, PositioningSubtable};
 use ttf_parser::name_id;
@@ -277,12 +277,12 @@ impl Default for PixelStyle {
 /// text with its padding and outline; a shadow lies outside it and never moves it.
 pub fn title_layout(
     text: &str,
-    pos: cinecut_core::project::TitlePos,
+    pos: cinecut_model::project::TitlePos,
     look: &TextStyle,
     font: &Font,
     (w, h): (u32, u32),
 ) -> (PixelStyle, i64, i64, u32, u32) {
-    use cinecut_core::project::TitlePos;
+    use cinecut_model::project::TitlePos;
     let px = (look.size * h as f64).max(1.0) as f32;
     let style = PixelStyle {
         size: px,
@@ -727,7 +727,7 @@ mod tests {
 
     #[test]
     fn title_geometry() {
-        use cinecut_core::project::TitlePos;
+        use cinecut_model::project::TitlePos;
         let frame = (1920, 1080);
         let white = [255, 255, 255, 255];
         let (style, x, y, w, h) = title_layout(
@@ -920,14 +920,14 @@ mod tests {
     /// FNV-1a-64 of an image: its size, then its pixels.
     fn hash(img: &RgbaImage) -> u64 {
         let size = [img.w.to_le_bytes(), img.h.to_le_bytes()].concat();
-        cinecut_core::project::fnv1a64(&[size, img.px.clone()].concat())
+        cinecut_model::project::fnv1a64(&[size, img.px.clone()].concat())
     }
 
     /// Titles drawn by 0.4.1 (before styles existed) stay the same pixel for pixel, at the
     /// same place. The values were recorded with that version.
     #[test]
     fn classic_titles_do_not_change() {
-        use cinecut_core::project::TitlePos::{At, Bottom, Center, Top};
+        use cinecut_model::project::TitlePos::{At, Bottom, Center, Top};
         let white = [255, 255, 255, 255];
         let cases = [
             (
@@ -1093,7 +1093,7 @@ mod tests {
 
     /// A title drawn in a 1920x1080 frame: the image, its place and the text box.
     fn draw(text: &str, style: &TextStyle) -> (RgbaImage, i64, i64, (i64, i64, u32, u32)) {
-        use cinecut_core::project::TitlePos::Bottom;
+        use cinecut_model::project::TitlePos::Bottom;
         let (px, x, y, w, h) = title_layout(text, Bottom, style, &BOLD, (1920, 1080));
         let img = render(text, &px, &BOLD).unwrap();
         let at = (x - img.left as i64, y - img.top as i64);

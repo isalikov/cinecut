@@ -1,4 +1,4 @@
-//! Protocol-level tests: drive `cinecut mcp` over stdio exactly like an MCP client would.
+//! Protocol-level tests: drive `cinecut-core mcp` over stdio exactly like an MCP client would.
 
 #![allow(
     clippy::unwrap_used,
@@ -32,7 +32,7 @@ impl Client {
         extra: &[&str],
         env: &[(&str, &std::path::Path)],
     ) -> Client {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_cinecut"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_cinecut-core"))
             .arg("mcp")
             .args([
                 "--root",
@@ -47,7 +47,7 @@ impl Client {
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()
-            .expect("spawn cinecut mcp");
+            .expect("spawn cinecut-core mcp");
         let stdin = child.stdin.take().unwrap();
         let out = BufReader::new(child.stdout.take().unwrap());
         Client {
@@ -122,7 +122,7 @@ fn handshake_tools_and_errors() {
     let mut c = Client::start(&dir, &[]);
     let init = c.request("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "t", "version": "0" } }));
     assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
-    assert_eq!(init["result"]["serverInfo"]["name"], "cinecut");
+    assert_eq!(init["result"]["serverInfo"]["name"], "cinecut-core");
     c.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
     let tools = c.request("tools/list", json!({}));
     let names: Vec<&str> = tools["result"]["tools"]
@@ -291,7 +291,7 @@ fn stateless_protocol_needs_no_handshake() {
     assert_eq!(d["capabilities"]["tools"], json!({ "listChanged": false }));
     assert_eq!(
         d["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
-        "cinecut"
+        "cinecut-core"
     );
     assert!(
         d["ttlMs"].as_u64().is_some() && d["cacheScope"] == "public",
@@ -322,7 +322,7 @@ fn stateless_protocol_needs_no_handshake() {
     );
     assert_eq!(
         r["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
-        "cinecut"
+        "cinecut-core"
     );
     // Every request stands alone: no initialize was ever sent, and a version the server does
     // not speak is named back with the supported ones.

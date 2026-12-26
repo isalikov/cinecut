@@ -10,11 +10,11 @@
 
 mod common;
 
-use cinecut_core::time::Time;
-use cinecut_core::transcript::{TRANSCRIPT_VERSION, Transcript, Word};
 use cinecut_engine::fs::FsPolicy;
 use cinecut_engine::{Config, Engine, EvalOpts, InspectReq, WatchReq};
 use cinecut_media::{CancelToken, MediaError, Transcriber};
+use cinecut_model::time::Time;
+use cinecut_model::transcript::{TRANSCRIPT_VERSION, Transcript, Word};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

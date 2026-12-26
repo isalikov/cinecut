@@ -5,12 +5,12 @@
 //! inferred.
 
 use crate::cache::Cache;
-use cinecut_core::project::{PlacedKind, Project};
-use cinecut_core::text::TextStyle;
-use cinecut_core::time::Time;
-use cinecut_core::transcript;
-use cinecut_core::validate::{self, Diagnostic, Severity};
 use cinecut_media::fonts::Fonts;
+use cinecut_model::project::{PlacedKind, Project};
+use cinecut_model::text::TextStyle;
+use cinecut_model::time::Time;
+use cinecut_model::transcript;
+use cinecut_model::validate::{self, Diagnostic, Severity};
 use cinecut_perception::text::{self, Font};
 use cinecut_perception::video::BLURRY_LIMIT;
 use std::collections::HashMap;
@@ -69,7 +69,7 @@ fn text_font<'f>(
 /// changed image or font a warning (it is drawn as it is now), a changed LUT an error, with the
 /// codes of title fonts and clip LUTs.
 fn drawn_files(p: &Project, out: &mut Vec<Diagnostic>) {
-    use cinecut_core::effect::{FileKind, named_files};
+    use cinecut_model::effect::{FileKind, named_files};
     for f in named_files(p) {
         let path = Path::new(&f.path);
         let font = f
@@ -165,7 +165,7 @@ pub fn checks(
     shown.dedup();
     for id in shown {
         let a = &p.assets[id];
-        let Some(t) = cinecut_core::plan::source_picture(a).hdr else {
+        let Some(t) = cinecut_model::plan::source_picture(a).hdr else {
             continue;
         };
         match tonemap {
@@ -188,7 +188,7 @@ pub fn checks(
         }
     }
     // LUTs of the whole frame and of the clips on video tracks.
-    let mut looks: Vec<(String, &cinecut_core::look::Lut)> = Vec::new();
+    let mut looks: Vec<(String, &cinecut_model::look::Lut)> = Vec::new();
     if let Some(l) = p.settings.look.as_ref().and_then(|l| l.lut.as_ref()) {
         looks.push(("settings".into(), l));
     }
@@ -492,7 +492,7 @@ pub fn checks(
             out.extend(missing_glyphs(&all, font, "subtitles"));
         }
         for (i, c) in st.cues.iter().enumerate() {
-            if let Some(why) = cinecut_core::subtitle::overflow(c) {
+            if let Some(why) = cinecut_model::subtitle::overflow(c) {
                 out.push(
                     Diagnostic::new(
                         Severity::Warn,

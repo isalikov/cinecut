@@ -2,7 +2,7 @@
 """Measure the MCP tool schemas (`tools/list`) in o200k tokens, as reported in README.
 
     python3 -m pip install tiktoken
-    benchmarks/schema_tokens.py [target/release/cinecut]
+    benchmarks/schema_tokens.py [target/release/cinecut-core]
 
 The schema is serialized as compact JSON (`separators=(",", ":")`, non-ASCII escaped), the
 same text a client receives, and counted with tiktoken's o200k_base encoding.
@@ -13,7 +13,7 @@ import sys
 
 import tiktoken
 
-binary = sys.argv[1] if len(sys.argv) > 1 else "target/release/cinecut"
+binary = sys.argv[1] if len(sys.argv) > 1 else "target/release/cinecut-core"
 requests = [
     {"jsonrpc": "2.0", "id": 1, "method": "initialize",
      "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "schema_tokens", "version": "0"}}},

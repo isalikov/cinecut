@@ -2,16 +2,16 @@
 //! format version, splits that keep an effect's clock, settled drawings, plans whose ranges show
 //! the frames of the whole, paint keys, validation and exports of other formats.
 
-use cinecut_core::effect::{Drawing, DrawingSource, EffectDef, EffectPart, EffectUse};
-use cinecut_core::fx::{FxValue, ImageFile, LutFile};
-use cinecut_core::look::{Grade, Look};
-use cinecut_core::plan::{Paint, RenderPlan, clip_alone, plan};
-use cinecut_core::project::{
+use cinecut_model::effect::{Drawing, DrawingSource, EffectDef, EffectPart, EffectUse};
+use cinecut_model::fx::{FxValue, ImageFile, LutFile};
+use cinecut_model::look::{Grade, Look};
+use cinecut_model::plan::{Paint, RenderPlan, clip_alone, plan};
+use cinecut_model::project::{
     Asset, AudioInfo, Clip, Item, MediaInfo, PROJECT_VERSION, Transform, TransitionKind, VideoInfo,
 };
-use cinecut_core::text::FontFile;
-use cinecut_core::time::{Rate, Speed, Time};
-use cinecut_core::{Project, edl, fcpxml, otio, validate};
+use cinecut_model::text::FontFile;
+use cinecut_model::time::{Rate, Speed, Time};
+use cinecut_model::{Project, edl, fcpxml, otio, validate};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn footage(id: &str, rate: Rate) -> Asset {
@@ -453,7 +453,7 @@ fn settled_drawings_follow_the_settings_and_unused_ones_go() {
         ("", Time::from_secs(4), true)
     );
     assert_eq!(
-        cinecut_core::plan::source_picture(d),
+        cinecut_model::plan::source_picture(d),
         Default::default(),
         "no conversion"
     );
@@ -545,10 +545,10 @@ fn plans_say_who_applies_the_look_and_where_paint_draws() {
     // The sound still comes from the source; a drawing has none.
     let c2 = seg("c2");
     assert!(
-        matches!(&c2.source, cinecut_core::SegmentSource::Media { path, has_audio: true, .. } if path == "/m/b.mp4")
+        matches!(&c2.source, cinecut_model::SegmentSource::Media { path, has_audio: true, .. } if path == "/m/b.mp4")
     );
     assert!(
-        matches!(&card.source, cinecut_core::SegmentSource::Media { path, has_audio: false, .. } if path.is_empty())
+        matches!(&card.source, cinecut_model::SegmentSource::Media { path, has_audio: false, .. } if path.is_empty())
     );
     assert!(
         !c2.paint.as_deref().unwrap().inputs[0].seekable,
@@ -761,7 +761,7 @@ fn validation_knows_effects_and_drawings() {
     let p = film();
     let errors: Vec<_> = validate::validate(&p)
         .into_iter()
-        .filter(|d| d.severity == cinecut_core::Severity::Error)
+        .filter(|d| d.severity == cinecut_model::Severity::Error)
         .collect();
     assert!(errors.is_empty(), "{errors:?}");
     // A drawing on V1 is made at the timeline's size and rate, without sound: no news.
@@ -1018,7 +1018,7 @@ fn a_cropped_clip_with_an_effect_lands_where_it_would_without() {
 /// definitions they need, not of clips off the timeline or definitions nobody uses.
 #[test]
 fn the_files_a_render_draws_with_are_listed_once_per_object() {
-    use cinecut_core::effect::{FileKind, named_files};
+    use cinecut_model::effect::{FileKind, named_files};
     let image = |name: &str| ImageFile {
         path: format!("/i/{name}.png"),
         fingerprint: format!("fp-{name}"),
@@ -1139,7 +1139,7 @@ fn a_paint_names_the_files_it_draws_with() {
     card.fx = vec![EffectUse::new("vf", BTreeMap::new())];
     card.look = Some(Box::new(Look {
         grade: Grade::default(),
-        lut: Some(cinecut_core::look::Lut {
+        lut: Some(cinecut_model::look::Lut {
             path: "/l/film.cube".into(),
             fingerprint: "fp-film".into(),
             mix: 1.0,
@@ -1189,7 +1189,7 @@ fn card_look(p: &Project) -> Option<Box<Look>> {
 fn a_definition_alone_is_painted_with_its_defaults() {
     let p = film();
     let fps = p.settings.fps;
-    let over = cinecut_core::plan::effect_paint(&p, "vf", 90, true).expect("a paint");
+    let over = cinecut_model::plan::effect_paint(&p, "vf", 90, true).expect("a paint");
     assert_eq!(over.clip, "effect:vf");
     assert_eq!((over.drawing.as_ref(), over.fx.len()), (None, 1));
     assert!(over.fx[0].args.is_empty(), "its defaults");
@@ -1204,7 +1204,7 @@ fn a_definition_alone_is_painted_with_its_defaults() {
         (90, fps.frames_to_time(90))
     );
     assert_eq!(over.effects.keys().collect::<Vec<_>>(), ["vf"]);
-    let alone = cinecut_core::plan::effect_paint(&p, "vf", 90, false).expect("a paint");
+    let alone = cinecut_model::plan::effect_paint(&p, "vf", 90, false).expect("a paint");
     assert!(alone.inputs.is_empty() && alone.fx.is_empty());
     assert_eq!(
         alone.drawing.as_ref().and_then(Drawing::effect),
@@ -1212,7 +1212,7 @@ fn a_definition_alone_is_painted_with_its_defaults() {
         "drawn as a clip of its own"
     );
     assert_ne!(over.key(), alone.key());
-    assert!(cinecut_core::plan::effect_paint(&p, "none", 90, true).is_none());
+    assert!(cinecut_model::plan::effect_paint(&p, "none", 90, true).is_none());
 }
 
 #[test]

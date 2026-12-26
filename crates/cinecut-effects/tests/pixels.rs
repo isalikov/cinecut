@@ -9,11 +9,11 @@
     reason = "integration-test helpers fail loudly by design"
 )]
 
-use cinecut_core::fx::ImageFile;
-use cinecut_core::text::FontFile;
-use cinecut_core::time::{FLICKS, Rate, Time};
 use cinecut_effects::{Canvas, Library, Painter, check, draw};
 use cinecut_lang::fx::{Drawn, Effect, Files, Stage, font_ref, image_ref};
+use cinecut_model::fx::ImageFile;
+use cinecut_model::text::FontFile;
+use cinecut_model::time::{FLICKS, Rate, Time};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 

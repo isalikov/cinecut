@@ -8,7 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-cinecut-core.workspace = true
+cinecut-model.workspace = true
 cinecut-effects.workspace = true
 cinecut-lang.workspace = true
 cinecut-media.workspace = true

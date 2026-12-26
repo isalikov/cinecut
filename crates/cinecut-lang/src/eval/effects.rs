@@ -9,11 +9,11 @@ use super::{Args, ClipVal, Ev, FUNCTIONS, PIPE_OPS, TextFile, Val};
 use crate::ast::{Call, EffectDecl, ExprKind, Span, StmtKind};
 use crate::error::LangError;
 use crate::fx::{self, Bound, Effect, Files, FxError, Stage};
-use cinecut_core::effect::{self, Drawing, DrawingSource, EffectDef, EffectUse, MAX_CLIP_EFFECTS};
-use cinecut_core::fx::{FxValue, LutFile};
-use cinecut_core::project::{Asset, Clip, Project};
-use cinecut_core::text::FaceChoice;
-use cinecut_core::time::Time;
+use cinecut_model::effect::{self, Drawing, DrawingSource, EffectDef, EffectUse, MAX_CLIP_EFFECTS};
+use cinecut_model::fx::{FxValue, LutFile};
+use cinecut_model::project::{Asset, Clip, Project};
+use cinecut_model::text::FaceChoice;
+use cinecut_model::time::Time;
 use std::collections::BTreeMap;
 
 /// What the evaluator keeps about drawings and effects during a run.

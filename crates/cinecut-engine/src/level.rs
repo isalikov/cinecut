@@ -2,9 +2,9 @@
 //! and turned into a gain when a render is planned, so ranges and parts get the same gain.
 
 use crate::Engine;
-use cinecut_core::Project;
-use cinecut_core::plan::RenderPlan;
 use cinecut_media::CancelToken;
+use cinecut_model::Project;
+use cinecut_model::plan::RenderPlan;
 use std::collections::BTreeMap;
 
 /// A level gain never lifts the clip's sample peak above this.

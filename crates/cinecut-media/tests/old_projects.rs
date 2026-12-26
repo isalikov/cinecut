@@ -8,17 +8,17 @@
 //! that is meant to alter how existing films look replaces it with the file named in the failure;
 //! nothing else does.
 
-use cinecut_core::Project;
-use cinecut_core::duck::duck_keys;
-use cinecut_core::plan::{Master, RenderPlan, plan};
-use cinecut_core::time::Time;
 use cinecut_media::Profile;
 use cinecut_media::render::{LookFiles, TitleImage, compile_part_picture, compile_part_sound};
+use cinecut_model::Project;
+use cinecut_model::duck::duck_keys;
+use cinecut_model::plan::{Master, RenderPlan, plan};
+use cinecut_model::time::Time;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-/// Uses everything 0.5.0 had; described in `cinecut-core/tests/old_projects.rs`.
-const FILM: &str = include_str!("../../cinecut-core/tests/data/film-0.5.0.cinecut");
+/// Uses everything 0.5.0 had; described in `cinecut-model/tests/old_projects.rs`.
+const FILM: &str = include_str!("../../cinecut-model/tests/data/film-0.5.0.cinecut");
 const RUNS: &str = include_str!("data/film-0.5.0.runs.txt");
 
 /// The plan as the engine passes it to a render: what it measures in the sound (levels, where

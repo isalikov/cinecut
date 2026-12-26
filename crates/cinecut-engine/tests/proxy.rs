@@ -10,11 +10,11 @@
 
 mod common;
 
-use cinecut_core::Time;
 use cinecut_engine::fs::FsPolicy;
 use cinecut_engine::{Config, Engine, EvalOpts, ExportReq, InspectReq, WatchReq};
 use cinecut_media::CancelToken;
 use cinecut_media::decode::extract_frame;
+use cinecut_model::Time;
 use serde_json::json;
 use std::path::Path;
 use std::process::Command;
@@ -200,7 +200,7 @@ fn proxies_stand_in_for_sources_when_looking_and_previewing() {
 
 /// RGB at (x, y) of frame `k` of a 320x180 file.
 fn rgb_at(e: &Engine, file: &Path, k: i64, x: u32, y: u32) -> [u8; 3] {
-    let t = cinecut_core::Rate::fps(30).frames_to_time(k);
+    let t = cinecut_model::Rate::fps(30).frames_to_time(k);
     let img = extract_frame(e.backend().unwrap(), file, t, 320, 180, &CancelToken::new()).unwrap();
     img.get(x, y)
 }

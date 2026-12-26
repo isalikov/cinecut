@@ -8,11 +8,11 @@
 
 mod common;
 
-use cinecut_core::Time;
 use cinecut_engine::fs::FsPolicy;
 use cinecut_engine::{Config, Engine, EvalOpts, ExportReq, InspectReq, WatchReq};
 use cinecut_media::CancelToken;
 use cinecut_media::decode::extract_frame;
+use cinecut_model::Time;
 use serde_json::json;
 use std::path::Path;
 
@@ -71,7 +71,7 @@ timeline(r1, b1)
         (30, "blue", 15),
         (59, "blue", 44),
     ] {
-        let t = cinecut_core::Rate::fps(30).frames_to_time(k);
+        let t = cinecut_model::Rate::fps(30).frames_to_time(k);
         let img = extract_frame(&backend, &file, t, 320, 180, &c).unwrap();
         assert_eq!(common::read_color(&img), color, "frame {k}");
         assert_eq!(common::read_framecode(&img), code, "frame {k}");

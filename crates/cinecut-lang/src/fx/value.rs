@@ -2,8 +2,8 @@
 //! image, font. Cheap to clone: texts and lists are shared.
 
 use super::{Kind, font_ref, image_ref};
-use cinecut_core::fx::{FxValue, ImageFile};
-use cinecut_core::text::FontFile;
+use cinecut_model::fx::{FxValue, ImageFile};
+use cinecut_model::text::FontFile;
 use std::sync::Arc;
 
 /// The longest text.

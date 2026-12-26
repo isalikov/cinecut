@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/cinecut-core",
+    "crates/cinecut-model",
     "crates/cinecut-lang",
     "crates/cinecut-perception",
     "crates/cinecut-effects",
@@ -19,7 +19,7 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-cinecut-core = { path = "crates/cinecut-core" }
+cinecut-model = { path = "crates/cinecut-model" }
 cinecut-lang = { path = "crates/cinecut-lang" }
 cinecut-perception = { path = "crates/cinecut-perception" }
 cinecut-effects = { path = "crates/cinecut-effects" }

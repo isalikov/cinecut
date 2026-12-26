@@ -1,7 +1,7 @@
 //! A clip's own picture at chosen frames, as a render hands it to the clip's painter: what
 //! `watch` draws a clip with effects from.
 //!
-//! The plan holds the clip alone (`cinecut_core::plan::clip_alone`); its painted picture is
+//! The plan holds the clip alone (`cinecut_model::plan::clip_alone`); its painted picture is
 //! decoded by the render's own arguments (`painted::jobs`), run once up to the last frame asked
 //! for, keeping only the frames asked for. The plan decides where decoding starts: footage that
 //! can be seeked to a frame from its range, other footage from the clip's in point
@@ -14,7 +14,7 @@ use crate::painted::{self, Rect, frame_len};
 use crate::process::{self, CancelToken, Limits};
 use crate::render;
 use crate::tmp::TempDir;
-use cinecut_core::plan::RenderPlan;
+use cinecut_model::plan::RenderPlan;
 use std::time::Duration;
 
 /// Frames asked for at a time (as many as a contact sheet shows).

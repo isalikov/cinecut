@@ -6,7 +6,7 @@ Status legend: ✅ done · 🟡 partial · ⬜ planned
 - ✅ Workspace (8 crates, acyclic), lints (`clippy -D warnings`, `unsafe_code = forbid`), rustfmt, CI workflow
 - ✅ Exact time (flicks), rational frame rates, range/rounding rules
 - ✅ Architecture, decisions, plan, status documents
-- ✅ Linux CI parity (`scripts/ci_linux.sh`); minimum FFmpeg 6.0 documented, `cinecut doctor` warns below it
+- ✅ Linux CI parity (`scripts/ci_linux.sh`); minimum FFmpeg 6.0 documented, `cinecut-core doctor` warns below it
 
 ## Milestone 1 — Minimum complete agent editing loop ✅
 - ✅ Import any number of sources with real metadata (ffprobe) and fingerprints

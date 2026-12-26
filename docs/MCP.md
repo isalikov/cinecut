@@ -1,9 +1,9 @@
 # MCP interface
 
-`cinecut mcp` serves the Model Context Protocol over stdio (newline-delimited JSON-RPC 2.0).
+`cinecut-core mcp` serves the Model Context Protocol over stdio (newline-delimited JSON-RPC 2.0).
 
 ```
-cinecut mcp [--root DIR]... [--read-root DIR]... [--project FILE.cinecut] [--cache DIR] [--save-images DIR] [--log FILE.jsonl]
+cinecut-core mcp [--root DIR]... [--read-root DIR]... [--project FILE.cinecut] [--cache DIR] [--save-images DIR] [--log FILE.jsonl]
 ```
 
 - `--root` (repeatable; also `CINECUT_ROOTS`) — directories the server may read media from and write to. Default: the working directory. `--root /` disables the boundary.
@@ -103,7 +103,7 @@ Returns standard image content blocks (`{"type":"image","data":<base64>,"mimeTyp
 - A drawn clip has no file: on V1 a gap of its length stands for it, with a note naming the drawing; on other tracks it is left out and named in a note on the storyline element under its start. A clip's effects are named in a note on it (`Cinecut effects: tint(amount=0.2)`).
 - Losses: fades, gain, transforms, keyframes, grades/LUTs, effects, drawings, titles and subtitles.
 
-The CLI picks the kind by extension: `cinecut export edit.cinecut --out cut.otio` (also `.edl`, `.fcpxml`, `.srt`, `.vtt`).
+The CLI picks the kind by extension: `cinecut-core export edit.cinecut --out cut.otio` (also `.edl`, `.fcpxml`, `.srt`, `.vtt`).
 
 ## Example session
 

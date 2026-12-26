@@ -11,15 +11,15 @@
 //! - Errors of painters, FFmpeg killed on either side and a cancel leave no process and no file.
 //! - The part cache keeps painted pictures under their own keys and a cached part paints nothing.
 
-use cinecut_core::Project;
-use cinecut_core::effect::{Drawing, DrawingSource, EffectDef, EffectUse};
-use cinecut_core::look::{Grade, Look};
-use cinecut_core::plan::{Paint, RenderPlan, cache_parts_within, parts_within, plan};
-use cinecut_core::project::{Asset, Clip, Item, Transform, TransitionKind};
-use cinecut_core::time::{Rate, Speed, Time};
 use cinecut_media::painted::{self, NoPainters, Painter, Painters, Picture, Rect, frame_len};
 use cinecut_media::render::{self, PartCache, Profile};
 use cinecut_media::{Backend, CancelToken, MediaError};
+use cinecut_model::Project;
+use cinecut_model::effect::{Drawing, DrawingSource, EffectDef, EffectUse};
+use cinecut_model::look::{Grade, Look};
+use cinecut_model::plan::{Paint, RenderPlan, cache_parts_within, parts_within, plan};
+use cinecut_model::project::{Asset, Clip, Item, Transform, TransitionKind};
+use cinecut_model::time::{Rate, Speed, Time};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -829,11 +829,11 @@ fn parts_are_split_by_the_size_of_their_painted_pictures() {
     for n in [1, 2, 3] {
         assert_eq!(
             parts_within(&q, None, n, &|pl| bytes(pl) <= 1).expect("parts"),
-            cinecut_core::plan::parts(&q, None, n).expect("parts")
+            cinecut_model::plan::parts(&q, None, n).expect("parts")
         );
         assert_eq!(
             cache_parts_within(&q, None, n, &|pl| bytes(pl) <= 1).expect("parts"),
-            cinecut_core::plan::cache_parts(&q, None, n).expect("parts")
+            cinecut_model::plan::cache_parts(&q, None, n).expect("parts")
         );
     }
     let _ = std::fs::remove_dir_all(&dir);

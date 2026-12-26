@@ -9,10 +9,10 @@ use super::value::{MAX_TEXT, V, a, push_escaped};
 use super::{Drawn, Layer, LayerKind, LayerOp, Place, Seg, SourceMap, TextMeasure};
 use crate::ast::BinOp;
 use crate::eval::parse_color;
-use cinecut_core::fx::ImageFile;
-use cinecut_core::look::{Grade, Lut};
-use cinecut_core::text::FontFile;
-use cinecut_core::time::Rate;
+use cinecut_model::fx::ImageFile;
+use cinecut_model::look::{Grade, Lut};
+use cinecut_model::text::FontFile;
+use cinecut_model::time::Rate;
 
 /// Evaluation steps per frame.
 pub(crate) const MAX_STEPS: usize = 200_000;

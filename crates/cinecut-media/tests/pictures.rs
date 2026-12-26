@@ -4,16 +4,16 @@
 //! in any order with repeats; a frame outside the clip, too many frames, a cancel and a plan
 //! without effects on footage are errors.
 
-use cinecut_core::Project;
-use cinecut_core::effect::{EffectDef, EffectUse};
-use cinecut_core::look::{Grade, Look, Lut};
-use cinecut_core::plan::{Paint, clip_alone, plan};
-use cinecut_core::project::{Asset, Clip, Item, Transform};
-use cinecut_core::time::{Rate, Speed, Time};
 use cinecut_media::painted::{Painter, Painters, Picture, Rect, frame_len};
 use cinecut_media::pictures::{MAX_PICTURES, pictures};
 use cinecut_media::render::{self, Profile};
 use cinecut_media::{Backend, CancelToken, MediaError};
+use cinecut_model::Project;
+use cinecut_model::effect::{EffectDef, EffectUse};
+use cinecut_model::look::{Grade, Look, Lut};
+use cinecut_model::plan::{Paint, clip_alone, plan};
+use cinecut_model::project::{Asset, Clip, Item, Transform};
+use cinecut_model::time::{Rate, Speed, Time};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;

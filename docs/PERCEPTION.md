@@ -1,13 +1,13 @@
 # Perception
 
-Cinecut lets an agent *look at* and *listen to* footage at a cost it controls, from a whole file down to single frames around a cut.
+Cinecut Core lets an agent *look at* and *listen to* footage at a cost it controls, from a whole file down to single frames around a cut.
 
 ## Levels and what is implemented
 
 | level | what | status |
 |---|---|---|
-| 0 inventory | container, duration, start offset, size, display size (rotation and pixel aspect applied), frame rate (VFR flag), codec, pixel format, color tags, audio codec/rate/channels/layout, stream count, file size, fingerprint | implemented (`load`, `cinecut probe`, `inspect q=asset`) |
-| 1 structure | hard cuts and gradual transitions (dissolves, fades) → shots (start, end, representative frame, motion, mean luma, sharpness of the representative frame); black ranges; frozen ranges; audio peak/RMS per 50 ms, silence ranges, clipped samples, integrated loudness (BS.1770-4) | implemented (`watch mode=shots`, `inspect analyze=true`, `cinecut scan`) |
+| 0 inventory | container, duration, start offset, size, display size (rotation and pixel aspect applied), frame rate (VFR flag), codec, pixel format, color tags, audio codec/rate/channels/layout, stream count, file size, fingerprint | implemented (`load`, `cinecut-core probe`, `inspect q=asset`) |
+| 1 structure | hard cuts and gradual transitions (dissolves, fades) → shots (start, end, representative frame, motion, mean luma, sharpness of the representative frame); black ranges; frozen ranges; audio peak/RMS per 50 ms, silence ranges, clipped samples, integrated loudness (BS.1770-4) | implemented (`watch mode=shots`, `inspect analyze=true`, `cinecut-core scan`) |
 | 2 visual | contact sheets (uniform or per shot), arbitrary ranges, large single frames at exact times, configurable count/size/format | implemented (`watch`) |
 | 3 audio | waveform image with silence shading, clip markers and time axis; levels per range; word-level transcripts from an optional local whisper.cpp model | implemented (`watch mode=audio`, `inspect q=transcript`, `inspect q=search`, `phrase()`); tempo and beats of music (`inspect q=asset`, `beat()`); speakers: planned |
 | 4 semantic | agent-authored annotations with range, tags, confidence, method, model, evidence frames; tag/text queries | implemented (`annotate`, `inspect q=annotations`, a cross-project library by fingerprint: notes other projects wrote about the same file are listed with `source=library`); optional vision-model auto-annotation: planned |
@@ -40,7 +40,7 @@ Every tile is captioned `#i <asset|clip> MM:SS.mmm` with a second line (`shot n`
 
 ## Speech transcripts (optional)
 
-Transcription is an optional backend; without it nothing is transcribed and `inspect q=transcript` says why. Setup: install whisper.cpp (`whisper-cli`, or point `CINECUT_WHISPER` at it) and set `CINECUT_WHISPER_MODEL` to a ggml model file (for example `ggml-base.en.bin` from the whisper.cpp model repository); `CINECUT_WHISPER_LANG` sets the language (default `auto`). `cinecut doctor` reports the backend, its version and the model.
+Transcription is an optional backend; without it nothing is transcribed and `inspect q=transcript` says why. Setup: install whisper.cpp (`whisper-cli`, or point `CINECUT_WHISPER` at it) and set `CINECUT_WHISPER_MODEL` to a ggml model file (for example `ggml-base.en.bin` from the whisper.cpp model repository); `CINECUT_WHISPER_LANG` sets the language (default `auto`). `cinecut-core doctor` reports the backend, its version and the model.
 
 - `inspect q=transcript id=<asset>` transcribes on first use and caches the result per source content and model (`from`/`to` limit the lines shown; `structuredContent.words` has every word with `start`, `end`, `text`, `conf`). Every transcript records the model (`whisper.cpp 1.9.6 ggml-base.en.bin`).
 - How: FFmpeg joins the speech regions of the first audio stream into a 16 kHz mono WAV; `whisper-cli -ml 1 -sow -ojf` writes one segment per word with token probabilities (`conf` is their mean, special tokens excluded); times are mapped back to source time.

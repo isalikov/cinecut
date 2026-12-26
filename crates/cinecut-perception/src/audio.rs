@@ -6,7 +6,7 @@
 //! and relative -10 LU gates). Peaks are sample peaks, not inter-sample true peaks.
 
 use crate::image::{ACCENT, BG, DIM, Image, PANEL, TEXT, fit_text};
-use cinecut_core::time::Time;
+use cinecut_model::time::Time;
 use serde::{Deserialize, Serialize};
 
 /// 2: tempo and beats. 3: loudness of every 100 ms block (`blocks`).

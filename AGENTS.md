@@ -1,16 +1,18 @@
-# AGENTS.md — working on and with Cinecut
+# AGENTS.md — working on and with Cinecut Core
 
-## Using Cinecut as an agent
+Cinecut Core is an engine that other applications are built on (this repository, `cinecut-core`). Here and in the code "Cinecut" is short for it. Project files (`.cinecut`), settings (`CINECUT_*`, `~/.config/cinecut`) and caches keep the short name: they belong to users' films, not to the program (D48).
+
+## Using Cinecut Core as an agent
 
 Register the MCP server (stdio):
 
 ```json
-{ "mcpServers": { "cinecut": { "command": "cinecut", "args": ["mcp", "--root", "/abs/project/dir", "--read-root", "/abs/footage", "--project", "/abs/project/dir/edit.cinecut"] } } }
+{ "mcpServers": { "cinecut-core": { "command": "cinecut-core", "args": ["mcp", "--root", "/abs/project/dir", "--read-root", "/abs/footage", "--project", "/abs/project/dir/edit.cinecut"] } } }
 ```
 
-Then follow [SKILL.md](SKILL.md). The CLI exposes the same engine (`cinecut --help`). `scripts/mcp_call.py` is a dependency-free MCP client for driving the server from a shell and saving returned images.
+Then follow [SKILL.md](SKILL.md). The CLI exposes the same engine (`cinecut-core --help`). `scripts/mcp_call.py` is a dependency-free MCP client for driving the server from a shell and saving returned images.
 
-## Developing Cinecut
+## Developing Cinecut Core
 
 ```bash
 cargo fmt --all -- --check
@@ -25,10 +27,10 @@ scripts/make_demo_media.sh && benchmarks/run.py   # synthetic media + measured b
 
 Layout and dependency rules (acyclic; enforced by Cargo):
 
-- `cinecut-core` — time, project model, history, validation, render plans. No I/O, no processes.
-- `cinecut-lang` — Cine-Pipe. Depends on core only; media access goes through the `Host` trait.
-- `cinecut-perception` — pure analysis/imaging algorithms. Depends on core only.
-- `cinecut-effects` — drawings of effects: strict SVG check, `resvg` rendering, layers of a frame over the clip's picture, what lint reads from frames (texts, what they show, brightness for flashes). Pure (no I/O, no processes, no system fonts); depends on core, lang and perception.
+- `cinecut-model` — time, project model, history, validation, render plans. No I/O, no processes.
+- `cinecut-lang` — Cine-Pipe. Depends on the model only; media access goes through the `Host` trait.
+- `cinecut-perception` — pure analysis/imaging algorithms. Depends on the model only.
+- `cinecut-effects` — drawings of effects: strict SVG check, `resvg` rendering, layers of a frame over the clip's picture, what lint reads from frames (texts, what they show, brightness for flashes). Pure (no I/O, no processes, no system fonts); depends on model, lang and perception.
 - `cinecut-media` — the only crate that spawns FFmpeg/FFprobe and the optional whisper.cpp CLI (`process.rs`: no shell, timeouts, cancellation).
 - `cinecut-engine` — the single API used by every interface. Business logic lives here or below, never in CLI/MCP.
 - `cinecut-mcp`, `cinecut-cli` — argument/response translation only.

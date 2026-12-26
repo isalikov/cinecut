@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::parser::parse_fx_expr;
-use cinecut_core::project::{Curve, Ease, Key, key_value};
+use cinecut_model::project::{Curve, Ease, Key, key_value};
 
 /// Widths of a monospaced font: half the size per character (bold: 0.6, a font file: 0.55).
 struct Mono;

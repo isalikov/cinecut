@@ -1,23 +1,25 @@
 #!/bin/sh
-# Install Cinecut and connect it to your coding agent.
+# Install Cinecut Core and connect it to your coding agent.
 #
-#   curl -fsSL https://raw.githubusercontent.com/isalikov/cinecut/master/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/isalikov/cinecut-core/master/install.sh | sh
 #
 # 1. FFmpeg (Homebrew on macOS, apt on Debian/Ubuntu) if it is missing;
-# 2. the `cinecut` binary of the latest GitHub release for this platform, checked against
+# 2. the `cinecut-core` binary of the latest GitHub release for this platform, checked against
 #    the release's SHA256SUMS (into ~/.local/bin, or ~/.cargo/bin when an earlier source
 #    install put it there); without a release for this platform it builds from source:
 #    a C linker and Rust (rustup) if missing, then `cargo install` into ~/.cargo/bin;
-# 3. runs `cinecut doctor`;
-# 4. registers the MCP server `cinecut` with Claude Code and Codex when their CLIs are
-#    installed, and installs the Cinecut skill for Claude Code (~/.claude/skills/cinecut).
+# 3. runs `cinecut-core doctor`;
+# 4. registers the MCP server `cinecut-core` with Claude Code and Codex when their CLIs are
+#    installed, and installs the skill for Claude Code
+#    (~/.claude/skills/cinecut-core);
+# 5. removes an install under the old name (`cinecut`, up to 0.6.0): program, MCP server, skill.
 #
 # Re-running it updates everything. Environment:
 #   CINECUT_FROM_SOURCE=1           build GitHub's master branch instead of downloading a release
 #   CINECUT_SRC=/path/to/checkout   build a local checkout
 #   CINECUT_RELEASE_URL=URL         where release assets are downloaded from (default: the
 #                                   latest GitHub release)
-#   CINECUT_NO_AGENT=1              skip step 4
+#   CINECUT_NO_AGENT=1              skip steps 4 and 5
 #   CINECUT_MEDIA=/a:/b             folders Cinecut may read footage from (default: your home
 #                                   folder); it writes only inside the folder it runs in
 #   CINECUT_SPEECH=ru               also set up transcripts: whisper.cpp (Homebrew on macOS),
@@ -31,13 +33,13 @@
 # overrides them).
 set -eu
 
-REPO=https://github.com/isalikov/cinecut
-RAW=https://raw.githubusercontent.com/isalikov/cinecut/master
+REPO=https://github.com/isalikov/cinecut-core
+RAW=https://raw.githubusercontent.com/isalikov/cinecut-core/master
 
-say() { printf 'cinecut: %s\n' "$*"; }
-warn() { printf 'cinecut: WARNING: %s\n' "$*" >&2; }
+say() { printf 'cinecut-core: %s\n' "$*"; }
+warn() { printf 'cinecut-core: WARNING: %s\n' "$*" >&2; }
 die() {
-  printf 'cinecut: ERROR: %s\n' "$*" >&2
+  printf 'cinecut-core: ERROR: %s\n' "$*" >&2
   exit 1
 }
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -139,8 +141,13 @@ sha256() {
 install_release() {
   target=$(target_triple) || return 1
   base=${CINECUT_RELEASE_URL:-$REPO/releases/latest/download}
-  asset="cinecut-$target.tar.gz"
-  curl -fsSL --retry 2 -o "$tmp/$asset" "$base/$asset" 2>/dev/null </dev/null || return 1
+  # Releases up to 0.6.0 carry the old name; their program is installed under the new one.
+  name=cinecut-core
+  curl -fsSL --retry 2 -o "$tmp/$name-$target.tar.gz" "$base/$name-$target.tar.gz" 2>/dev/null </dev/null || {
+    name=cinecut
+    curl -fsSL --retry 2 -o "$tmp/$name-$target.tar.gz" "$base/$name-$target.tar.gz" 2>/dev/null </dev/null || return 1
+  }
+  asset="$name-$target.tar.gz"
   curl -fsSL --retry 2 -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" </dev/null ||
     die "the release has $asset but no SHA256SUMS"
   want=$(awk -v f="$asset" '$2 == f || $2 == "*" f { print $1 }' "$tmp/SHA256SUMS")
@@ -150,16 +157,16 @@ install_release() {
   # Called as a condition, so `set -e` does not apply here: every step checks itself.
   tar -xzf "$tmp/$asset" -C "$tmp" || die "cannot unpack $asset"
   dir="$HOME/.local/bin"
-  if [ -x "${CARGO_HOME:-$HOME/.cargo}/bin/cinecut" ]; then
+  if [ -x "${CARGO_HOME:-$HOME/.cargo}/bin/cinecut-core" ]; then
     dir="${CARGO_HOME:-$HOME/.cargo}/bin"
   fi
   if ! { mkdir -p "$dir" &&
-    cp "$tmp/cinecut-$target/cinecut" "$dir/.cinecut.new" &&
-    chmod +x "$dir/.cinecut.new" &&
-    mv "$dir/.cinecut.new" "$dir/cinecut"; }; then
+    cp "$tmp/$name-$target/$name" "$dir/.cinecut-core.new" &&
+    chmod +x "$dir/.cinecut-core.new" &&
+    mv "$dir/.cinecut-core.new" "$dir/cinecut-core"; }; then
     die "cannot install the binary into $dir"
   fi
-  bin="$dir/cinecut"
+  bin="$dir/cinecut-core"
   "$bin" --version >/dev/null </dev/null || die "the downloaded binary does not run on this machine"
 }
 
@@ -185,14 +192,41 @@ build_from_source() {
     cargo_cmd="cargo +stable"
   fi
   have cargo || die "cargo is not on PATH after installing Rust"
-  say "building cinecut (release build; the first one takes a few minutes)"
+  say "building cinecut-core (release build; the first one takes a few minutes)"
   if [ -n "${CINECUT_SRC:-}" ]; then
     $cargo_cmd install --locked --force --quiet --path "$CINECUT_SRC/crates/cinecut-cli" </dev/null
   else
     $cargo_cmd install --locked --force --quiet --git "$REPO" --branch master cinecut-cli </dev/null
   fi
-  bin="${CARGO_HOME:-$HOME/.cargo}/bin/cinecut"
+  bin="${CARGO_HOME:-$HOME/.cargo}/bin/cinecut-core"
   [ -x "$bin" ] || die "the build finished but $bin is missing"
+}
+
+# Up to 0.6.0 this program was called `cinecut`. Remove such an install, or an agent would see
+# the engine twice. Only what is recognised as this program is touched: another application may
+# own the name by now.
+retire_old_name() {
+  for dir in "$HOME/.local/bin" "${CARGO_HOME:-$HOME/.cargo}/bin"; do
+    old="$dir/cinecut"
+    [ -x "$old" ] || continue
+    case "$("$old" --version </dev/null 2>/dev/null)" in
+    "cinecut 0."[1-6].*) ;;
+    *) continue ;;
+    esac
+    if have claude && claude mcp get cinecut </dev/null 2>/dev/null | grep -qF "$old"; then
+      claude mcp remove --scope user cinecut </dev/null >/dev/null 2>&1 || true
+    fi
+    if have codex && codex mcp get cinecut </dev/null 2>/dev/null | grep -qF "$old"; then
+      codex mcp remove cinecut </dev/null >/dev/null 2>&1 || true
+    fi
+    rm -f "$old"
+    say "removed the old install 'cinecut' ($old); its name is cinecut-core now"
+  done
+  skill="$HOME/.claude/skills/cinecut"
+  if grep -q 'with Cinecut .*Cine-Pipe' "$skill/SKILL.md" 2>/dev/null; then
+    rm -f "$skill/SKILL.md"
+    rmdir "$skill" 2>/dev/null || true
+  fi
 }
 
 rust_minor() { rustc --version 2>/dev/null | sed -n 's/^rustc 1\.\([0-9][0-9]*\).*/\1/p'; }
@@ -216,11 +250,11 @@ else
   elif apt_install ffmpeg; then
     :
   else
-    warn "could not install FFmpeg here: install FFmpeg 6.0 or newer with ffprobe (for example 'sudo apt-get install ffmpeg' or 'brew install ffmpeg'), then run 'cinecut doctor'"
+    warn "could not install FFmpeg here: install FFmpeg 6.0 or newer with ffprobe (for example 'sudo apt-get install ffmpeg' or 'brew install ffmpeg'), then run 'cinecut-core doctor'"
   fi
 fi
 
-# 2. Cinecut -----------------------------------------------------------------------------
+# 2. Cinecut Core ------------------------------------------------------------------------
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 if [ -z "${CINECUT_SRC:-}" ] && [ "${CINECUT_FROM_SOURCE:-}" != 1 ] && install_release; then
@@ -236,7 +270,7 @@ fi
 media=${CINECUT_MEDIA:-$HOME}
 set_config CINECUT_READ_ROOTS "$media"
 [ -n "${CINECUT_SPEECH:-}" ] && setup_speech "$CINECUT_SPEECH"
-"$bin" doctor </dev/null || warn "'cinecut doctor' reported a problem (see above)"
+"$bin" doctor </dev/null || warn "'cinecut-core doctor' reported a problem (see above)"
 
 # 4. Agents ------------------------------------------------------------------------------
 # The server reads footage from the media folders and writes only where the agent runs.
@@ -250,30 +284,32 @@ IFS=$old_ifs
 agents=""
 if [ "${CINECUT_NO_AGENT:-}" != 1 ]; then
   if have claude; then
-    claude mcp remove --scope user cinecut </dev/null >/dev/null 2>&1 || true
-    if claude mcp add --scope user cinecut -- "$bin" "$@" </dev/null >/dev/null; then
+    claude mcp remove --scope user cinecut-core </dev/null >/dev/null 2>&1 || true
+    if claude mcp add --scope user cinecut-core -- "$bin" "$@" </dev/null >/dev/null; then
       agents="Claude Code"
-      skill="$HOME/.claude/skills/cinecut"
+      skill="$HOME/.claude/skills/cinecut-core"
       mkdir -p "$skill"
       if [ -n "${CINECUT_SRC:-}" ]; then
         cp "$CINECUT_SRC/SKILL.md" "$skill/SKILL.md"
       else
         curl -fsSL "$RAW/SKILL.md" -o "$skill/SKILL.md"
       fi
-      say "Claude Code: MCP server 'cinecut' registered for all projects, skill in $skill"
+      say "Claude Code: MCP server 'cinecut-core' registered for all projects, skill in $skill"
     else
       warn "Claude Code: 'claude mcp add' failed"
     fi
   fi
   if have codex; then
-    codex mcp remove cinecut </dev/null >/dev/null 2>&1 || true
-    if codex mcp add cinecut -- "$bin" "$@" </dev/null >/dev/null; then
+    codex mcp remove cinecut-core </dev/null >/dev/null 2>&1 || true
+    if codex mcp add cinecut-core -- "$bin" "$@" </dev/null >/dev/null; then
       agents="${agents:+$agents and }Codex"
-      say "Codex: MCP server 'cinecut' registered"
+      say "Codex: MCP server 'cinecut-core' registered"
     else
       warn "Codex: 'codex mcp add' failed"
     fi
   fi
+  # 5. The old name ------------------------------------------------------------------------
+  retire_old_name
 fi
 
 echo
@@ -284,10 +320,10 @@ if [ -n "$agents" ]; then
   say "(other places: re-run with CINECUT_MEDIA=/path/one:/path/two)"
 else
   say "done. To use it from an MCP client, add this server to its configuration:"
-  printf '  { "mcpServers": { "cinecut": { "command": "%s", "args": ["mcp", "--read-root", "%s"] } } }\n' "$bin" "$HOME"
-  say "or use the CLI: cinecut --help. Agent instructions: $RAW/SKILL.md"
+  printf '  { "mcpServers": { "cinecut-core": { "command": "%s", "args": ["mcp", "--read-root", "%s"] } } }\n' "$bin" "$HOME"
+  say "or use the CLI: cinecut-core --help. Agent instructions: $RAW/SKILL.md"
 fi
-have cinecut || say "add $(dirname "$bin") to PATH (or open a new terminal) to run 'cinecut' by name"
+have cinecut-core || say "add $(dirname "$bin") to PATH (or open a new terminal) to run 'cinecut-core' by name"
 }
 
 main "$@"

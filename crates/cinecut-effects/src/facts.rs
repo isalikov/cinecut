@@ -2,8 +2,8 @@
 //! sizes, and whether it shows anything, read from the parsed drawings without drawing them;
 //! and the brightness of frames drawn small, for flashes.
 
-use cinecut_core::time::Rate;
 use cinecut_lang::fx::Place;
+use cinecut_model::time::Rate;
 use cinecut_perception::video::Grid;
 use resvg::tiny_skia::{Rect, Transform};
 use resvg::usvg;

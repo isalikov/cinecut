@@ -3,9 +3,9 @@
 use crate::backend::Backend;
 use crate::error::MediaError;
 use crate::process::{self, CancelToken, Limits};
-use cinecut_core::plan::SourcePicture;
-use cinecut_core::project::fnv1a64;
-use cinecut_core::time::{Rate, Time};
+use cinecut_model::plan::SourcePicture;
+use cinecut_model::project::fnv1a64;
+use cinecut_model::time::{Rate, Time};
 use cinecut_perception::audio::{AudioAnalysis, AudioAnalyzer, AudioParams};
 use cinecut_perception::image::Image;
 use cinecut_perception::video::{VideoAnalysis, VideoAnalyzer, VideoParams};
@@ -157,10 +157,10 @@ fn frame_at(
 /// More frames than this, closer together than `DENSE_SPACING` on average, are decoded in
 /// one sequential pass instead of one seek each.
 pub const DENSE_MIN_FRAMES: usize = 8;
-pub const DENSE_SPACING: Time = Time(2 * cinecut_core::time::FLICKS);
+pub const DENSE_SPACING: Time = Time(2 * cinecut_model::time::FLICKS);
 /// Neighbouring picks at least this far apart (longer than a frame at 10 fps or more), so no
 /// two fall on one source frame — a sequential pass would give the second one the next frame.
-pub const DENSE_MIN_GAP: Time = Time(cinecut_core::time::FLICKS / 10);
+pub const DENSE_MIN_GAP: Time = Time(cinecut_model::time::FLICKS / 10);
 
 /// A `select` expression that passes, in order, the first frame at or after each of the
 /// sorted `offsets` (seconds from the seek point).

@@ -1,4 +1,4 @@
-//! `cinecut`: the command-line interface. Every command is a thin wrapper over the same
+//! `cinecut-core`: the command-line interface. Every command is a thin wrapper over the same
 //! `cinecut_engine::Engine` the MCP server uses.
 
 use cinecut_engine::fs::FsPolicy;
@@ -9,28 +9,28 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "cinecut — agent-native headless video editing engine
+const USAGE: &str = "cinecut-core — agent-native headless video editing engine
 
 USAGE:
-  cinecut doctor                                   check FFmpeg version, encoders, filters, cache
-  cinecut spec [topic]                             Cine-Pipe reference (topics: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays, editing, color, effects)
-  cinecut init <project.cinecut> [--fps 30] [--size 1920x1080] [--name NAME]
-  cinecut probe <media>...                         media inventory
-  cinecut scan <media|dir>...                      inventory + shot/black/freeze/audio analysis (cached)
-  cinecut watch <media|project.cinecut> --out FILE [--target ID] [--mode sheet|shots|frames|audio]
+  cinecut-core doctor                              check FFmpeg version, encoders, filters, cache
+  cinecut-core spec [topic]                        Cine-Pipe reference (topics: time, lint, watch, annotations, audio, transitions, speech, titles, subtitles, overlays, editing, color, effects)
+  cinecut-core init <project.cinecut> [--fps 30] [--size 1920x1080] [--name NAME]
+  cinecut-core probe <media>...                    media inventory
+  cinecut-core scan <media|dir>...                 inventory + shot/black/freeze/audio analysis (cached)
+  cinecut-core watch <media|project.cinecut> --out FILE [--target ID] [--mode sheet|shots|frames|audio]
                 [--from T] [--to T] [--n N] [--size PX] [--times T,T,...]
                                                    --times: up to 8 moments per call (frames); for more, a sheet with --n
-  cinecut eval [script.cine|-] [--project P.cinecut] [--no-strict] [--replace] [--preview SHEET.jpg]
+  cinecut-core eval [script.cine|-] [--project P.cinecut] [--no-strict] [--replace] [--preview SHEET.jpg]
                                                    --replace: the script builds the whole edit (assets and
                                                    annotations kept), so re-running it leaves nothing stale
-  cinecut inspect <project.cinecut> [status|assets|asset|timeline|annotations|transcript|proxy|effects|lint|spec|doctor]
+  cinecut-core inspect <project.cinecut> [status|assets|asset|timeline|annotations|transcript|proxy|effects|lint|spec|doctor]
                 [--id ID] [--tag TAG] [--text TEXT] [--from T] [--to T] [--analyze] [--limit N] [--offset N]
                 transcript --id ID --from T --to T --verify   before captioning a line: recognise it six times
                                                    and show which words agree
-  cinecut lint <project.cinecut>                   exits 3 on ERROR findings (`inspect P lint` prints the same and exits 0)
-  cinecut preview <project.cinecut> --out preview.mp4 [--from T] [--to T]
-  cinecut export <project.cinecut> --out final.mp4|edit.otio|edit.edl|edit.fcpxml|subs.srt|subs.vtt [--from T] [--to T]
-  cinecut mcp [--project P.cinecut] [--save-images DIR] [--log FILE]   stdio MCP server
+  cinecut-core lint <project.cinecut>              exits 3 on ERROR findings (`inspect P lint` prints the same and exits 0)
+  cinecut-core preview <project.cinecut> --out preview.mp4 [--from T] [--to T]
+  cinecut-core export <project.cinecut> --out final.mp4|edit.otio|edit.edl|edit.fcpxml|subs.srt|subs.vtt [--from T] [--to T]
+  cinecut-core mcp [--project P.cinecut] [--save-images DIR] [--log FILE]   stdio MCP server
 
 GLOBAL OPTIONS:
   --root DIR      allowed filesystem root, read and write (repeatable; also $CINECUT_ROOTS, a path list;
@@ -151,7 +151,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if matches!(cmd.as_str(), "--version" | "-V" | "version") {
-        println!("cinecut {}", env!("CARGO_PKG_VERSION"));
+        println!("cinecut-core {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
     // Global options may come before or after the command: the command is the first word.

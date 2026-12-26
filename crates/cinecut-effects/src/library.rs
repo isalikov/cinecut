@@ -3,9 +3,9 @@
 
 use crate::image;
 use crate::limits;
-use cinecut_core::fx::{ImageFile, LutFile};
-use cinecut_core::text::{FontFile, Weight};
 use cinecut_lang::fx::{TextMeasure, font_ref, image_ref};
+use cinecut_model::fx::{ImageFile, LutFile};
+use cinecut_model::text::{FontFile, Weight};
 use cinecut_perception::look::{Cube, parse_cube};
 use resvg::usvg;
 use std::collections::HashMap;

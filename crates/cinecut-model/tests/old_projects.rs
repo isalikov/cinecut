@@ -7,8 +7,8 @@
 //! Never record these again to make a test pass: undo histories and caches of existing projects
 //! are found by the content id.
 
-use cinecut_core::project::fnv1a64;
-use cinecut_core::{Project, edl, fcpxml, otio, plan, validate};
+use cinecut_model::project::fnv1a64;
+use cinecut_model::{Project, edl, fcpxml, otio, plan, validate};
 
 const FILM: &str = include_str!("data/film-0.5.0.cinecut");
 

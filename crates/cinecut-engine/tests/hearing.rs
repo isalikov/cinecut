@@ -9,12 +9,12 @@
 
 mod common;
 
-use cinecut_core::hearing::Pass;
-use cinecut_core::time::Time;
-use cinecut_core::transcript::{TRANSCRIPT_VERSION, Transcript, Word};
 use cinecut_engine::fs::FsPolicy;
 use cinecut_engine::{Config, Engine, EvalOpts, InspectReq, Reply};
 use cinecut_media::{CancelToken, MediaError, Transcriber};
+use cinecut_model::hearing::Pass;
+use cinecut_model::time::Time;
+use cinecut_model::transcript::{TRANSCRIPT_VERSION, Transcript, Word};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;

@@ -10,14 +10,14 @@
 //! transparent.
 
 use crate::{Engine, ImageOut, Reply};
-use cinecut_core::plan::{
-    Paint, SourcePicture, clip_alone, effect_paint, paint_of, source_picture,
-};
-use cinecut_core::project::{Clip, Item, PlacedKind, Project, overlay_track_number};
-use cinecut_core::time::{Rate, Speed, Time};
 use cinecut_media::decode::{self, fit_size};
 use cinecut_media::painted::{Rect, frame_len};
 use cinecut_media::{CancelToken, Painters, Picture};
+use cinecut_model::plan::{
+    Paint, SourcePicture, clip_alone, effect_paint, paint_of, source_picture,
+};
+use cinecut_model::project::{Clip, Item, PlacedKind, Project, overlay_track_number};
+use cinecut_model::time::{Rate, Speed, Time};
 use cinecut_perception::encode::{self, Format};
 use cinecut_perception::image::{ACCENT, Image};
 use cinecut_perception::sheet::{Tile, auto_cols, contact_sheet};

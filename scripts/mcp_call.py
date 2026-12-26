@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Minimal MCP stdio client for Cinecut (standard library only).
 
-Spawns `cinecut mcp`, performs the initialize handshake, runs one or more tool calls, prints
+Spawns `cinecut-core mcp`, performs the initialize handshake, runs one or more tool calls, prints
 each text result, saves every image content block to --images, and appends a transcript
 line per call to --transcript. Used for the agent demo and for manual exploration.
 
-    scripts/mcp_call.py --bin target/release/cinecut --root demo --project demo/edit.cinecut \
+    scripts/mcp_call.py --bin target/release/cinecut-core --root demo --project demo/edit.cinecut \
         --images demo/out/img '{"tool":"watch","args":{"target":"alpha","n":12}}'
 """
 import argparse
@@ -19,7 +19,7 @@ import time
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--bin", default="target/release/cinecut")
+    ap.add_argument("--bin", default="target/release/cinecut-core")
     ap.add_argument("--root", required=True)
     ap.add_argument("--project")
     ap.add_argument("--images", default=None, help="directory for returned images")

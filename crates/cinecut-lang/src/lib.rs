@@ -15,7 +15,7 @@ pub mod parser;
 pub use error::LangError;
 pub use eval::{Host, Outcome, TextFile, is_assignable};
 
-use cinecut_core::Project;
+use cinecut_model::Project;
 
 /// Parse and evaluate `src` against `base`. Errors are rendered with line, column and a caret.
 pub fn eval_source(base: &Project, src: &str, host: &mut dyn Host) -> Result<Outcome, String> {
@@ -25,8 +25,8 @@ pub fn eval_source(base: &Project, src: &str, host: &mut dyn Host) -> Result<Out
 
 /// Parse a time argument as used by tools and the CLI: `12.4s`, `500ms`, `48f` (frames at
 /// `fps`), `1.5min`, `01:15.5` / `1:02:03.5`, or a bare number of seconds.
-pub fn parse_time(text: &str, fps: cinecut_core::Rate) -> Result<cinecut_core::Time, String> {
-    use cinecut_core::Time;
+pub fn parse_time(text: &str, fps: cinecut_model::Rate) -> Result<cinecut_model::Time, String> {
+    use cinecut_model::Time;
     let t = text.trim();
     if t.contains(':') {
         return eval::parse_clock(t);
@@ -38,7 +38,7 @@ pub fn parse_time(text: &str, fps: cinecut_core::Rate) -> Result<cinecut_core::T
     match unit.trim().to_ascii_lowercase().as_str() {
         "" | "s" => secs(num),
         "ms" => Ok(Time(
-            cinecut_core::time::div_round(secs(num)?.0 as i128, 1000) as i64,
+            cinecut_model::time::div_round(secs(num)?.0 as i128, 1000) as i64,
         )),
         "min" | "m" => secs(num)?
             .0
@@ -55,7 +55,7 @@ pub fn parse_time(text: &str, fps: cinecut_core::Rate) -> Result<cinecut_core::T
     }
 }
 
-/// Compact language reference (shown in the MCP `eval` tool description and `cinecut spec`).
+/// Compact language reference (shown in the MCP `eval` tool description and `cinecut-core spec`).
 pub const SPEC: &str = r#"One statement per line; # comments; a leading | continues a line.
 Time: 2.5s 500ms 48f (frames) 1.5min 01:15.5; bare numbers = seconds; ranges [from,to).
 a = load("a.mp4")   import (read-only)
@@ -177,7 +177,7 @@ const TOPIC_LINT: &str = r#"Lint codes (ERROR blocks strict eval; WARN/INFO neve
 ERROR: BAD_RANGE OUT_OF_RANGE TOO_SHORT MISSING_ASSET MISSING_MEDIA SOURCE_CHANGED UNKNOWN_CLIP BAD_GAP BAD_FADE BAD_GAIN BAD_SPEED BAD_KEYS NO_VIDEO NO_AUDIO_STREAM AUDIO_OVERLAP BAD_PLACEMENT BAD_ITEM BAD_TRACK BAD_TRANSFORM VIDEO_OVERLAP BAD_TRANSITION TRANSITION_TOO_LONG BAD_TITLE UNKNOWN_TITLE BAD_SUBTITLES BAD_MARKER BAD_SEQUENCE UNKNOWN_SEQUENCE HDR_UNSUPPORTED BAD_GRADE MISSING_LUT LUT_CHANGED MISSING_FONT MISSING_IMAGE BAD_EFFECT EFFECT_UNKNOWN TOO_MANY_EFFECTS TOO_MANY_DRAWINGS RENDER_TOO_COMPLEX BAD_LOUDNESS BAD_SIZE BAD_FPS BAD_SAMPLE_RATE TOO_MANY_ITEMS TOO_MANY_ASSETS
 WARN: SHORT_CLIP (below min_clip) BLACK_FRAMES FROZEN_FRAMES BLURRY_SHOT AUDIO_CLIPPING LOUD_AUDIO QUIET_AUDIO LOUDNESS_OFF_TARGET CUT_IN_SPEECH TEXT_OUTSIDE_SAFE_AREA TEXT_TOO_SMALL TEXT_MISSING_GLYPHS FONT_CHANGED IMAGE_CHANGED EFFECT_EMPTY FLASHING SUBTITLE_OVERFLOW SUBTITLE_UNCONFIRMED OVERLAY_OUTSIDE_FRAME ANCHOR_LOST TEXT_HEAVY (titles and burned subtitles over 30% of a film of 1 min or more)
 INFO: NO_AUDIO RATE_CONVERSION VFR_SOURCE LETTERBOX GAP EMPTY_TIMELINE AUDIO_PAST_END TITLE_PAST_END VIDEO_PAST_END MARKER_PAST_END HDR_TONEMAPPED SUBTITLE_UNCHECKED
-Analysis-based checks (BLACK_FRAMES, FROZEN_FRAMES, BLURRY_SHOT, AUDIO_CLIPPING, LOUD_AUDIO, QUIET_AUDIO) run only for assets that have been analyzed (watch mode="shots" or `cinecut scan`); CUT_IN_SPEECH only for transcribed ones (inspect q=transcript).
+Analysis-based checks (BLACK_FRAMES, FROZEN_FRAMES, BLURRY_SHOT, AUDIO_CLIPPING, LOUD_AUDIO, QUIET_AUDIO) run only for assets that have been analyzed (watch mode="shots" or `cinecut-core scan`); CUT_IN_SPEECH only for transcribed ones (inspect q=transcript).
 Drawings and effects: TEXT_TOO_SMALL and TEXT_OUTSIDE_SAFE_AREA also judge texts in drawings, at about 5 frames a second (at most 39 a clip), placed by the overlay's transform; a text is outside when it leaves the 90% area in more than half of the frames that show it, and its size is the one it shows longest. EFFECT_EMPTY: a drawing that shows nothing, or an effect that shows nothing or only its picture unchanged, in every frame checked (with the box of what lies outside the frame). BAD_EFFECT also: a frame lint checks cannot be drawn though eval's first, middle and last could; strict eval refuses it when the frame is one lint reads for texts (also on every eval), and a frame found only while drawing for flashes stops an export before writing. FLASHING: only in inspect q=lint and before an export, never on eval; more than 3 flashes a second over a tenth of the frame (WCAG 2.3.1), judged over neutral grey: the footage, what lies under an overlay and red flashes are not judged. The same problem of one effect's definition on several clips is one finding, at the first clip, naming the others ("also on 5 more clips: …").
 SUBTITLE_UNCONFIRMED: a cue has words that a speech check (inspect q=transcript verify=true) of the V1 sound under it does not confirm; it names them and what the passes heard; re-checking another range does not clear it, unless the word was at the edge of the checked range. SUBTITLE_UNCHECKED: burned transcript cues with words that no check covers, with the call to make. The line "subtitles: N of M cues compared with speech checks" above the findings says how many were compared. Lint never runs a check itself.
 Each finding names the object and its timeline range; fix it with trim/remove/volume or suppress it with lint_policy(ignore=[...])."#;

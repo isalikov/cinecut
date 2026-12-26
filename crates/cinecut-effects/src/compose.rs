@@ -18,10 +18,10 @@ use crate::facts::{self, Facts, Shows, sample_frames};
 use crate::library::Library;
 use crate::paint::{Canvas, Fit, Looks, Stack, fault};
 use crate::yuv::{self, Planes, Rect, Touched};
-use cinecut_core::effect::{DrawingSource, EffectDef};
-use cinecut_core::plan::Paint;
-use cinecut_core::time::{Rate, Time};
 use cinecut_lang::fx::{Bound, Effect, Files, FxError, Layer, Place, Stage};
+use cinecut_model::effect::{DrawingSource, EffectDef};
+use cinecut_model::plan::Paint;
+use cinecut_model::time::{Rate, Time};
 use cinecut_perception::video::Grid;
 use resvg::tiny_skia::Transform;
 use std::collections::BTreeMap;
@@ -91,9 +91,9 @@ struct Source {
     bound: Bound,
     stack: Stack,
     src_in: Time,
-    speed: cinecut_core::time::Speed,
+    speed: cinecut_model::time::Speed,
     /// The `Paint`'s look, for a drawn source with effects (footage gets it from FFmpeg).
-    look: Option<cinecut_core::look::Look>,
+    look: Option<cinecut_model::look::Look>,
 }
 
 /// An effect on the clip: its clock is `offset + k / fps` at clip frame `k`.
@@ -592,8 +592,8 @@ fn clip_rect(x: i64, y: i64, w: u32, h: u32, size: (u32, u32)) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cinecut_core::effect::Drawing;
-    use cinecut_core::time::Speed;
+    use cinecut_model::effect::Drawing;
+    use cinecut_model::time::Speed;
 
     fn drawn(svg: &str) -> Paint {
         Paint {

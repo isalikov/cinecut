@@ -52,9 +52,9 @@ jobs:
         run: |
           mkdir -p dist
           for t in ${TARGETS//,/ }; do
-            name="cinecut-$t"
+            name="cinecut-core-$t"
             mkdir -p "dist/$name"
-            exe="target/$t/release/cinecut"
+            exe="target/$t/release/cinecut-core"
             [ -f "$exe.exe" ] && exe="$exe.exe"
             cp "$exe" LICENSE README.md "dist/$name/"
             if [ "$RUNNER_OS" = Windows ]; then
@@ -67,17 +67,17 @@ jobs:
       - name: Smoke test
         shell: bash
         run: |
-          dir=dist/cinecut-${{ matrix.native }}
-          "$dir"/cinecut* --version
-          "$dir"/cinecut* spec time | head -n 1
+          dir=dist/cinecut-core-${{ matrix.native }}
+          "$dir"/cinecut-core* --version
+          "$dir"/cinecut-core* spec time | head -n 1
       - name: Architectures (macOS)
         if: runner.os == 'macOS'
         run: |
-          lipo -archs dist/cinecut-x86_64-apple-darwin/cinecut | grep -qx x86_64
-          lipo -archs dist/cinecut-aarch64-apple-darwin/cinecut | grep -qx arm64
+          lipo -archs dist/cinecut-core-x86_64-apple-darwin/cinecut-core | grep -qx x86_64
+          lipo -archs dist/cinecut-core-aarch64-apple-darwin/cinecut-core | grep -qx arm64
       - uses: actions/upload-artifact@v4
         with:
-          name: cinecut-${{ matrix.os }}
+          name: cinecut-core-${{ matrix.os }}
           path: |
             dist/*.tar.gz
             dist/*.zip
@@ -96,7 +96,7 @@ jobs:
           path: dist
           merge-multiple: true
       - name: Checksums
-        run: cd dist && sha256sum cinecut-* > SHA256SUMS && cat SHA256SUMS
+        run: cd dist && sha256sum cinecut-core-* > SHA256SUMS && cat SHA256SUMS
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -109,4 +109,4 @@ jobs:
             notes=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/${ref#* }" --jq .message)
           fi
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
-            --title "Cinecut $GITHUB_REF_NAME" --verify-tag --notes "$notes" --generate-notes
+            --title "Cinecut Core $GITHUB_REF_NAME" --verify-tag --notes "$notes" --generate-notes

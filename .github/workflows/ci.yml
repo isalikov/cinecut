@@ -41,8 +41,8 @@ jobs:
       - run: cargo build --release --locked
       - name: Smoke test the binary
         run: |
-          ./target/release/cinecut doctor
-          ./target/release/cinecut spec | head -3
+          ./target/release/cinecut-core doctor
+          ./target/release/cinecut-core spec | head -3
 
   minimum-rust:
     # The version that Cargo.toml, README and install.sh promise is enough to build from source.

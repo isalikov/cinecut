@@ -3,12 +3,12 @@
 //! fingerprint and the model), like analysis; it is never part of the project.
 
 use crate::{Engine, InspectReq, Reply, page, watch};
-use cinecut_core::project::PlacedKind;
-use cinecut_core::time::Time;
-use cinecut_core::transcript::{
+use cinecut_media::{CancelToken, Transcriber};
+use cinecut_model::project::PlacedKind;
+use cinecut_model::time::Time;
+use cinecut_model::transcript::{
     MIN_SKIPPED_SILENCE, SPEECH_PAD, Transcript, Word, find_phrase, speech_regions,
 };
-use cinecut_media::{CancelToken, Transcriber};
 use cinecut_perception::audio::AudioAnalysis;
 use serde_json::json;
 use std::path::Path;
@@ -46,7 +46,7 @@ pub fn over_background(a: &AudioAnalysis, words: &[&Word]) -> Option<f32> {
         }
     }
     let (first, last) = (words.first()?, words.last()?);
-    let around = Time(10 * cinecut_core::time::FLICKS);
+    let around = Time(10 * cinecut_model::time::FLICKS);
     let (lo, hi) = (
         idx(first.start.saturating_sub(around)),
         idx(last.end.saturating_add(around)).min(n),

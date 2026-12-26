@@ -3,7 +3,7 @@
 //! (`perception::look::bake`, `interp=tetrahedral`), so a drawn source and a film clip with the
 //! same look agree within 1.
 
-use cinecut_core::look::Grade;
+use cinecut_model::look::Grade;
 use cinecut_perception::look::{BAKE_SIZE, Cube, look_rgb};
 
 const N: usize = BAKE_SIZE;

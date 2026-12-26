@@ -6,10 +6,10 @@
     reason = "integration-test helpers fail loudly by design"
 )]
 
-use cinecut_core::effect::{Drawing, DrawingSource, EffectDef, EffectUse};
-use cinecut_core::plan::{Paint, PaintInput, SourcePicture};
-use cinecut_core::time::{Rate, Speed, Time};
 use cinecut_effects::{Composer, Facts, Library, Part, Shows};
+use cinecut_model::effect::{Drawing, DrawingSource, EffectDef, EffectUse};
+use cinecut_model::plan::{Paint, PaintInput, SourcePicture};
+use cinecut_model::time::{Rate, Speed, Time};
 use cinecut_perception::video::flashes;
 use std::collections::BTreeMap;
 use std::sync::Arc;

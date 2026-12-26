@@ -1,7 +1,7 @@
 //! Fonts of titles and subtitles: the bundled one, or a face read from a font file. A font
 //! that cannot be read is an error, never replaced by another.
 
-use cinecut_core::text::{FaceChoice, TextStyle};
+use cinecut_model::text::{FaceChoice, TextStyle};
 use cinecut_perception::text::Font;
 use std::collections::BTreeMap;
 use std::path::Path;

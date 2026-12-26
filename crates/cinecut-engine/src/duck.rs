@@ -1,18 +1,18 @@
 //! Ducking at render time: where V1 is heard, from transcripts or measured sound, turned into
-//! the volume keys of the beds that duck (`cinecut_core::duck`).
+//! the volume keys of the beds that duck (`cinecut_model::duck`).
 
 use crate::Engine;
-use cinecut_core::Project;
-use cinecut_core::duck::{duck_keys, merge};
-use cinecut_core::plan::RenderPlan;
-use cinecut_core::project::PlacedKind;
-use cinecut_core::time::Time;
-use cinecut_core::transcript::speech_regions;
 use cinecut_media::CancelToken;
+use cinecut_model::Project;
+use cinecut_model::duck::{duck_keys, merge};
+use cinecut_model::plan::RenderPlan;
+use cinecut_model::project::PlacedKind;
+use cinecut_model::time::Time;
+use cinecut_model::transcript::speech_regions;
 use std::collections::BTreeMap;
 
 /// Pauses between words shorter than this keep the bed down.
-const WORD_GAP: Time = Time(cinecut_core::time::FLICKS / 2);
+const WORD_GAP: Time = Time(cinecut_model::time::FLICKS / 2);
 
 impl Engine {
     /// Timeline ranges where V1 is heard: the words of a clip's source when it is transcribed,
@@ -75,7 +75,7 @@ impl Engine {
         plans: &mut [&mut RenderPlan],
         cancel: &CancelToken,
     ) -> Result<(), String> {
-        let beds: BTreeMap<String, (cinecut_core::duck::Duck, Time, Time)> = p
+        let beds: BTreeMap<String, (cinecut_model::duck::Duck, Time, Time)> = p
             .audio_layout()
             .into_iter()
             .filter_map(|x| {

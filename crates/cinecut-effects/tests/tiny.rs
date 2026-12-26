@@ -7,9 +7,9 @@
     reason = "integration-test helpers fail loudly by design"
 )]
 
-use cinecut_core::fx::ImageFile;
 use cinecut_effects::{Canvas, Library, draw};
 use cinecut_lang::fx::{Drawn, image_ref};
+use cinecut_model::fx::ImageFile;
 
 const NS: &str = r#"xmlns="http://www.w3.org/2000/svg""#;
 /// The frame: a drawing's units.

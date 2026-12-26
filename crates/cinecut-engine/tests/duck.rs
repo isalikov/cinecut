@@ -9,11 +9,11 @@
 
 mod common;
 
-use cinecut_core::Time;
-use cinecut_core::transcript::{TRANSCRIPT_VERSION, Transcript, Word};
 use cinecut_engine::fs::FsPolicy;
 use cinecut_engine::{Config, Engine, EvalOpts, ExportReq, InspectReq};
 use cinecut_media::{CancelToken, MediaError, Transcriber};
+use cinecut_model::Time;
+use cinecut_model::transcript::{TRANSCRIPT_VERSION, Transcript, Word};
 use serde_json::json;
 use std::path::Path;
 

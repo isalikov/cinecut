@@ -414,12 +414,12 @@ fn the_example_of_the_project_format_is_what_the_engine_writes() {
     // made again, and the footage (encoded here by the FFmpeg at hand) taken from the document.
     let file = std::fs::read_to_string(dir.join("edit.cinecut")).unwrap();
     let file = file.replace(dir.to_str().unwrap(), "/abs/demo");
-    let mut p = cinecut_core::Project::from_json(&file).unwrap();
+    let mut p = cinecut_model::Project::from_json(&file).unwrap();
     let settings = p.settings.clone();
     for a in p.assets.values_mut() {
         if let Some(d) = a.drawing.as_deref() {
             let made =
-                cinecut_core::project::Asset::drawn("", d.clone(), a.media.duration, &settings);
+                cinecut_model::project::Asset::drawn("", d.clone(), a.media.duration, &settings);
             a.fingerprint = made.fingerprint;
         }
     }

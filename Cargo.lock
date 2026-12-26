@@ -90,20 +90,12 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 name = "cinecut-cli"
 version = "0.6.0"
 dependencies = [
- "cinecut-core",
  "cinecut-engine",
  "cinecut-lang",
  "cinecut-mcp",
  "cinecut-media",
+ "cinecut-model",
  "cinecut-perception",
- "serde_json",
-]
-
-[[package]]
-name = "cinecut-core"
-version = "0.6.0"
-dependencies = [
- "serde",
  "serde_json",
 ]
 
@@ -111,8 +103,8 @@ dependencies = [
 name = "cinecut-effects"
 version = "0.6.0"
 dependencies = [
- "cinecut-core",
  "cinecut-lang",
+ "cinecut-model",
  "cinecut-perception",
  "log",
  "png",
@@ -127,10 +119,10 @@ dependencies = [
 name = "cinecut-engine"
 version = "0.6.0"
 dependencies = [
- "cinecut-core",
  "cinecut-effects",
  "cinecut-lang",
  "cinecut-media",
+ "cinecut-model",
  "cinecut-perception",
  "serde",
  "serde_json",
@@ -140,7 +132,7 @@ dependencies = [
 name = "cinecut-lang"
 version = "0.6.0"
 dependencies = [
- "cinecut-core",
+ "cinecut-model",
  "libm",
 ]
 
@@ -159,8 +151,16 @@ dependencies = [
 name = "cinecut-media"
 version = "0.6.0"
 dependencies = [
- "cinecut-core",
+ "cinecut-model",
  "cinecut-perception",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "cinecut-model"
+version = "0.6.0"
+dependencies = [
  "serde",
  "serde_json",
 ]
@@ -170,7 +170,7 @@ name = "cinecut-perception"
 version = "0.6.0"
 dependencies = [
  "ab_glyph",
- "cinecut-core",
+ "cinecut-model",
  "jpeg-encoder",
  "miniz_oxide 0.9.1",
  "serde",

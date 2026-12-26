@@ -19,16 +19,16 @@ use crate::error::MediaError;
 use crate::painted::{self, At, NoPainters, PaintedFiles, Painters};
 use crate::probe;
 use crate::process::{self, CancelToken, Limits};
-use cinecut_core::plan::{PlannedOverlay, RenderPlan, Segment, SegmentSource, SourcePicture};
-use cinecut_core::project::{Curve, Ease, Key, PosKey};
-use cinecut_core::time::{Speed, Time};
+use cinecut_model::plan::{PlannedOverlay, RenderPlan, Segment, SegmentSource, SourcePicture};
+use cinecut_model::project::{Curve, Ease, Key, PosKey};
+use cinecut_model::time::{Speed, Time};
 use cinecut_perception::audio::{AudioAnalysis, AudioAnalyzer, AudioParams};
 use serde::Serialize;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-pub use cinecut_core::plan::MAX_RENDER_INPUTS;
+pub use cinecut_model::plan::MAX_RENDER_INPUTS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -256,7 +256,7 @@ pub fn bake_looks(plans: &[RenderPlan], dir: &Path) -> Result<LookFiles, MediaEr
 /// 16-bit RGB with the BT.709 matrix, `lut3d`, back to limited-range BT.709 YUV. `alpha` keeps
 /// an alpha plane through the LUT.
 pub(crate) fn look_filter(
-    look: Option<&cinecut_core::look::Look>,
+    look: Option<&cinecut_model::look::Look>,
     files: &LookFiles,
     alpha: bool,
 ) -> Result<String, MediaError> {
@@ -322,7 +322,7 @@ fn num(v: f64) -> String {
 
 /// A piecewise FFmpeg expression of `var` (seconds) through `(seconds, value, curve)` points,
 /// each point's curve to the next, held before the first and after the last point — the same
-/// curve as `cinecut_core::project::key_value`.
+/// curve as `cinecut_model::project::key_value`.
 fn piecewise(points: &[(f64, f64, Curve)], var: &str) -> String {
     let (Some(first), Some(last)) = (points.first(), points.last()) else {
         return "0".into();
@@ -1477,7 +1477,7 @@ impl PartCache {
                 if let Ok(bytes) = std::fs::read(e.path()) {
                     swaps.push((
                         e.path().display().to_string(),
-                        format!("#{:016x}", cinecut_core::project::fnv1a64(&bytes)),
+                        format!("#{:016x}", cinecut_model::project::fnv1a64(&bytes)),
                     ));
                 }
             }
@@ -1507,7 +1507,7 @@ impl PartCache {
             data.push_str(&a);
             data.push('\n');
         }
-        let h = |salt: &str| cinecut_core::project::fnv1a64(format!("{salt}{data}").as_bytes());
+        let h = |salt: &str| cinecut_model::project::fnv1a64(format!("{salt}{data}").as_bytes());
         format!("{:016x}{:016x}", h(""), h("second half "))
     }
 
@@ -1592,7 +1592,7 @@ fn delay_probes(lengths: &[i64]) -> Vec<usize> {
 fn uneven_delay(
     backend: &Backend,
     files: &[PathBuf],
-    fps: cinecut_core::time::Rate,
+    fps: cinecut_model::time::Rate,
     cancel: &CancelToken,
 ) -> Result<Option<i64>, MediaError> {
     if files.len() < 2 {
@@ -2078,8 +2078,8 @@ mod tests {
         assert!(g.ends_with(tag) || !g.contains("[vout]"), "{g}");
         g.trim_end_matches(tag).to_string()
     }
-    use cinecut_core::plan::Segment;
-    use cinecut_core::time::Rate;
+    use cinecut_model::plan::Segment;
+    use cinecut_model::time::Rate;
 
     fn plan() -> RenderPlan {
         let fps = Rate::fps(30);
@@ -2113,7 +2113,7 @@ mod tests {
                     mute: false,
                     dissolve_in: 0,
                     dissolve_in_samples: 0,
-                    transition: cinecut_core::project::TransitionKind::Dissolve,
+                    transition: cinecut_model::project::TransitionKind::Dissolve,
                     speed: Speed::ONE,
                     skip: 0,
                     skip_samples: 0,
@@ -2135,7 +2135,7 @@ mod tests {
                     mute: false,
                     dissolve_in: 0,
                     dissolve_in_samples: 0,
-                    transition: cinecut_core::project::TransitionKind::Dissolve,
+                    transition: cinecut_model::project::TransitionKind::Dissolve,
                     speed: Speed::ONE,
                     skip: 0,
                     skip_samples: 0,
@@ -2193,7 +2193,7 @@ mod tests {
 
     #[test]
     fn audio_layers_are_delayed_faded_and_mixed() {
-        use cinecut_core::plan::AudioLayer;
+        use cinecut_model::plan::AudioLayer;
         let mut p = plan();
         p.audio_layers = vec![
             AudioLayer {
@@ -2321,7 +2321,7 @@ mod tests {
     #[test]
     fn master_gain_and_limiter_end_the_mix() {
         let mut p = plan();
-        p.master = Some(cinecut_core::plan::Master {
+        p.master = Some(cinecut_model::plan::Master {
             gain_db: 7.5,
             limit_db: -1.0,
         });
@@ -2337,7 +2337,7 @@ mod tests {
     #[test]
     fn mix_measurement_builds_sound_only() {
         let mut p = plan();
-        p.master = Some(cinecut_core::plan::Master {
+        p.master = Some(cinecut_model::plan::Master {
             gain_db: 7.5,
             limit_db: -1.0,
         });
@@ -2365,9 +2365,9 @@ mod tests {
 
     #[test]
     fn titles_overlay_the_joined_picture() {
-        use cinecut_core::plan::PlannedTitle;
-        use cinecut_core::project::TitlePos;
-        use cinecut_core::text::TextStyle;
+        use cinecut_model::plan::PlannedTitle;
+        use cinecut_model::project::TitlePos;
+        use cinecut_model::text::TextStyle;
         let mut p = plan();
         let t = |offset, head, frames| PlannedTitle {
             id: "t".into(),
@@ -2427,9 +2427,9 @@ mod tests {
 
     #[test]
     fn overlays_are_cropped_scaled_faded_and_drawn_before_titles() {
-        use cinecut_core::plan::{PlannedOverlay, PlannedTitle};
-        use cinecut_core::project::{TitlePos, Transform};
-        use cinecut_core::text::TextStyle;
+        use cinecut_model::plan::{PlannedOverlay, PlannedTitle};
+        use cinecut_model::project::{TitlePos, Transform};
+        use cinecut_model::text::TextStyle;
         let mut p = plan();
         let o = |head, frames, offset, fade_in, fade_out| PlannedOverlay {
             track: "V2".into(),
@@ -2584,7 +2584,7 @@ mod tests {
 
     #[test]
     fn keyframes_become_piecewise_linear_expressions() {
-        use cinecut_core::project::{Key, Keys, PosKey};
+        use cinecut_model::project::{Key, Keys, PosKey};
         let k = |at: i64, v: f64| Key::new(Time::from_millis(at), v);
         assert_eq!(piecewise(&key_points(&[k(500, 0.4)]), "t"), "0.400000");
         assert_eq!(
@@ -2600,8 +2600,8 @@ mod tests {
         assert!(g.contains(",asetnsamples=n=256:p=0,volume=volume='pow(10,(if(lt((t+0.500000),0.000000),-20.000000,"), "{g}");
         assert!(!g.contains("volume=-6.000dB"), "keys replace the gain: {g}");
         // Animated scale, position and opacity on an overlay shown from item frame 10.
-        use cinecut_core::plan::PlannedOverlay;
-        use cinecut_core::project::Transform;
+        use cinecut_model::plan::PlannedOverlay;
+        use cinecut_model::project::Transform;
         p.overlays = vec![PlannedOverlay {
             track: "V2".into(),
             clip: "pip".into(),

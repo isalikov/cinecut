@@ -35,7 +35,7 @@ Tracks: the first track is always `V1` (`kind: "video"`, magnetic `clip`/`gap` i
 
 A project with at least one effect definition, drawn asset or clip with effects is written as version 2; any other project is written as version 1, byte for byte as 0.5.0 wrote it. The version is worked out again at every write, so a project whose last drawing and definition are gone (`eval replace=true` with a script that has none) is written as version 1 again. This build reads both; a version 1 file keeps its bytes and its content id.
 
-Cinecut 0.5.0 refuses a version 2 file instead of rendering it without its drawings and effects, and leaves it untouched: the CLI prints `project format version 2 is newer than this build supports (1)` and exits with status 1, `cinecut mcp --project` stops at start with that line on stderr, and `tx action=open` answers `ERR project format version 2 is newer than this build supports (1)`.
+Cinecut 0.5.0 refuses a version 2 file instead of rendering it without its drawings and effects, and leaves it untouched: the CLI prints `project format version 2 is newer than this build supports (1)` and exits with status 1, `cinecut-core mcp --project` stops at start with that line on stderr, and `tx action=open` answers `ERR project format version 2 is newer than this build supports (1)`.
 
 The engine wrote this file for the script below, run in `/abs/demo` next to `talk.mp4`, `logo.png`, `Brand.ttf`, `warm.cube` and the drawing files `card.svg` and `badge.svg`, whose texts the file keeps:
 

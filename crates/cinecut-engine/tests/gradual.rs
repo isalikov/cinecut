@@ -229,10 +229,10 @@ fn hardware_decode_gives_the_same_analysis_or_falls_back() {
     let b = e.backend().unwrap();
     let c = CancelToken::new();
     let file = dir.join("deep.mp4");
-    let rate = cinecut_core::Rate::fps(30);
-    let d = cinecut_core::Time::from_secs(2);
+    let rate = cinecut_model::Rate::fps(30);
+    let d = cinecut_model::Time::from_secs(2);
     let run = |hw| {
-        cinecut_media::decode::analyze_video(b, &file, cinecut_core::Time::ZERO, d, rate, hw, &c)
+        cinecut_media::decode::analyze_video(b, &file, cinecut_model::Time::ZERO, d, rate, hw, &c)
             .unwrap()
     };
     let sw = run(None);

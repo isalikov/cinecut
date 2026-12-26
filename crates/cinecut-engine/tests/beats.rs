@@ -8,10 +8,10 @@
 
 mod common;
 
-use cinecut_core::Time;
 use cinecut_engine::fs::FsPolicy;
 use cinecut_engine::{Config, Engine, EvalOpts, InspectReq};
 use cinecut_media::CancelToken;
+use cinecut_model::Time;
 use std::process::Command;
 
 #[test]

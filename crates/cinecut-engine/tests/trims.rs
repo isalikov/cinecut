@@ -9,11 +9,11 @@
 
 mod common;
 
-use cinecut_core::Rate;
 use cinecut_engine::fs::FsPolicy;
 use cinecut_engine::{Config, Engine, EvalOpts, ExportReq};
 use cinecut_media::CancelToken;
 use cinecut_media::decode::extract_frame;
+use cinecut_model::Rate;
 use std::path::Path;
 
 fn engine(dir: &Path) -> Engine {
@@ -213,9 +213,9 @@ fn dense_sheets_decode_in_one_pass_with_the_same_frames() {
     let c = CancelToken::new();
     // 12 picks 0.3 s apart (one sequential pass), unsorted, between frames: the same frames
     // as one seek each, in the order asked.
-    let times: Vec<cinecut_core::Time> = (0..12)
+    let times: Vec<cinecut_model::Time> = (0..12)
         .rev()
-        .map(|i| cinecut_core::Time::from_millis(110 + 300 * i))
+        .map(|i| cinecut_model::Time::from_millis(110 + 300 * i))
         .collect();
     let dense =
         cinecut_media::decode::extract_frames(e.backend().unwrap(), &file, &times, 160, 90, &c);
@@ -248,8 +248,8 @@ fn dense_sheets_decode_in_one_pass_with_the_same_frames() {
         "first frame at or after 0.11 s"
     );
     // Picks closer than 0.1 s take one seek each and may share a frame.
-    let close: Vec<cinecut_core::Time> = (0..10)
-        .map(|i| cinecut_core::Time::from_millis(500 + 10 * i))
+    let close: Vec<cinecut_model::Time> = (0..10)
+        .map(|i| cinecut_model::Time::from_millis(500 + 10 * i))
         .collect();
     let got =
         cinecut_media::decode::extract_frames(e.backend().unwrap(), &file, &close, 160, 90, &c);

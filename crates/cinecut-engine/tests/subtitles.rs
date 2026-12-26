@@ -8,15 +8,15 @@
 
 mod common;
 
-use cinecut_core::Rate;
-use cinecut_core::project::TitlePos;
-use cinecut_core::text::{TextStyle, Weight};
-use cinecut_core::time::Time;
-use cinecut_core::transcript::{TRANSCRIPT_VERSION, Transcript, Word};
 use cinecut_engine::fs::FsPolicy;
 use cinecut_engine::{Config, Engine, EvalOpts, ExportReq, InspectReq};
 use cinecut_media::decode::extract_frame;
 use cinecut_media::{CancelToken, MediaError, Transcriber};
+use cinecut_model::Rate;
+use cinecut_model::project::TitlePos;
+use cinecut_model::text::{TextStyle, Weight};
+use cinecut_model::time::Time;
+use cinecut_model::transcript::{TRANSCRIPT_VERSION, Transcript, Word};
 use cinecut_perception::text::Font;
 use serde_json::json;
 use std::path::Path;

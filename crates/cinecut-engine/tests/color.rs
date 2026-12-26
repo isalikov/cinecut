@@ -19,11 +19,11 @@
 
 mod common;
 
-use cinecut_core::Rate;
 use cinecut_engine::fs::FsPolicy;
 use cinecut_engine::{Config, Engine, EvalOpts, ExportReq, InspectReq, WatchReq};
 use cinecut_media::CancelToken;
 use cinecut_media::decode::extract_frame;
+use cinecut_model::Rate;
 use cinecut_perception::Image;
 use serde_json::json;
 use std::path::Path;
@@ -99,7 +99,7 @@ fn watched(e: &mut Engine, dir: &Path, target: &str, t: &str, x: u32, y: u32) ->
     extract_frame(
         e.backend().unwrap(),
         &png,
-        cinecut_core::Time::ZERO,
+        cinecut_model::Time::ZERO,
         img.width,
         img.height,
         &CancelToken::new(),

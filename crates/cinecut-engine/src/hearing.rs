@@ -2,7 +2,7 @@
 //! that compares subtitles with it.
 //!
 //! A check recognises one source range several times and says for each word how many passes
-//! agree (`cinecut_core::hearing`). It runs only when asked for; the lint reads cached checks
+//! agree (`cinecut_model::hearing`). It runs only when asked for; the lint reads cached checks
 //! and never starts one.
 //!
 //! **How a cue is compared.** Every check of the V1 clips under a cue is mapped to timeline
@@ -14,22 +14,22 @@
 
 use crate::cache::Cache;
 use crate::{Engine, InspectReq, Reply, watch};
-use cinecut_core::hearing::{HEARING_VERSION, Hearing, Pass, Slot, agree};
-use cinecut_core::project::{PlacedKind, Project};
-use cinecut_core::subtitle::{Cue, SubtitleSource};
-use cinecut_core::time::{Speed, Time};
-use cinecut_core::transcript::tokens;
-use cinecut_core::validate::{Diagnostic, Severity};
 use cinecut_media::CancelToken;
+use cinecut_model::hearing::{HEARING_VERSION, Hearing, Pass, Slot, agree};
+use cinecut_model::project::{PlacedKind, Project};
+use cinecut_model::subtitle::{Cue, SubtitleSource};
+use cinecut_model::time::{Speed, Time};
+use cinecut_model::transcript::tokens;
+use cinecut_model::validate::{Diagnostic, Severity};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Longest range of one check: with 2.5 s of context on both sides it fills the 30 s window
 /// of whisper models.
-pub const MAX_CHECK: Time = Time(25 * cinecut_core::time::FLICKS);
+pub const MAX_CHECK: Time = Time(25 * cinecut_model::time::FLICKS);
 /// Shortest range of one check; less holds no word.
-pub const MIN_CHECK: Time = Time(cinecut_core::time::FLICKS / 5);
+pub const MIN_CHECK: Time = Time(cinecut_model::time::FLICKS / 5);
 /// The call, for messages about how to use it.
 pub(crate) const EXAMPLE: &str =
     "inspect(q=\"transcript\", id=\"a\", from=12.1, to=15.4, verify=true)";
@@ -38,7 +38,7 @@ pub(crate) const EXAMPLE: &str =
 const MIN_HEARD: usize = 3;
 
 const fn ms(n: i64) -> Time {
-    Time(cinecut_core::time::FLICKS / 1000 * n)
+    Time(cinecut_model::time::FLICKS / 1000 * n)
 }
 
 /// Subtitles may be this far from the words they show, in timeline time.

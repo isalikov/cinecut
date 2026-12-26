@@ -1,4 +1,4 @@
-# Cinecut — work plan (resume from here)
+# Cinecut Core — work plan (resume from here)
 
 This file is the single source of truth for what remains to be built. It is written so that an
 agent with **no prior context** can pick up the next unchecked item and finish it.
@@ -22,8 +22,8 @@ when an item lands.
 3. Take the first unchecked item in section 2, in order (later items build on earlier ones).
 
 ### Conventions every item must follow
-- **Time** is integer flicks (`cinecut_core::Time`); ranges are half-open; never store float seconds.
-- **Layering**: core (no I/O) ← lang / perception (no I/O) ← media (only crate that spawns
+- **Time** is integer flicks (`cinecut_model::Time`); ranges are half-open; never store float seconds.
+- **Layering**: model (no I/O) ← lang / perception (no I/O) ← media (only crate that spawns
   FFmpeg) ← engine (the one API) ← mcp / cli (translation only). No business logic in mcp/cli.
 - **Language surface**: every new function/operation goes into `cinecut-lang/src/eval.rs`
   (`FUNCTIONS`/`PIPE_OPS`, `Ev::call`/`Ev::pipe`), the GBNF if syntax changes
@@ -73,7 +73,7 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
   timeout and on cancel; no orphan `sleep` remains (`pgrep -f` check); CI green on Linux and macOS.
 - [x] **P0.2 Local Linux CI parity.** `scripts/ci_linux.sh` runs fmt/clippy/tests in
   `ubuntu:24.04` with apt FFmpeg (6.1). The minimum supported FFmpeg (6.0) is documented in
-  README; `cinecut doctor` (and `inspect q=doctor`) prints `WARN` below it and a note for
+  README; `cinecut-core doctor` (and `inspect q=doctor`) prints `WARN` below it and a note for
   development builds whose version is not a release number (`media/backend.rs::parse_version`,
   `Capabilities::version_check`; JSON `ffmpeg_version_ok`). Tested with a wrapper script that
   reports 5.1.4 (`cli.rs::doctor_warns_below_minimum_ffmpeg`).
@@ -145,7 +145,7 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
 
 ### P2 — Speech
 
-- [x] **P2.1 Optional transcription backend.** Done: `cinecut_core::transcript` (`Transcript`,
+- [x] **P2.1 Optional transcription backend.** Done: `cinecut_model::transcript` (`Transcript`,
   `Word`, `speech_regions`, `map_back`), `cinecut_media::transcribe` (`Transcriber`, `WhisperCpp`
   with `from_env`/`new`, `parse_whisper_json`), engine `transcript()` + `set_transcriber()`,
   cache `media/<fp>/transcript-<key>.json`, `doctor` line, and — moved here from P2.2 as the
@@ -158,7 +158,7 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
   First implementation: whisper.cpp CLI subprocess (`whisper-cli` / `CINECUT_WHISPER` binary,
   model file via `CINECUT_WHISPER_MODEL`), audio extracted to 16 kHz mono WAV in a temp dir.
   Cache by fingerprint + model hash (`engine/cache.rs`). Absent backend → clear message, never a
-  fake transcript. `cinecut doctor` reports it.
+  fake transcript. `cinecut-core doctor` reports it.
 - [x] **P2.2 Use transcripts.** Done: `core::transcript::{tokens, find_phrase, word_cut_at}`;
   `Host::transcript` (cached only); `x | phrase("text", n=, pad=)` (asset or clip, errors for no
   transcript / no match / ambiguous); engine `watch_transcript` (asset in source time, timeline
@@ -229,7 +229,7 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
   positioned items (`place(clip, track="V2", at=)`), picture-in-picture via
   `| transform(scale=, pos=, opacity=, crop=)`. Render: per-track composition, then `overlay`
   chain in track order. Validation: positions inside frame or WARN.
-- [x] **P4.2 Speed.** Done: `cinecut_core::time::Speed` (reduced `num/den`, exact from the
+- [x] **P4.2 Speed.** Done: `cinecut_model::time::Speed` (reduced `num/den`, exact from the
   decimal literal: `1.25` = 5/4; `50%` = 1/2), `Clip.speed` (omitted at 1), `Clip::frames` =
   `round(src_len · den/num · fps)` in integers, `PlacedKind::Clip.speed`, source↔timeline
   mapping scaled everywhere (`locate`, lint, transcript words, search, subtitles); A2 items
@@ -345,7 +345,7 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
 
 ### P7 — Interop, platform, distribution
 
-- [x] **P7.1 OpenTimelineIO export.** Done: `cinecut_core::otio::to_otio` (`Timeline.1` JSON:
+- [x] **P7.1 OpenTimelineIO export.** Done: `cinecut_model::otio::to_otio` (`Timeline.1` JSON:
   V1 clips/gaps at the project rate, dissolves as centred `SMPTE_Dissolve` transitions with
   `floor(d/2)`/`d − floor(d/2)` offsets, V2..V9 and A2 tracks with gaps, markers as `Marker.2`,
   speed as `LinearTimeWarp`, losses in `metadata.cinecut`), `export kind=otio` (`.otio` only),
@@ -354,9 +354,9 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
   `otio_export_matches_the_timeline`. Decision D25. Schema 1,310 → 1,324 tokens. Original:
   clips with source ranges in rational time, gaps, transitions, markers; document losses
   (fades → metadata).
-- [x] **P7.2 EDL and FCPXML.** Done: `cinecut_core::edl::to_edl` (CMX3600: `C` events,
+- [x] **P7.2 EDL and FCPXML.** Done: `cinecut_model::edl::to_edl` (CMX3600: `C` events,
   dissolves as a held outgoing line + `D` event, A2 events, `M2` for speed, NDF timecode at
-  the rounded rate from 01:00:00:00) and `cinecut_core::fcpxml::to_fcpxml` (1.10: storyline
+  the rounded rate from 01:00:00:00) and `cinecut_model::fcpxml::to_fcpxml` (1.10: storyline
   asset-clips/gaps, centred `Cross Dissolve`, overlays on lanes 1..8, A2 on lane −1, markers,
   `timeMap` for speed, exact rational seconds); `export kind=edl|fcpxml`, CLI by extension;
   limitations listed in MCP.md. Read back with OTIO's `cmx_3600` and `fcpx_xml` adapters.
@@ -419,11 +419,11 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
   Original: persist undo history and checkpoints in a sidecar (`<project>.history/`) with a
   size cap.
 - [x] **P7.6 Release workflow and install script.** Done: `.github/workflows/release.yml` — on a
-  `v*` tag it builds `cinecut` for aarch64/x86_64-apple-darwin (one macOS runner for both:
+  `v*` tag it builds `cinecut-core` for aarch64/x86_64-apple-darwin (one macOS runner for both:
   several macOS jobs at once were repeatedly left without a runner and cancelled after 15 min),
   x86_64/aarch64-unknown-linux-musl (static; the aarch64 one on `ubuntu-24.04-arm`) and
   x86_64-pc-windows-msvc, smoke-tests each native binary (`--version`, `spec time`), packages
-  `cinecut-<target>.tar.gz`/`.zip` (binary, LICENSE, README), writes SHA256SUMS and publishes the
+  `cinecut-core-<target>.tar.gz`/`.zip` (binary, LICENSE, README), writes SHA256SUMS and publishes the
   release with the tag's annotation as its text (`--verify-tag`, generated change list after
   it); a push to master that changes only the workflow builds without publishing (CI skips
   such pushes). `install.sh` (POSIX sh, runs from `main()` so piped stdin is safe): FFmpeg
@@ -443,7 +443,7 @@ codes, 83 tests, benchmarks, recorded agent demo (`docs/DEMO.md`).
 ### P8 — Evaluation
 
 - [ ] **P8.1** Agent benchmark vs. raw FFmpeg (protocol in `benchmarks/README.md`) on properly
-  licensed real footage with reference annotations; publish transcripts (`cinecut mcp --log`) and
+  licensed real footage with reference annotations; publish transcripts (`cinecut-core mcp --log`) and
   measured results only.
 
 ### P9 — From real-footage feedback (2026-12-15)

@@ -3,8 +3,8 @@
 use crate::backend::Backend;
 use crate::error::MediaError;
 use crate::process::{self, CancelToken, Limits};
-use cinecut_core::project::{AudioInfo, MediaInfo, VideoInfo, fnv1a64};
-use cinecut_core::time::{Rate, Time};
+use cinecut_model::project::{AudioInfo, MediaInfo, VideoInfo, fnv1a64};
+use cinecut_model::time::{Rate, Time};
 use serde_json::Value;
 use std::ffi::OsString;
 use std::fs::File;

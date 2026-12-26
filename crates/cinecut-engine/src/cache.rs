@@ -15,10 +15,10 @@
 //! major version, so a changed file, algorithm or decoder never reuses stale results.
 
 use crate::fs::write_atomic;
-use cinecut_core::hearing::{HEARING_VERSION, Hearing};
-use cinecut_core::project::{MediaInfo, fnv1a64};
-use cinecut_core::time::Time;
-use cinecut_core::transcript::{TRANSCRIPT_VERSION, Transcript};
+use cinecut_model::hearing::{HEARING_VERSION, Hearing};
+use cinecut_model::project::{MediaInfo, fnv1a64};
+use cinecut_model::time::Time;
+use cinecut_model::transcript::{TRANSCRIPT_VERSION, Transcript};
 use cinecut_perception::audio::{AUDIO_ANALYSIS_VERSION, AudioAnalysis};
 use cinecut_perception::image::Image;
 use cinecut_perception::video::{ANALYSIS_VERSION, VideoAnalysis};

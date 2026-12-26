@@ -12,7 +12,7 @@ use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
 fn cinecut(dir: &std::path::Path, args: &[&str], stdin: Option<&str>) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_cinecut"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_cinecut-core"))
         .args(args)
         .current_dir(dir)
         .env("CINECUT_CACHE", dir.join(".cache"))
@@ -57,7 +57,7 @@ fn usage_and_spec_exit_codes() {
     let out = cinecut(&dir, &["--version"], None);
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
-        format!("cinecut {}", env!("CARGO_PKG_VERSION"))
+        format!("cinecut-core {}", env!("CARGO_PKG_VERSION"))
     );
 }
 
@@ -168,7 +168,7 @@ fn verify_checks_a_line_of_speech() {
     let dir = common::workdir("cli-verify");
     let (whisper, model) = common::whisper_stub(&dir);
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_cinecut"))
+        Command::new(env!("CARGO_BIN_EXE_cinecut-core"))
             .args(args)
             .current_dir(&dir)
             .env("HOME", &dir)
@@ -218,7 +218,7 @@ fn doctor_warns_below_minimum_ffmpeg() {
     let dir = std::env::temp_dir().join(format!("cinecut-cli-doctor-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let run = |ffmpeg: Option<&std::path::Path>, json: bool| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cinecut"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cinecut-core"));
         cmd.arg("doctor")
             .current_dir(&dir)
             .env("CINECUT_CACHE", dir.join(".cache"));
@@ -238,7 +238,7 @@ fn doctor_warns_below_minimum_ffmpeg() {
     // Cinecut's own version comes first, in the text and in the data.
     let version = env!("CARGO_PKG_VERSION");
     assert!(
-        (v["text"].as_str().unwrap()).starts_with(&format!("cinecut {version}\n")),
+        (v["text"].as_str().unwrap()).starts_with(&format!("cinecut-core {version}\n")),
         "{v}"
     );
     assert_eq!(v["data"]["version"], version, "{v}");

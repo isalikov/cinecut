@@ -3,14 +3,14 @@
 use crate::cache::Cache;
 use crate::fs::FsPolicy;
 use crate::fx::{self, Shelf};
-use cinecut_core::fx::ImageFile;
-use cinecut_core::project::Asset;
-use cinecut_core::text::{FaceChoice, FontFile};
-use cinecut_core::time::Time;
-use cinecut_core::transcript::Transcript;
 use cinecut_lang::TextFile;
 use cinecut_lang::fx::{Bound, FxError};
 use cinecut_media::{Backend, CancelToken, probe};
+use cinecut_model::fx::ImageFile;
+use cinecut_model::project::Asset;
+use cinecut_model::text::{FaceChoice, FontFile};
+use cinecut_model::time::Time;
+use cinecut_model::transcript::Transcript;
 use std::path::Path;
 
 /// Largest subtitle file read by `subtitles("…")`.
